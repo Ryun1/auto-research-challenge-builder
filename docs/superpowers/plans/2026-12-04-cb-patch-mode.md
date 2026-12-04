@@ -55,7 +55,7 @@ No tests, no review, nothing committed to the builder. Work in `/Users/ryan/auto
 - [ ] **Step 6: Cross-check the evaluator.** Run the baseline on 5 inputs through the Haskell `uplc evaluate --counting` (IntersectMBO/plutus, pinned tag). Budgets must match exactly. This needs the `uplc` executable: **ask the maintainer before downloading it**, stating file, source and size; do not build it from source without asking either.
 - [ ] **Step 7: One optimised variant.** Apply one cheap optimisation from #122 (build the `I‖q` prefix once). Measure `fee_ratio` (baseline fee / variant fee) on 10 different seeds; record min, max and spread.
 - [ ] **Step 8: Wall time and RAM** of verify plus score for 64 signatures on this laptop (`/usr/bin/time -l`).
-- [ ] **Step 9: Fill in "Spike results"** and report to the maintainer.
+- [x] **Step 9: Fill in "Spike results"** and report to the maintainer. (Done 2026-12-04; step 6 not run, see the table.)
 
 **Stop and ask the maintainer** if: the baseline's max does not fit one transaction; step 6 mismatches and the Haskell binary is not usable as the ranked evaluator; or no generator can be made to agree with a second implementation.
 
@@ -885,19 +885,19 @@ fn version_flag_prints_the_crate_version() {
 
 | Question | Result |
 |---|---|
-| `aiken export` gives a closed term? Encoding of `compiledCode` | |
-| Baseline script size (bytes) | |
-| Baseline `cpu_mean` / `cpu_max` | |
-| Baseline `mem_mean` / `mem_max` | |
-| Baseline fee per signature (ADA) | |
-| Fits one transaction (10e9 steps, 16.5e6 mem)? Headroom | |
-| `uplc` crate vs Haskell `uplc`: budgets identical? | |
-| Generator: `hbs-lms` usable? Cross-checked against | |
-| `fee_ratio` spread over 10 seeds (one variant) | |
-| Proposed `min_improvement_bips` | |
-| RFC 8554 Appendix F typecodes; ACVP LMS sigVer available? | |
-| Verify + score wall time / peak RAM (laptop) | |
-| Go or stop | |
+| `aiken export` gives a closed term? Encoding of `compiledCode` | Yes (`aiken export --module lms --name hss_verify --trace-level silent`). Hex of one CBOR bytestring wrapping flat, UPLC 1.1.0. The term takes its arguments as Data (`unBData`), not raw bytestrings. |
+| Baseline script size (bytes) | 1,852 flat (1,855 as CBOR) |
+| Baseline `cpu_mean` / `cpu_max` | 3.383e9 / 3.879e9 |
+| Baseline `mem_mean` / `mem_max` | 6.436e6 / 6.993e6 |
+| Baseline fee per signature (ADA) | mean 0.615, max 0.683; about 60% from memory |
+| Fits one transaction (10e9 steps, 16.5e6 mem)? Headroom | Yes: 38.8% of steps (2.58x), 42.4% of memory (2.36x) |
+| `uplc` crate vs Haskell `uplc`: budgets identical? | Not run. Matching release plutus 1.37.0.0 has only `uplc-x86_64-linux-ghc96` (15.7 MB); first Apple Silicon build is 1.72.0.0. Both sides must be given the same cost-model parameters. Mainnet's PlutusV3 model has 350 entries; `uplc` 1.1.21 reads 297. |
+| Generator: `hbs-lms` usable? Cross-checked against | Yes, seeded; a chosen leaf needs the counter overwritten in the private key bytes. Cisco `hash-sigs` accepted 20/20 and rejected 20/20 tampered; a Python RFC 8554 verifier agrees. |
+| `fee_ratio` spread over 10 seeds (one variant) | 1.12544 to 1.12847 (27 bip range, 6.8 bip s.d.) for "build the I‖q prefix once" |
+| Proposed `min_improvement_bips` | 100 |
+| RFC 8554 Appendix F typecodes; ACVP LMS sigVer available? | Case 1: L=2, H5/W8 at both levels. Case 2: L=2, H10/W4 top, H5/W8 bottom. They cost 21.8–35.7e9 steps, so the verifier needs its 10x cap. ACVP has LMS sigVer only for M24/N24: not usable. |
+| Verify + score wall time / peak RAM (laptop) | 16.4 s (13.9 s of it generating signatures) / 17 MB |
+| Go or stop | **Go.** Correct on 768 salted signatures, both RFC cases and 137 tampered cases. Details and commands: `/Users/ryan/auto-research/aiken-lms-spike/RESULTS.md` |
 
 ## Plan 2 outline (written after Task 0)
 
