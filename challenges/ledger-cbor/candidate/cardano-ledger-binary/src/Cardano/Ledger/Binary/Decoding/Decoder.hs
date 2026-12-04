@@ -329,6 +329,13 @@ data Decoder s a = Decoder
 
 -- | Outcome of a direct decoder: the offset after the value and the value, or
 -- no answer.
+--
+-- A direct form that answers with the offset it was given takes that offset
+-- with a bang pattern. It is always an evaluated `Int` (the start of the input
+-- or the offset of an earlier `DOk`), but GHC cannot know that of a lambda-bound
+-- argument, so without the bang `pure (DOk off x)` allocates a thunk for the
+-- `DOk` (its offset is a strict field) that the caller enters at once. Only the
+-- offset is forced: the value field stays as lazy as it was.
 data DRes a
   = DOk !Int a
   | DBail
@@ -363,7 +370,7 @@ instance Functor (Decoder s) where
   {-# INLINE (<$) #-}
 
 instance Applicative (Decoder s) where
-  pure x = Decoder (\_ _ -> pure x) (\_ _ off -> pure (DOk off x))
+  pure x = Decoder (\_ _ -> pure x) (\_ _ !off -> pure (DOk off x))
   {-# INLINE pure #-}
   Decoder fc fd <*> dx =
     Decoder
@@ -423,7 +430,7 @@ fromPlainDecoder d = Decoder (\_ _ -> d) (\_ bs off -> bridgePlainDecoder d bs o
 -- same value as it would have in the middle of the whole input. Anything else
 -- (a failure, or a request for more input than the chunk holds) is `DBail`.
 bridgePlainDecoder :: C.Decoder s a -> ByteString -> Int -> ST s (DRes a)
-bridgePlainDecoder d bs off =
+bridgePlainDecoder d bs !off =
   deserialiseIncremental d >>= \case
     Done _ _ x -> pure (DOk off x)
     Fail _ _ failure -> pure (bridgeFailed failure)
@@ -431,7 +438,7 @@ bridgePlainDecoder d bs off =
       | off >= BS.length bs -> pure DBail
       | otherwise ->
           k (Just (BS.drop off bs)) >>= \case
-            Done _ consumed x -> pure (DOk (off + fromIntegral consumed) x)
+            Done _ consumed x -> let !off' = off + fromIntegral consumed in pure (DOk off' x)
             Fail _ _ failure -> pure (bridgeFailed failure)
             Partial _ -> pure DBail
 {-# NOINLINE bridgePlainDecoder #-}
@@ -740,7 +747,7 @@ getOriginalBytes =
           Just bsl -> pure bsl
     )
     -- The direct form only ever runs over the whole original input, held in one chunk.
-    (\_ bs off -> let !original = BSL.fromStrict bs in pure (DOk off original))
+    (\_ bs !off -> let !original = BSL.fromStrict bs in pure (DOk off original))
 
 -- | This is the message that will be reported by `getOriginalBytes` when original bytes are not
 -- provided. It is defined as a separate biding for testing.
@@ -759,7 +766,7 @@ originalBytesExpectedFailureMessage =
 -- >>> decodeFullDecoder (natVersion @3) "Version" getDecoderVersion ""
 -- Right (Version 3)
 getDecoderVersion :: Decoder s Version
-getDecoderVersion = Decoder (\_ -> pure) (\v _ off -> pure (DOk off v))
+getDecoderVersion = Decoder (\_ -> pure) (\v _ !off -> pure (DOk off v))
 {-# INLINE getDecoderVersion #-}
 
 -- | Conditionally choose the newer or older decoder, depending on the current
@@ -2249,7 +2256,7 @@ peekTokenType = directPeek C.peekTokenType dTokenType
 {-# INLINE peekTokenType #-}
 
 liftST :: ST s a -> Decoder s a
-liftST st = Decoder (\_ _ -> C.liftST st) (\_ _ off -> st >>= \x -> pure (DOk off x))
+liftST st = Decoder (\_ _ -> C.liftST st) (\_ _ !off -> st >>= \x -> pure (DOk off x))
 {-# INLINE liftST #-}
 
 --------------------------------------------------------------------------------
@@ -2299,31 +2306,34 @@ dArg bs p ai
 {-# INLINE dArg #-}
 
 -- | The 2, 4 and 8 byte arguments (additional info 25, 26, 27) of `dArg`, kept out
--- of line so that inlining the token readers copies only the short cases.
+-- of line so that inlining the token readers copies only the short cases. Out of
+-- line, a lazy value field would always be allocated as a thunk, so the argument is
+-- computed first.
 dArgWide :: ByteString -> Int -> Word8 -> DRes Word64
 dArgWide bs p ai
-  | ai == 25 = if rest >= 3 then DOk (p + 3) ((b 1 `shiftL` 8) .|. b 2) else DBail
+  | ai == 25 =
+      if rest >= 3
+        then let !w = (b 1 `shiftL` 8) .|. b 2 in DOk (p + 3) w
+        else DBail
   | ai == 26 =
       if rest >= 5
         then
-          DOk
-            (p + 5)
-            ((b 1 `shiftL` 24) .|. (b 2 `shiftL` 16) .|. (b 3 `shiftL` 8) .|. b 4)
+          let !w = (b 1 `shiftL` 24) .|. (b 2 `shiftL` 16) .|. (b 3 `shiftL` 8) .|. b 4
+           in DOk (p + 5) w
         else DBail
   | ai == 27 =
       if rest >= 9
         then
-          DOk
-            (p + 9)
-            ( (b 1 `shiftL` 56)
-                .|. (b 2 `shiftL` 48)
-                .|. (b 3 `shiftL` 40)
-                .|. (b 4 `shiftL` 32)
-                .|. (b 5 `shiftL` 24)
-                .|. (b 6 `shiftL` 16)
-                .|. (b 7 `shiftL` 8)
-                .|. b 8
-            )
+          let !w =
+                (b 1 `shiftL` 56)
+                  .|. (b 2 `shiftL` 48)
+                  .|. (b 3 `shiftL` 40)
+                  .|. (b 4 `shiftL` 32)
+                  .|. (b 5 `shiftL` 24)
+                  .|. (b 6 `shiftL` 16)
+                  .|. (b 7 `shiftL` 8)
+                  .|. b 8
+           in DOk (p + 9) w
         else DBail
   | otherwise = DBail
   where
