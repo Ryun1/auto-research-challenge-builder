@@ -9,6 +9,7 @@ mod feed;
 mod haskellpolicy;
 mod pages;
 mod patch;
+mod patchgate;
 mod paths;
 mod pipeline;
 mod policy;
@@ -95,6 +96,9 @@ enum Command {
         head: String,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
+        /// The PR author's login: patch-mode ids must start with `<login>-`
+        #[arg(long)]
+        actor: Option<String>,
         #[arg(long, default_value = "submission")]
         out: PathBuf,
         /// Where to write the gate result JSON
@@ -311,10 +315,11 @@ fn main() -> ExitCode {
             base,
             head,
             repo,
+            actor,
             out,
             json,
         } => {
-            let g = pipeline::gate(&repo, "challenges", &base, &head, &out);
+            let g = pipeline::gate_as(&repo, "challenges", &base, &head, &out, actor.as_deref());
             let text = serde_json::to_string_pretty(&g.json(&base, &head)).unwrap();
             std::fs::write(&json, text + "\n")
                 .map_err(|e| e.to_string())

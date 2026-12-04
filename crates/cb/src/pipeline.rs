@@ -71,8 +71,14 @@ pub struct Gate {
     pub kind: Option<String>,
     /// Research: the single submission id the PR adds.
     pub submission: Option<String>,
-    /// Research: the parsed `submission.toml` as JSON.
+    /// Research: the parsed `submission.toml` as JSON. Patch: the patch header as JSON.
     pub declaration: Option<Value>,
+    /// Simple challenges: `patch` or `inplace`.
+    pub mode: Option<String>,
+    /// Patch: the git blob id of the patch file.
+    pub patch_sha: Option<String>,
+    /// Patch: `patch::tree_id` of the patched tree.
+    pub tree: Option<String>,
     pub errors: Vec<String>,
 }
 
@@ -80,13 +86,28 @@ impl Gate {
     pub fn json(&self, base: &str, head: &str) -> Value {
         json!({"ok": self.errors.is_empty(), "slug": self.slug, "runner": self.runner, "kit": self.kit,
                "type": self.kind, "submission": self.submission, "declaration": self.declaration,
+               "mode": self.mode, "patch_sha": self.patch_sha, "tree": self.tree,
                "base": base, "head": head, "errors": self.errors})
     }
 }
 
-/// Checks `base..head` in `repo` (a checkout of main with the PR head fetched)
-/// and, if allowed, writes the head's editable files to `out`.
+/// `gate_as` with no PR author.
+#[allow(dead_code)] // the CLI passes --actor through gate_as; tests call this
 pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate {
+    gate_as(repo, root, base, head, out, None)
+}
+
+/// Checks `base..head` in `repo` (a checkout of main with the PR head fetched)
+/// and, if allowed, writes the head's editable files (patch mode: the patched
+/// tree) to `out`. `actor` is the PR author's login; patch ids must start with it.
+pub fn gate_as(
+    repo: &Path,
+    root: &str,
+    base: &str,
+    head: &str,
+    out: &Path,
+    actor: Option<&str>,
+) -> Gate {
     let mut g = Gate {
         slug: None,
         runner: None,
@@ -94,6 +115,9 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
         kind: None,
         submission: None,
         declaration: None,
+        mode: None,
+        patch_sha: None,
+        tree: None,
         errors: Vec::new(),
     };
     let caller_base = base;
@@ -126,9 +150,19 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
                 .unwrap_or("")
         })
         .collect();
+    // A PR that adds a patch plus other files still gets the patch-mode refusal,
+    // which lists every extra file: when exactly one touched challenge is in patch mode.
+    let patch_slugs: Vec<&&str> = slugs
+        .iter()
+        .filter(|s| {
+            !s.is_empty()
+                && Spec::load(&repo.join(root).join(s)).is_ok_and(|s| s.patch_mode().is_some())
+        })
+        .collect();
     let slug = match slugs.iter().collect::<Vec<_>>()[..] {
         [s] if !s.is_empty() => s.to_string(),
         [] => return fail(g, "empty diff".into()),
+        _ if patch_slugs.len() == 1 => patch_slugs[0].to_string(),
         _ => {
             return fail(
                 g,
@@ -173,6 +207,13 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
     g.kind = Some("simple".into());
     g.runner = Some(spec.challenge.runner.clone());
     g.kit = spec.challenge.kit.clone();
+    // Patch mode never reaches the in-place checks below.
+    if spec.patch_mode().is_some() {
+        g.mode = Some("patch".into());
+        crate::patchgate::check(&mut g, repo, root, &slug, &spec, &base, head, actor, out);
+        return g;
+    }
+    g.mode = Some("inplace".into());
     if spec.challenge.status != "open" {
         g.errors.push(format!(
             "challenge status is {:?}, not open",
@@ -837,6 +878,8 @@ pub(crate) mod tests {
         let g = gate(&dir, "challenges", "main", &h, &out);
         assert!(g.errors.is_empty(), "{:?}", g.errors);
         assert_eq!(g.slug.as_deref(), Some("toy"));
+        assert_eq!(g.mode.as_deref(), Some("inplace"));
+        assert_eq!(g.json("main", &h)["mode"], "inplace");
         assert_eq!(
             std::fs::read_to_string(out.join("challenges/toy/candidate/answer")).unwrap(),
             "60\n"

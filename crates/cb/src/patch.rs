@@ -3,7 +3,7 @@
 //! The file is `Key: value` header lines, one blank line, free notes, then the
 //! diff from the first `diff --git ` line. Header text is untrusted input.
 
-// Later tasks (diff parser, applier, gate) call into this module.
+// `Header::render` and `Patch::notes` are for later tasks.
 #![allow(dead_code)]
 
 use crate::challenge::Spec;
@@ -557,7 +557,13 @@ pub fn tree_id(dir: &Path) -> Result<String, String> {
     let blobs = if files.is_empty() {
         String::new()
     } else {
-        let paths: String = files.iter().map(|(p, _)| format!("{p}\n")).collect();
+        // Absolute paths: inside a git work tree, git resolves relative ones from its top level.
+        let abs = std::path::absolute(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let abs = abs
+            .to_str()
+            .filter(|a| !a.contains('\n'))
+            .ok_or_else(|| format!("{}: not a usable directory name", dir.display()))?;
+        let paths: String = files.iter().map(|(p, _)| format!("{abs}/{p}\n")).collect();
         let out = git_stdin(
             dir,
             &["hash-object", "--no-filters", "--stdin-paths"],
@@ -1252,6 +1258,17 @@ min_improvement_bips = 100
         let c = tree(&[("x", b"1\n"), ("d/z", b"2\n")]);
         assert_eq!(tree_id(&a).unwrap(), tree_id(&b).unwrap());
         assert_ne!(tree_id(&a).unwrap(), tree_id(&c).unwrap());
+    }
+
+    #[test]
+    fn tree_id_works_inside_a_git_work_tree() {
+        let a = tree(&[("x", b"1\n"), ("d/y", b"2\n")]);
+        let repo = paths::scratch("tree-in-repo");
+        std::fs::create_dir_all(repo.join("sub/d")).unwrap();
+        std::fs::write(repo.join("sub/x"), b"1\n").unwrap();
+        std::fs::write(repo.join("sub/d/y"), b"2\n").unwrap();
+        crate::pipeline::tests::sh(&repo, "git init -q");
+        assert_eq!(tree_id(&repo.join("sub")).unwrap(), tree_id(&a).unwrap());
     }
 
     #[test]
