@@ -8,6 +8,7 @@ mod context;
 mod feed;
 mod haskellpolicy;
 mod pages;
+mod patch;
 mod paths;
 mod pipeline;
 mod policy;
