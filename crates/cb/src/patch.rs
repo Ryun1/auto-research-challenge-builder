@@ -6,7 +6,11 @@
 // Later tasks (diff parser, applier, gate) call into this module.
 #![allow(dead_code)]
 
+use crate::challenge::Spec;
 use serde_json::json;
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 /// Header value length limit, in characters.
 const MAX_VALUE: usize = 200;
@@ -270,8 +274,364 @@ pub fn check(p: &Patch, slug: &str, editable: &[String]) -> Vec<String> {
                 roots.join(", ")
             ));
         }
+        if has_dot_git(&f.path) {
+            errors.push(format!(
+                "`{}` has a `.git` component, which is not allowed",
+                f.path
+            ));
+        }
     }
     errors
+}
+
+// ---- applying ----
+
+/// Mode of every file a patch writes.
+const FILE_MODE: u32 = 0o644;
+
+/// Copies `base` to `out` (must not exist) and applies `p`. Exact: no fuzz, no offsets.
+/// On error `out` is removed.
+pub fn apply(p: &Patch, base: &Path, out: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(out).is_ok() {
+        return Err(format!("{}: already exists", out.display()));
+    }
+    let run = || {
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        copy_tree(base, out, "")?;
+        p.files.iter().try_for_each(|f| apply_file(f, out))
+    };
+    run().inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(out);
+    })
+}
+
+/// Copies the directory `from` to the new directory `to`; `rel` names `from`
+/// in errors. Only directories and regular files are allowed.
+fn copy_tree(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("{}: not a directory", from.display()));
+    }
+    std::fs::create_dir(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", from.display()))?;
+        let name = entry.file_name();
+        let rel = join(rel, &name.to_string_lossy());
+        let kind = entry.file_type().map_err(|e| format!("`{rel}`: {e}"))?;
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &to.join(&name), &rel)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), to.join(&name)).map_err(|e| format!("`{rel}`: {e}"))?;
+        } else {
+            return Err(format!(
+                "`{rel}` in the base is a symlink or special file; only regular files are allowed"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+/// What sits at `name` in `dir`, matching the name byte for byte (so a
+/// case-insensitive filesystem cannot stand `A` in for `a`). `None` if absent.
+fn entry_kind(dir: &Path, name: &str) -> Result<Option<std::fs::FileType>, String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        if entry.file_name().as_encoded_bytes() == name.as_bytes() {
+            return entry
+                .file_type()
+                .map(Some)
+                .map_err(|e| format!("`{name}`: {e}"));
+        }
+    }
+    Ok(None)
+}
+
+/// Applies one file change inside `out`. The path is canonical (the parser
+/// checks), so it has no `.`, `..` or empty components.
+fn apply_file(f: &FileChange, out: &Path) -> Result<(), String> {
+    let path = &f.path;
+    let comps: Vec<&str> = path.split('/').collect();
+    let Some((name, dirs)) = comps.split_last() else {
+        return Err(format!("`{path}`: empty path"));
+    };
+    // Walk (and for an add, create) the parent directories.
+    let mut dir = out.to_path_buf();
+    let mut rel = String::new();
+    for c in dirs {
+        rel = join(&rel, c);
+        match entry_kind(&dir, c)? {
+            Some(k) if k.is_dir() => {}
+            Some(_) => {
+                return Err(format!(
+                    "`{path}`: `{rel}` is not a directory in the base or patched tree"
+                ))
+            }
+            None if f.kind == Kind::Add => {
+                // create_dir fails if any entry (whatever its case) is already there.
+                std::fs::create_dir(dir.join(c))
+                    .map_err(|e| format!("`{path}`: cannot create directory `{rel}`: {e}"))?;
+            }
+            None => return Err(format!("`{path}` does not exist in the base")),
+        }
+        dir.push(c);
+    }
+    let file = dir.join(name);
+    let old = match (f.kind, entry_kind(&dir, name)?) {
+        (Kind::Add, None) => Vec::new(),
+        (Kind::Add, Some(_)) => {
+            return Err(format!("`{path}` already exists; an add needs it absent"))
+        }
+        (_, Some(k)) if k.is_file() => {
+            std::fs::read(&file).map_err(|e| format!("`{path}`: {e}"))?
+        }
+        (_, Some(_)) => return Err(format!("`{path}` is not a regular file in the base")),
+        (_, None) => return Err(format!("`{path}` does not exist in the base")),
+    };
+    let new = patched(&old, &f.hunks).map_err(|e| format!("`{path}`: {e}"))?;
+    if f.kind == Kind::Delete {
+        if !new.is_empty() {
+            return Err(format!("`{path}`: the delete does not remove every line"));
+        }
+        std::fs::remove_file(&file).map_err(|e| format!("`{path}`: {e}"))?;
+        prune(out, &dir);
+        return Ok(());
+    }
+    if f.kind == Kind::Modify {
+        std::fs::remove_file(&file).map_err(|e| format!("`{path}`: {e}"))?;
+    }
+    write_new(&file, &new).map_err(|e| format!("`{path}`: {e}"))
+}
+
+/// Creates `file`, which must not exist (a symlink there is not followed), mode 0644.
+fn write_new(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut w = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(FILE_MODE)
+        .open(file)?;
+    w.write_all(bytes)?;
+    // The umask may have narrowed the mode.
+    w.set_permissions(std::fs::Permissions::from_mode(FILE_MODE))
+}
+
+/// Removes `dir` and its parents up to (not including) `root` while they are empty.
+fn prune(root: &Path, dir: &Path) {
+    let mut dir = dir.to_path_buf();
+    while dir != root && dir.starts_with(root) && std::fs::remove_dir(&dir).is_ok() {
+        dir.pop();
+    }
+}
+
+/// `old` with the hunks applied. Each hunk's context and removed lines must
+/// equal `old`'s lines at its `old_start` byte for byte.
+fn patched(old: &[u8], hunks: &[Hunk]) -> Result<Vec<u8>, String> {
+    let lines: Vec<&[u8]> = old.split_inclusive(|b| *b == b'\n').collect();
+    let mut out = Vec::with_capacity(old.len());
+    let mut at = 0; // index of the next unconsumed line of `old`
+    for h in hunks {
+        let old_count = h.lines.iter().filter(|(m, _)| *m != '+').count();
+        // A zero-length old range at `s` inserts after line `s`.
+        let start = if old_count == 0 {
+            h.old_start
+        } else {
+            h.old_start.saturating_sub(1)
+        };
+        if start < at || start > lines.len() {
+            return Err(format!(
+                "hunk at line {} is outside the file ({} lines)",
+                h.old_start,
+                lines.len()
+            ));
+        }
+        out.extend(lines[at..start].concat());
+        at = start;
+        let mut open = true; // the new side has not yet ended without a newline
+        for (marker, bytes) in &h.lines {
+            if *marker != '+' {
+                if lines.get(at) != Some(&bytes.as_slice()) {
+                    return Err(format!(
+                        "hunk at line {}: line {} does not match the base",
+                        h.old_start,
+                        at + 1
+                    ));
+                }
+                at += 1;
+            }
+            if *marker != '-' {
+                out.extend(bytes);
+                open = bytes.ends_with(b"\n");
+            }
+        }
+        if !open && at != lines.len() {
+            return Err(format!(
+                "hunk at line {} ends the file without a newline, but the file goes on",
+                h.old_start
+            ));
+        }
+    }
+    out.extend(lines[at..].concat());
+    Ok(out)
+}
+
+// ---- tree identity ----
+
+/// Regular files under `dir`, as (path relative to `dir`, size), sorted by path.
+/// Errors on a symlink, special file or a name that is not UTF-8.
+fn files(dir: &Path) -> Result<Vec<(String, u64)>, String> {
+    fn walk(dir: &Path, rel: &str, acc: &mut Vec<(String, u64)>) -> Result<(), String> {
+        for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let name = entry.file_name();
+            let rel = join(rel, &name.to_string_lossy());
+            let Some(_) = name.to_str() else {
+                return Err(format!("`{rel}`: the name is not UTF-8"));
+            };
+            let meta =
+                std::fs::symlink_metadata(entry.path()).map_err(|e| format!("`{rel}`: {e}"))?;
+            if meta.is_dir() {
+                walk(&entry.path(), &rel, acc)?;
+            } else if meta.is_file() {
+                acc.push((rel, meta.len()));
+            } else {
+                return Err(format!(
+                    "`{rel}` is a symlink or special file; only regular files are allowed"
+                ));
+            }
+        }
+        Ok(())
+    }
+    let mut acc = Vec::new();
+    walk(dir, "", &mut acc)?;
+    acc.sort();
+    Ok(acc)
+}
+
+/// Runs git in `dir` with `input` on stdin.
+fn git_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("git: no stdin")?;
+    // Write from another thread so a full stdout pipe cannot deadlock us.
+    let out = std::thread::scope(|s| {
+        let writer = s.spawn(move || stdin.write_all(input));
+        let out = child.wait_with_output();
+        let _ = writer.join();
+        out
+    })
+    .map_err(|e| format!("git: {e}"))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(format!(
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// Identity of a tree's contents: git blob id of each regular file, then the git blob id of the
+/// "<blob> <path>\n" listing sorted by path. Errors on a symlink or other non-regular entry.
+pub fn tree_id(dir: &Path) -> Result<String, String> {
+    let files = files(dir)?;
+    if let Some((p, _)) = files.iter().find(|(p, _)| p.contains('\n')) {
+        return Err(format!("`{}`: a newline in a file name", p.escape_debug()));
+    }
+    let blobs = if files.is_empty() {
+        String::new()
+    } else {
+        let paths: String = files.iter().map(|(p, _)| format!("{p}\n")).collect();
+        let out = git_stdin(
+            dir,
+            &["hash-object", "--no-filters", "--stdin-paths"],
+            paths.as_bytes(),
+        )?;
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    let blobs: Vec<&str> = blobs.lines().collect();
+    if blobs.len() != files.len() {
+        return Err(format!(
+            "git hash-object returned {} ids for {} files",
+            blobs.len(),
+            files.len()
+        ));
+    }
+    let listing: String = blobs
+        .iter()
+        .zip(&files)
+        .map(|(b, (p, _))| format!("{b} {p}\n"))
+        .collect();
+    let id = git_stdin(dir, &["hash-object", "--stdin"], listing.as_bytes())?;
+    Ok(String::from_utf8_lossy(&id).trim().to_string())
+}
+
+/// Total size of the regular files under `dir`. Errors on a symlink or other non-regular entry.
+pub fn tree_bytes(dir: &Path) -> Result<u64, String> {
+    Ok(files(dir)?.iter().map(|(_, n)| n).sum())
+}
+
+/// parse + check + apply + size and symlink checks, for a challenge directory. `out` receives the
+/// patched tree; on error it is removed.
+pub fn materialise(
+    challenge_dir: &Path,
+    spec: &Spec,
+    bytes: &[u8],
+    out: &Path,
+) -> Result<Patch, Vec<String>> {
+    let Some(sub) = spec.patch_mode() else {
+        return Err(vec!["not a patch-mode challenge (no [submissions])".into()]);
+    };
+    if bytes.len() as u64 > sub.max_patch_bytes {
+        return Err(vec![format!(
+            "the patch is {} bytes, over max_patch_bytes ({})",
+            bytes.len(),
+            sub.max_patch_bytes
+        )]);
+    }
+    let p = parse(bytes)?;
+    let errors = check(&p, &spec.challenge.slug, &sub.editable);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let base: PathBuf = challenge_dir.join(&sub.base);
+    apply(&p, &base, out).map_err(|e| vec![e])?;
+    let finish = || -> Result<(), String> {
+        let size = tree_bytes(out)?;
+        if size > sub.max_tree_bytes {
+            return Err(format!(
+                "the patched tree is {size} bytes, over max_tree_bytes ({})",
+                sub.max_tree_bytes
+            ));
+        }
+        if tree_id(out)? == tree_id(&base)? {
+            return Err(format!(
+                "the patch leaves the tree identical to {}",
+                sub.base
+            ));
+        }
+        Ok(())
+    };
+    finish().map(|()| p).map_err(|e| {
+        let _ = std::fs::remove_dir_all(out);
+        vec![e]
+    })
 }
 
 /// Lines of the diff, with their 1-based line numbers in the whole file.
@@ -314,17 +674,19 @@ fn parse_diff(diff: &str, first: usize, errors: &mut Vec<String>) -> Vec<FileCha
         first,
     };
     let mut files: Vec<FileChange> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     while c.peek().is_some() {
-        let start = c.lineno();
+        let (start, at) = (c.lineno(), c.i);
         match section(&mut c) {
-            Ok(f) if files.iter().any(|g| g.path == f.path) => {
+            Ok(f) if !seen.insert(f.path.clone()) => {
                 errors.push(format!("line {start}: `{}` is listed twice", f.path));
             }
             Ok(f) => files.push(f),
             Err(e) => {
                 errors.push(e);
-                // Resynchronise at the next section: no hunk line starts with `diff --git `.
-                c.i += 1;
+                // Resynchronise at the next section start after this one's first
+                // line. Rewind first: a short hunk may have consumed that start.
+                c.i = at + 1;
                 while c.peek().is_some_and(|l| !l.starts_with(DIFF_START)) {
                     c.i += 1;
                 }
@@ -347,6 +709,10 @@ fn git_path(rest: &str) -> Result<String, String> {
         && a.is_some()
         && a == rest.get(5 + n..);
     match a {
+        Some(p) if same && has_dot_git(p) => Err(format!(
+            "path `{}` has a `.git` component, which is not allowed",
+            quote(p)
+        )),
         Some(p) if same && crate::paths::is_canonical(p) => Ok(p.to_string()),
         Some(p) if same => Err(format!(
             "path `{}` is not canonical (relative, `[A-Za-z0-9._-/]`, no `.` or `..`)",
@@ -357,6 +723,11 @@ fn git_path(rest: &str) -> Result<String, String> {
             quote(rest)
         )),
     }
+}
+
+/// True if a component of `path` is `.git` in any letter case.
+fn has_dot_git(path: &str) -> bool {
+    path.split('/').any(|c| c.eq_ignore_ascii_case(".git"))
 }
 
 /// True if `s` is a non-empty run of ASCII hex digits.
@@ -562,8 +933,11 @@ fn section(c: &mut Cursor) -> Result<FileChange, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::challenge::Spec;
+    use crate::paths;
+    use std::path::PathBuf;
 
     const OK: &str = "Challenge: toy\nBuilds-on: baseline\nModel: m1\nSummary: lower the answer\n\nnotes here\n\ndiff --git a/answer b/answer\n--- a/answer\n+++ b/answer\n@@ -1 +1 @@\n-50\n+40\n";
 
@@ -779,5 +1153,275 @@ mod tests {
         ] {
             assert!(parse(&with_diff(d)).is_err(), "{d:?}");
         }
+    }
+
+    /// A scratch directory holding `files`.
+    fn tree(files: &[(&str, &[u8])]) -> PathBuf {
+        let dir = paths::scratch("tree");
+        for (path, bytes) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A patch-mode challenge `toy` (directory `<scratch>/toy`) with `baseline/answer` =
+    /// "50\n", editable = ["answer"], max_patch_bytes = 400, max_tree_bytes = 8.
+    pub(crate) fn toy_challenge() -> (PathBuf, Spec) {
+        let text = r#"[challenge]
+slug = "toy"
+family = "resource"
+direction = "minimise"
+status = "open"
+runner = "ubuntu-24.04"
+[submissions]
+mode = "patch"
+base = "baseline"
+editable = ["answer"]
+max_patch_bytes = 400
+max_tree_bytes = 8
+[commands]
+setup = "./setup.sh"
+verify = "./verifier/run"
+score = "./bench/run"
+[objective]
+expr = "answer"
+min_improvement_bips = 100
+"#;
+        let dir = paths::scratch("toy-challenge").join("toy");
+        std::fs::create_dir_all(dir.join("baseline")).unwrap();
+        std::fs::write(dir.join("baseline/answer"), b"50\n").unwrap();
+        std::fs::write(dir.join("challenge.toml"), text).unwrap();
+        (dir, Spec::parse(text).unwrap())
+    }
+
+    #[test]
+    fn apply_modify_add_delete() {
+        let base = tree(&[("answer", b"50\n"), ("src/old.ak", b"x\n")]);
+        let p = parse(&with_diff(&format!("{MODIFY}{ADD}{DEL}"))).unwrap();
+        let out = paths::scratch("applied");
+        apply(&p, &base, &out).unwrap();
+        assert_eq!(std::fs::read(out.join("answer")).unwrap(), b"40\n");
+        assert_eq!(std::fs::read(out.join("src/new.ak")).unwrap(), b"a\nb\n");
+        assert!(!out.join("src/old.ak").exists());
+        assert_eq!(std::fs::read(base.join("answer")).unwrap(), b"50\n"); // base untouched
+    }
+
+    #[test]
+    fn apply_is_exact() {
+        let base = tree(&[("answer", b"51\n")]);
+        let p = parse(&with_diff(MODIFY)).unwrap(); // expects "50"
+        assert!(apply(&p, &base, &paths::scratch("a"))
+            .unwrap_err()
+            .contains("answer"));
+        let p = parse(&with_diff(
+            &MODIFY
+                .replace("a/answer", "a/nope")
+                .replace("b/answer", "b/nope"),
+        ))
+        .unwrap();
+        assert!(apply(&p, &base, &paths::scratch("b")).is_err()); // modify of a missing file
+    }
+
+    #[test] // Review Focus 1
+    fn no_trailing_newline_and_crlf_are_byte_exact() {
+        let base = tree(&[
+            ("program.flat.hex", b"00ff"),
+            ("src/a.ak", b"one\r\ntwo\r\n"),
+        ]);
+        let d = "diff --git a/program.flat.hex b/program.flat.hex\n--- a/program.flat.hex\n+++ b/program.flat.hex\n@@ -1 +1 @@\n-00ff\n\\ No newline at end of file\n+11ee\n\\ No newline at end of file\n\
+                 diff --git a/src/a.ak b/src/a.ak\n--- a/src/a.ak\n+++ b/src/a.ak\n@@ -1,2 +1,2 @@\n one\r\n-two\r\n+2\r\n";
+        let out = paths::scratch("nl");
+        apply(&parse(&with_diff(d)).unwrap(), &base, &out).unwrap();
+        assert_eq!(
+            std::fs::read(out.join("program.flat.hex")).unwrap(),
+            b"11ee"
+        );
+        assert_eq!(
+            std::fs::read(out.join("src/a.ak")).unwrap(),
+            b"one\r\n2\r\n"
+        );
+    }
+
+    #[test]
+    fn tree_id_tracks_content_and_paths() {
+        let a = tree(&[("x", b"1\n"), ("d/y", b"2\n")]);
+        let b = tree(&[("d/y", b"2\n"), ("x", b"1\n")]);
+        let c = tree(&[("x", b"1\n"), ("d/z", b"2\n")]);
+        assert_eq!(tree_id(&a).unwrap(), tree_id(&b).unwrap());
+        assert_ne!(tree_id(&a).unwrap(), tree_id(&c).unwrap());
+    }
+
+    #[test]
+    fn materialise_enforces_limits_and_change() {
+        let (dir, spec) = toy_challenge();
+        assert!(materialise(&dir, &spec, &with_diff(MODIFY), &paths::scratch("m1")).is_ok());
+        let big = with_diff(&MODIFY.replace("+40", "+123456789"));
+        assert!(materialise(&dir, &spec, &big, &paths::scratch("m2"))
+            .unwrap_err()
+            .join(" ")
+            .contains("max_tree_bytes"));
+        let long = [with_diff(MODIFY), vec![b'\n'; 400]].concat();
+        assert!(materialise(&dir, &spec, &long, &paths::scratch("m3"))
+            .unwrap_err()
+            .join(" ")
+            .contains("max_patch_bytes"));
+        let noop = with_diff(&MODIFY.replace("+40", "+50"));
+        assert!(materialise(&dir, &spec, &noop, &paths::scratch("m4"))
+            .unwrap_err()
+            .join(" ")
+            .contains("baseline"));
+    }
+
+    #[test]
+    fn check_refuses_dot_git() {
+        // `parse` refuses these paths; `check` refuses them too, as a second line.
+        for path in [".git/config", "src/.GIT/hooks/pre-commit", ".git"] {
+            let mut p = parse(&with_diff(ADD)).unwrap();
+            p.files[0].path = path.into();
+            let e = check(&p, "toy", &["src/".into(), ".git".into(), ".GIT".into()]).join("; ");
+            assert!(e.contains(path) && e.contains(".git"), "{path}: {e}");
+        }
+        let p = parse(&with_diff(&ADD.replace("src/new.ak", "src/.gitignore"))).unwrap();
+        assert!(check(&p, "toy", &["src/".into()]).is_empty());
+    }
+
+    #[test]
+    fn parse_refuses_dot_git_components() {
+        for path in ["src/.git/config", ".Git/hooks/x", ".git", "src/.GIT"] {
+            let e = parse(&with_diff(&ADD.replace("src/new.ak", path)))
+                .unwrap_err()
+                .join("; ");
+            assert!(e.contains(path) && e.contains(".git"), "{path}: {e}");
+        }
+        for path in ["src/.gitignore", "src/x.git", ".github/x"] {
+            assert!(
+                parse(&with_diff(&ADD.replace("src/new.ak", path))).is_ok(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_short_hunk_does_not_hide_the_next_section() {
+        // The first hunk's header promises 3 old lines, so its body runs into the
+        // next `diff --git` line; that section's own error must still be reported.
+        let d = format!(
+            "{}{}",
+            MODIFY.replace("@@ -1 +1 @@", "@@ -1,3 +1 @@"),
+            ADD.replace("100644", "100755")
+        );
+        let e = parse(&with_diff(&d)).unwrap_err();
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("answer"), "{e:?}");
+        assert!(
+            e[1].contains("src/new.ak") && e[1].contains("100755"),
+            "{e:?}"
+        );
+    }
+
+    /// `apply` refuses, naming the path, and leaves no output tree behind.
+    fn refused(files: &[(&str, &[u8])], d: &str, path: &str) {
+        let base = tree(files);
+        let out = paths::scratch("refused");
+        let e = apply(&parse(&with_diff(d)).unwrap(), &base, &out).unwrap_err();
+        assert!(e.contains(path), "{e}");
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn add_over_a_file_or_directory_is_refused() {
+        let add = |p: &str| ADD.replace("src/new.ak", p);
+        // `x/y` where `x` is a file in the base.
+        refused(&[("x", b"1\n")], &add("x/y"), "x/y");
+        // A path that is a directory in the base.
+        refused(&[("x/y", b"1\n")], &add("x"), "`x`");
+        // A file that already exists.
+        refused(&[("src/new.ak", b"a\nb\n")], ADD, "src/new.ak");
+        // `x` and `x/y` in one patch, in either order.
+        refused(&[], &format!("{}{}", add("x"), add("x/y")), "x/y");
+        refused(&[], &format!("{}{}", add("x/y"), add("x")), "`x`");
+        // Modify and delete need a regular file.
+        refused(&[("answer/f", b"50\n")], MODIFY, "answer");
+        refused(&[("src", b"x\n")], DEL, "src/old.ak");
+    }
+
+    #[test]
+    fn case_collisions_are_refused_or_kept_apart() {
+        // On a case-insensitive filesystem `A` and `a` are one file: refused.
+        // On a case-sensitive one they are two files, both written.
+        let base = tree(&[]);
+        let out = paths::scratch("case");
+        let d = format!(
+            "{}{}",
+            ADD.replace("src/new.ak", "A"),
+            ADD.replace("src/new.ak", "a")
+        );
+        match apply(&parse(&with_diff(&d)).unwrap(), &base, &out) {
+            Err(e) => assert!(e.contains("`a`"), "{e}"),
+            Ok(()) => assert!(out.join("A").is_file() && out.join("a").is_file()),
+        }
+        // A modify must name the file exactly as it is in the base.
+        refused(&[("Answer", b"50\n")], MODIFY, "answer");
+    }
+
+    #[test]
+    fn delete_must_remove_every_line_and_prunes_empty_dirs() {
+        refused(&[("src/old.ak", b"x\ny\n")], DEL, "src/old.ak");
+        let base = tree(&[("answer", b"50\n"), ("src/old.ak", b"x\n")]);
+        let out = paths::scratch("prune");
+        apply(&parse(&with_diff(DEL)).unwrap(), &base, &out).unwrap();
+        assert!(!out.join("src").exists());
+        assert!(out.join("answer").is_file());
+    }
+
+    #[test]
+    fn hunks_apply_at_their_lines_only() {
+        let base = tree(&[("f", b"a\nb\nc\nd\ne\n")]);
+        let d = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2 +2 @@\n-b\n+B\n@@ -4,0 +5 @@\n+d2\n";
+        let out = paths::scratch("hunks");
+        apply(&parse(&with_diff(d)).unwrap(), &base, &out).unwrap();
+        assert_eq!(
+            std::fs::read(out.join("f")).unwrap(),
+            b"a\nB\nc\nd\nd2\ne\n"
+        );
+        // The same change one line off does not apply: no offsets, no fuzz.
+        refused(&[("f", b"z\na\nb\nc\nd\ne\n")], d, "`f`");
+        // A new last line without a newline must really end the file.
+        let d = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+A\n\\ No newline at end of file\n";
+        refused(&[("f", b"a\nb\n")], d, "`f`");
+        // A hunk past the end of the file.
+        refused(
+            &[("f", b"a\n")],
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -3 +3 @@\n-a\n+b\n",
+            "`f`",
+        );
+    }
+
+    #[test]
+    fn base_with_a_symlink_is_refused() {
+        let base = tree(&[("answer", b"50\n")]);
+        std::os::unix::fs::symlink("/etc/passwd", base.join("link")).unwrap();
+        assert!(tree_id(&base).unwrap_err().contains("link"));
+        assert!(tree_bytes(&base).unwrap_err().contains("link"));
+        let out = paths::scratch("sym");
+        let e = apply(&parse(&with_diff(MODIFY)).unwrap(), &base, &out).unwrap_err();
+        assert!(e.contains("link"), "{e}");
+        // `out` must not exist already.
+        let out = tree(&[]);
+        let base = tree(&[("answer", b"50\n")]);
+        assert!(apply(&parse(&with_diff(MODIFY)).unwrap(), &base, &out).is_err());
+    }
+
+    #[test]
+    fn tree_bytes_sums_files() {
+        assert_eq!(
+            tree_bytes(&tree(&[("x", b"12"), ("d/y", b"345")])).unwrap(),
+            5
+        );
+        assert_eq!(tree_bytes(&tree(&[])).unwrap(), 0);
+        assert!(tree_id(&tree(&[])).is_ok());
     }
 }
