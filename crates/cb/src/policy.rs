@@ -7,6 +7,7 @@
 //! the editable surface are allowed here.
 
 use crate::paths;
+use crate::pipeline::esc;
 use std::path::Path;
 use std::process::Command;
 
@@ -61,18 +62,18 @@ fn check_raw(raw: &[u8], editable: &[String]) -> Result<(), Vec<String>> {
         let path = String::from_utf8_lossy(path);
         let parts: Vec<&str> = header.trim_start_matches(':').split(' ').collect();
         let [_old_mode, new_mode, _, _, status] = parts[..] else {
-            errors.push(format!("{path}: malformed diff entry"));
+            errors.push(format!("{}: malformed diff entry", esc(&path)));
             continue;
         };
         if !paths::within(&[path.as_ref()], &roots) {
-            errors.push(format!("{path}: outside the editable paths"));
+            errors.push(format!("{}: outside the editable paths", esc(&path)));
         }
         if status != "D" {
             match new_mode {
-                SYMLINK => errors.push(format!("{path}: symlink")),
-                GITLINK => errors.push(format!("{path}: gitlink (submodule)")),
+                SYMLINK => errors.push(format!("{}: symlink", esc(&path))),
+                GITLINK => errors.push(format!("{}: gitlink (submodule)", esc(&path))),
                 "100644" | "100755" => {}
-                m => errors.push(format!("{path}: unexpected mode {m}")),
+                m => errors.push(format!("{}: unexpected mode {m}", esc(&path))),
             }
         }
     }

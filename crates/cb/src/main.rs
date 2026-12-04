@@ -334,7 +334,7 @@ fn main() -> ExitCode {
                         println!("gate ok: {}", g.slug.unwrap_or_default());
                         Ok(())
                     } else {
-                        Err(format!("gate refused:\n  {}", g.errors.join("\n  ")))
+                        Err(refusal(&g.errors))
                     }
                 })
         }
@@ -559,5 +559,32 @@ fn run_preflight(dir: &Path, out: &Path) -> Result<(), String> {
         Err("preflight blocked".into())
     } else {
         Ok(())
+    }
+}
+
+/// The `cb gate` refusal for the log: one line per error, control characters escaped, and each
+/// line starting with "- " so none can begin a GitHub workflow command.
+fn refusal(errors: &[String]) -> String {
+    let lines: Vec<String> = errors
+        .iter()
+        .map(|e| format!("  - {}", pipeline::esc(e)))
+        .collect();
+    format!("gate refused:\n{}", lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusal_keeps_each_error_on_one_line() {
+        let r = refusal(&[
+            "a\n::set-output name=slug::pwn".into(),
+            "b\r::stop-commands::x\u{1b}[0m".into(),
+        ]);
+        assert_eq!(r.lines().count(), 3, "{r}");
+        assert!(r.lines().skip(1).all(|l| l.starts_with("  - ")), "{r}");
+        assert!(r.contains("a\\n::set-output name=slug::pwn"), "{r}");
+        assert!(!r.contains('\r') && !r.contains('\u{1b}'), "{r}");
     }
 }

@@ -91,6 +91,20 @@ impl Gate {
     }
 }
 
+/// Escapes control characters (newlines included) in untrusted text, so that one message
+/// stays on one log line and cannot start a GitHub workflow command.
+pub(crate) fn esc(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 /// `gate_as` with no PR author.
 #[allow(dead_code)] // the CLI passes --actor through gate_as; tests call this
 pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate {
@@ -101,6 +115,22 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
 /// and, if allowed, writes the head's editable files (patch mode: the patched
 /// tree) to `out`. `actor` is the PR author's login; patch ids must start with it.
 pub fn gate_as(
+    repo: &Path,
+    root: &str,
+    base: &str,
+    head: &str,
+    out: &Path,
+    actor: Option<&str>,
+) -> Gate {
+    let mut g = gate_checks(repo, root, base, head, out, actor);
+    // Second layer: every message may quote PR paths or ids.
+    for e in &mut g.errors {
+        *e = esc(e);
+    }
+    g
+}
+
+fn gate_checks(
     repo: &Path,
     root: &str,
     base: &str,
@@ -168,7 +198,11 @@ pub fn gate_as(
                 g,
                 format!(
                     "a submission must change exactly one challenge under {root}/; touches: {}",
-                    changed.join(", ")
+                    changed
+                        .iter()
+                        .map(|p| esc(p))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             )
         }
@@ -245,12 +279,13 @@ pub fn gate_as(
                     bytes += f.get(3).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0)
                 }
                 Some(mode) => g.errors.push(format!(
-                    "{path}: mode {mode} (symlink/gitlink) in the editable tree"
+                    "{}: mode {mode} (symlink/gitlink) in the editable tree",
+                    esc(path)
                 )),
                 None => {}
             }
             if !paths::is_canonical(path) {
-                g.errors.push(format!("{path}: path not canonical"));
+                g.errors.push(format!("{}: path not canonical", esc(path)));
             }
         }
     }
@@ -966,6 +1001,12 @@ pub(crate) mod tests {
             std::fs::read_to_string(out.join("challenges/toy/candidate/answer")).unwrap(),
             "60\n"
         );
+    }
+
+    #[test]
+    fn esc_escapes_control_characters_only() {
+        assert_eq!(esc("a/b \"c\" é"), "a/b \"c\" é");
+        assert_eq!(esc("x\n::y\r\t\u{1b}"), "x\\n::y\\r\\t\\u{1b}");
     }
 
     #[test]

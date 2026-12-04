@@ -5,7 +5,7 @@
 use crate::challenge::Spec;
 use crate::patch;
 use crate::paths;
-use crate::pipeline::{self, Gate};
+use crate::pipeline::{self, esc, Gate};
 use std::path::Path;
 
 /// Applies the patch-mode rules to `base..head` (`base` is the merge-base), collecting every
@@ -31,7 +31,7 @@ pub fn check(
 
     // 1. Exactly one added file, <dir><id>.patch.
     let id = match added_patch(repo, &dir, base, head) {
-        Ok(id) => id,
+        Ok(id) => Some(id),
         Err(e) => {
             g.errors.push(e);
             None
@@ -45,20 +45,23 @@ pub fn check(
         ));
     }
     let Some(id) = id else { return };
-    g.submission = Some(id.clone());
 
     // 3. A well-formed id, owned by the PR author.
     let well_formed = patch::is_id(&id);
-    if !well_formed {
+    if well_formed {
+        g.submission = Some(id.clone());
+    } else {
         g.errors.push(format!(
-            "submission id {id:?}: an id is 3-63 characters of a-z, 0-9 and -, starting with a letter or digit"
+            "submission id \"{}\": an id is 3-63 characters of a-z, 0-9 and -, starting with a letter or digit",
+            esc(&id)
         ));
     }
     if let Some(actor) = actor {
         if !patch::id_belongs_to(&id, actor) {
             g.errors.push(format!(
-                "submission id {id:?} must start with `{}-` (the PR author's login)",
-                actor.to_lowercase()
+                "submission id \"{}\" must start with `{}-` (the PR author's login)",
+                esc(&id),
+                esc(&actor.to_lowercase())
             ));
         }
     }
@@ -71,7 +74,8 @@ pub fn check(
                 .any(|r| r["submission"] == id.as_str() && r["stage"] == "promotion")
             {
                 g.errors.push(format!(
-                    "submission id {id:?} is already used; choose a new id"
+                    "submission id \"{}\" is already used; choose a new id",
+                    esc(&id)
                 ));
             }
         }
@@ -110,7 +114,7 @@ pub fn check(
     let p = match patch::materialise(&challenge_dir, spec, &bytes, &tree) {
         Ok(p) => p,
         Err(errs) => {
-            g.errors.extend(errs);
+            g.errors.extend(errs.iter().map(|e| esc(e)));
             return;
         }
     };
@@ -130,7 +134,8 @@ pub fn check(
         && !(patch::is_id(builds_on) && landed.iter().any(|(id, _)| id == builds_on))
     {
         g.errors.push(format!(
-            "Builds-on {builds_on:?}: not `baseline` and not a landed submission in {dir}"
+            "Builds-on \"{}\": not `baseline` and not a landed submission in {dir}",
+            esc(builds_on)
         ));
     }
 
@@ -143,10 +148,15 @@ pub fn check(
     for (other, blob) in &landed {
         match landed_tree(repo, &challenge_dir, spec, blob) {
             Ok(t) if t == mine => g.errors.push(format!(
-                "the patched tree is identical to landed submission {other:?}"
+                "the patched tree is identical to landed submission \"{}\"",
+                esc(other)
             )),
             Ok(_) => {}
-            Err(e) => eprintln!("warning: landed submission {other:?} skipped: {e}"),
+            Err(e) => eprintln!(
+                "warning: landed submission \"{}\" skipped: {}",
+                esc(other),
+                esc(&e)
+            ),
         }
     }
     if !g.errors.is_empty() {
@@ -154,9 +164,8 @@ pub fn check(
     }
 }
 
-/// Rule 1: the diff is exactly one entry, an added `<dir><id>.patch`. Returns the id, or
-/// `None` (with no message) for an empty diff.
-fn added_patch(repo: &Path, dir: &str, base: &str, head: &str) -> Result<Option<String>, String> {
+/// Rule 1: the diff is exactly one entry, an added `<dir><id>.patch`. Returns the id.
+fn added_patch(repo: &Path, dir: &str, base: &str, head: &str) -> Result<String, String> {
     let raw = pipeline::git(
         repo,
         &["diff", "--name-status", "-z", "--no-renames", base, head],
@@ -178,15 +187,15 @@ fn added_patch(repo: &Path, dir: &str, base: &str, head: &str) -> Result<Option<
             .map(str::to_string)
     };
     match entries[..] {
-        [("A", path)] if id_of(path).is_some() => Ok(id_of(path)),
+        [("A", path)] if let Some(id) = id_of(path) => Ok(id),
         _ => {
             // List everything but the one added patch, if there is exactly one.
             let added = |(s, p): &&(&str, &str)| *s == "A" && id_of(p).is_some();
             let one_added = entries.iter().filter(added).count() == 1;
-            let others: Vec<&str> = entries
+            let others: Vec<String> = entries
                 .iter()
                 .filter(|e| !(one_added && added(e)))
-                .map(|(_, p)| *p)
+                .map(|(_, p)| esc(p))
                 .collect();
             Err(format!(
                 "a submission adds exactly one file, {dir}<id>.patch; this PR also changes: {}",
@@ -418,6 +427,12 @@ min_improvement_bips = 0
                 "id",
             ),
             (
+                // Passes id_belongs_to("bob"), so only is_id can refuse it.
+                "id too long",
+                vec![(format!("{p}/bob-{}.patch", "a".repeat(70)), P40.into())],
+                "an id is 3-63 characters",
+            ),
+            (
                 "id reused after rejection",
                 vec![(format!("{p}/alice-gone.patch"), P40.into())],
                 "already used",
@@ -483,16 +498,22 @@ min_improvement_bips = 0
             &dir,
             "ln -s ../verifier/run challenges/toy/submissions/bob-a.patch",
         );
-        assert!(!pipeline::gate_as(
+        let g = pipeline::gate_as(
             &dir,
             "challenges",
             "main",
             &h,
             &paths::scratch("pg"),
-            Some("bob")
-        )
-        .errors
-        .is_empty());
+            Some("bob"),
+        );
+        assert!(
+            g.errors
+                .iter()
+                .any(|e| e.contains("mode 120000; a patch file is a regular file (100644)")),
+            "{:?}",
+            g.errors
+        );
+        assert!(g.patch_sha.is_none());
         let dir = repo_with_status("draft");
         let h = pr(&dir, &[("challenges/toy/submissions/bob-a.patch", P40)]);
         assert!(pipeline::gate_as(
@@ -540,6 +561,73 @@ min_improvement_bips = 0
             g.errors
         );
         assert!(!out.exists());
+    }
+
+    /// A file name that would start a GitHub workflow command on its own log line.
+    pub(crate) const HOSTILE: &str = "x\n::set-output name=slug::pwn";
+
+    fn no_raw_line_breaks(errors: &[String]) {
+        assert!(!errors.is_empty());
+        assert!(
+            errors
+                .iter()
+                .all(|e| !e.contains('\n') && !e.contains('\r')),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn hostile_paths_are_escaped_in_patch_mode_refusals() {
+        let dir = patch_repo();
+        let p = "challenges/toy/submissions";
+        for files in [
+            vec![(format!("{p}/{HOSTILE}"), P40.to_string())],
+            vec![
+                (format!("{p}/bob-a.patch"), P40.to_string()),
+                (HOSTILE.to_string(), "x".to_string()),
+            ],
+            vec![(format!("{p}/bob-{HOSTILE}.patch"), P40.to_string())],
+        ] {
+            let h = pr_owned(&dir, &files);
+            let g = pipeline::gate_as(
+                &dir,
+                "challenges",
+                "main",
+                &h,
+                &paths::scratch("pg"),
+                Some("bob"),
+            );
+            no_raw_line_breaks(&g.errors);
+            assert!(
+                g.errors.iter().any(|e| e.contains("x\\n::set-output")),
+                "{:?}",
+                g.errors
+            );
+            assert_eq!(g.submission, None);
+        }
+    }
+
+    #[test]
+    fn hostile_paths_are_escaped_in_in_place_refusals() {
+        let dir = pipeline::tests::repo();
+        for files in [
+            vec![(
+                format!("challenges/toy/candidate/{HOSTILE}"),
+                "1\n".to_string(),
+            )],
+            vec![
+                (
+                    "challenges/toy/candidate/answer".to_string(),
+                    "1\n".to_string(),
+                ),
+                (HOSTILE.to_string(), "x".to_string()),
+            ],
+            vec![(format!("challenges/{HOSTILE}/a"), "x".to_string())],
+        ] {
+            let h = pr_owned(&dir, &files);
+            let g = pipeline::gate(&dir, "challenges", "main", &h, &paths::scratch("pg"));
+            no_raw_line_breaks(&g.errors);
+        }
     }
 
     #[test]

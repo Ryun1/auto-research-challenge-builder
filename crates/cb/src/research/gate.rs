@@ -123,14 +123,20 @@ pub fn check(
             "100644" | "100755" => {
                 bytes += f.get(3).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0)
             }
-            "120000" => g.errors.push(format!("{path}: symlink in a submission")),
-            "160000" => g
+            "120000" => g
                 .errors
-                .push(format!("{path}: gitlink (submodule) in a submission")),
-            m => g.errors.push(format!("{path}: mode {m} in a submission")),
+                .push(format!("{}: symlink in a submission", pipeline::esc(path))),
+            "160000" => g.errors.push(format!(
+                "{}: gitlink (submodule) in a submission",
+                pipeline::esc(path)
+            )),
+            m => g
+                .errors
+                .push(format!("{}: mode {m} in a submission", pipeline::esc(path))),
         }
         if !paths::is_canonical(path) {
-            g.errors.push(format!("{path}: path not canonical"));
+            g.errors
+                .push(format!("{}: path not canonical", pipeline::esc(path)));
         }
         if path == format!("{dir}/submission.toml") {
             toml_ok = mode == "100644";
@@ -169,7 +175,8 @@ pub fn check(
 
 fn only_add(path: &str, root: &str, slug: &str) -> String {
     format!(
-        "{path}: a research submission may only add files under {root}/{slug}/submissions/<id>/"
+        "{}: a research submission may only add files under {root}/{slug}/submissions/<id>/",
+        pipeline::esc(path)
     )
 }
 
