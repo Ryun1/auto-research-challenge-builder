@@ -111,11 +111,17 @@ enum Command {
         #[arg(long, default_value = "challenges")]
         root: PathBuf,
         /// Score baseline/ instead of the checkout's editable files
-        #[arg(long, conflicts_with = "submission")]
+        #[arg(long, conflicts_with_all = ["submission", "patch", "id"])]
         baseline: bool,
         /// Directory written by `cb gate`
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["patch", "id"])]
         submission: Option<PathBuf>,
+        /// Patch mode: score this .patch file applied to baseline/
+        #[arg(long, conflicts_with = "id")]
+        patch: Option<PathBuf>,
+        /// Patch mode: score the landed submissions/<id>.patch
+        #[arg(long)]
+        id: Option<String>,
         /// Run verify/score as nobody with no network (Linux, sudo)
         #[arg(long)]
         sandbox: bool,
@@ -337,25 +343,52 @@ fn main() -> ExitCode {
             root,
             baseline,
             submission,
+            patch,
+            id,
             sandbox,
             against_record,
             out,
         } => {
-            let source = match (&submission, baseline) {
-                (Some(dir), _) => pipeline::Source::Submission(dir),
-                (None, true) => pipeline::Source::Baseline,
-                (None, false) => pipeline::Source::AsIs,
+            // --patch / --id: the patched tree, built in a scratch dir.
+            let patched = match (&patch, &id) {
+                (None, None) => Ok(None),
+                _ => challenge::Spec::load(&root.join(&slug)).and_then(|spec| {
+                    if spec.patch_mode().is_none() {
+                        return Err("--patch and --id are for patch-mode challenges".to_string());
+                    }
+                    let file = match (&patch, &id) {
+                        (Some(f), _) => f.clone(),
+                        (None, Some(i)) if patch::is_id(i) => root
+                            .join(&slug)
+                            .join("submissions")
+                            .join(format!("{i}.patch")),
+                        (None, _) => return Err("--id: not a valid submission id".to_string()),
+                    };
+                    pipeline::patched_tree(&root, &slug, &file).map(Some)
+                }),
             };
             let rec = if against_record {
                 pipeline::record_tree(&root, &slug)
             } else {
                 Ok(None)
             };
-            rec.and_then(|rec| {
-                let against = rec.as_ref().map(|(c, t)| (c.as_str(), t.as_path()));
-                pipeline::score(&root, &slug, source, sandbox, against)
-            })
-            .and_then(|v| {
+            let scored = patched.and_then(|patched| {
+                let source = match (&patched, &submission, baseline) {
+                    (Some(t), _, _) => pipeline::Source::Tree(t),
+                    (None, Some(dir), _) => pipeline::Source::Submission(dir),
+                    (None, None, true) => pipeline::Source::Baseline,
+                    (None, None, false) => pipeline::Source::AsIs,
+                };
+                let v = rec.and_then(|rec| {
+                    let against = rec.as_ref().map(|(c, t)| (c.as_str(), t.as_path()));
+                    pipeline::score(&root, &slug, source, sandbox, against)
+                });
+                if let Some(t) = &patched {
+                    let _ = std::fs::remove_dir_all(t);
+                }
+                v
+            });
+            scored.and_then(|v| {
                 let text = serde_json::to_string_pretty(&v).unwrap();
                 println!("{text}");
                 std::fs::write(&out, text + "\n").map_err(|e| e.to_string())

@@ -12,7 +12,7 @@
 use crate::challenge::{challenge_type, Spec};
 use crate::preflight::{self, host, metrics, run_in, verify_infra, verify_ok};
 use crate::research::spec::ResearchSpec;
-use crate::{haskellpolicy, paths, policy, rustpolicy};
+use crate::{haskellpolicy, patch, paths, policy, rustpolicy};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -300,6 +300,19 @@ pub enum Source<'a> {
     Baseline,
     /// Files exported by `gate` (a directory mirroring the repo layout).
     Submission(&'a Path),
+    /// A directory that is the candidate tree itself.
+    Tree(&'a Path),
+}
+
+/// Materialises `<root>/<slug>/submissions/<id>.patch` (or a patch file at `path`) into a scratch dir.
+pub fn patched_tree(root: &Path, slug: &str, patch_file: &Path) -> Result<PathBuf, String> {
+    let dir = root.join(slug);
+    let spec = Spec::load(&dir)?;
+    let bytes = std::fs::read(patch_file).map_err(|e| format!("{}: {e}", patch_file.display()))?;
+    let out = paths::scratch(&format!("patched-{slug}"));
+    patch::materialise(&dir, &spec, &bytes, &out)
+        .map_err(|e| format!("{}: {}", patch_file.display(), e.join("; ")))?;
+    Ok(out)
 }
 
 /// Builds and scores one challenge. Setup and build run as the current user
@@ -324,13 +337,46 @@ fn fill_editable(ws: &Path, editable: &str, from: &Path) -> Result<(), String> {
     }
 }
 
-/// The current record's commit and its editable tree, extracted with
-/// `git archive` from the repo that holds `root` (for `score --against`).
+/// The current record and its editable tree (for `score --against-record`).
+/// Patch mode: the record's submission id (or "baseline") and its tree, built
+/// from `baseline/` and `submissions/<id>.patch`. In-place: its commit and the
+/// editable tree extracted with `git archive` from the repo that holds `root`.
 pub fn record_tree(root: &Path, slug: &str) -> Result<Option<(String, PathBuf)>, String> {
+    let spec = Spec::load(&root.join(slug))?;
+    if spec.patch_mode().is_some() {
+        let results = read_results(root, slug)?;
+        let Some(rec) = current_record(&results) else {
+            return Ok(None);
+        };
+        let id = match (rec["submission"].as_str(), rec["status"].as_str()) {
+            (Some(id), _) => id,
+            // A baseline entry written before `record` named its submission.
+            (None, Some("baseline")) => "baseline",
+            (None, _) => return Err("the current record names no submission".into()),
+        };
+        if id == "baseline" {
+            return Ok(Some((id.into(), root.join(slug).join("baseline"))));
+        }
+        if !patch::is_id(id) {
+            return Err(format!(
+                "the current record's submission id {id:?} is not a valid id"
+            ));
+        }
+        let file = root
+            .join(slug)
+            .join("submissions")
+            .join(format!("{id}.patch"));
+        if !file.is_file() {
+            return Err(format!(
+                "the current record's patch {id} is missing ({})",
+                file.display()
+            ));
+        }
+        return Ok(Some((id.into(), patched_tree(root, slug, &file)?)));
+    }
     let Some(commit) = record_commit(root, slug)? else {
         return Ok(None);
     };
-    let spec = Spec::load(&root.join(slug))?;
     let editable = spec.candidate_dir()?;
     let out = paths::scratch(&format!("record-{slug}"));
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
@@ -363,6 +409,10 @@ pub fn score(
     let dir = root.join(slug);
     let spec = Spec::load(&dir)?;
     let editable = spec.candidate_dir()?;
+    let patch_mode = spec.patch_mode().is_some();
+    if patch_mode && matches!(source, Source::AsIs) {
+        return Err("patch mode: give --patch, --id, --baseline or --submission".into());
+    }
     // World-readable scratch copy: `nobody` can read and run it, not write it.
     let ws = paths::scratch(&format!("score-{slug}"));
     let status = Command::new("cp")
@@ -384,6 +434,7 @@ pub fn score(
                 .join(slug)
                 .join(editable),
         ),
+        Source::Tree(t) => Some(t.to_path_buf()),
     };
     if let Some(from) = fill {
         fill_editable(&ws, editable, &from)?;
@@ -511,20 +562,22 @@ pub fn score(
     if out["status"] == "rejected" {
         out["reason"] = "wall-time guard: regressed".into();
     }
-    if let (Some(rw), Some((commit, _))) = (&rec_ws, against) {
+    // `rec` is the record's commit, or its submission id in patch mode.
+    if let (Some(rw), Some((rec, _))) = (&rec_ws, against) {
         let rv = run_in(sandbox, &env, rw, &spec.commands.verify, seed);
         let rs = run_in(sandbox, &env, rw, &spec.commands.score, seed);
         let r_value =
             metrics(&rs).and_then(|m| m.get(&spec.objective.expr).and_then(Value::as_f64));
         match (verify_ok(&rv), r_value, value) {
             (true, Some(r), Some(c)) if r != 0.0 => {
-                out["paired"] = json!({"commit": commit, "value": r, "ratio": c / r});
+                let key = if patch_mode { "submission" } else { "commit" };
+                out["paired"] = json!({key: rec, "value": r, "ratio": c / r});
             }
             _ => {
                 if out["status"] == "valid" {
                     out["status"] = "infra_failed".into();
                     out["reason"] = format!(
-                        "the record ({commit}) did not verify and score on this sample: {}",
+                        "the record ({rec}) did not verify and score on this sample: {}",
                         if verify_ok(&rv) {
                             rs.detail
                         } else {
@@ -827,6 +880,7 @@ pub fn comment(gate: &Value, claim: Option<&Value>, entry: Option<&Value>) -> St
 pub(crate) mod tests {
     use super::*;
     use crate::challenge::scaffold;
+    use crate::patchgate::tests::{patch_repo, P40};
 
     pub(crate) fn sh(dir: &Path, script: &str) {
         let ok = Command::new("bash")
@@ -868,6 +922,34 @@ pub(crate) mod tests {
             ),
         );
         git_str(dir, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    /// Two baseline scores, then `record` at stage `baseline`.
+    pub(crate) fn record_baseline(root: &Path) {
+        let b = [
+            score(root, "toy", Source::Baseline, false, None).unwrap(),
+            score(root, "toy", Source::Baseline, false, None).unwrap(),
+        ];
+        let at = Attempt {
+            stage: "baseline",
+            commit: "c0",
+            by: "baseline",
+            model: "",
+            at: "t0",
+        };
+        assert_eq!(record(root, "toy", &b, &at).unwrap()["status"], "baseline");
+    }
+
+    /// Appends a `promoted` entry for patch `id` to toy's results.jsonl.
+    pub(crate) fn promote(root: &Path, id: &str) {
+        use std::io::Write;
+        let entry = json!({"schema": RESULTS_SCHEMA, "slug": "toy", "stage": "promotion",
+                           "status": "promoted", "submission": id, "commit": "c1", "value": 45.0});
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(results_path(root, "toy"))
+            .and_then(|mut f| writeln!(f, "{entry}"))
+            .unwrap();
     }
 
     #[test]
@@ -1201,5 +1283,63 @@ pub(crate) mod tests {
         );
         let refused = comment(&json!({"ok": false, "errors": ["x: outside"]}), None, None);
         assert!(refused.contains("Refused"));
+    }
+
+    #[test]
+    fn score_a_patch_file_and_a_landed_id() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let f = dir.join("p.patch");
+        std::fs::write(&f, P40).unwrap();
+        let t = patched_tree(&root, "toy", &f).unwrap();
+        let c = score(&root, "toy", Source::Tree(&t), false, None).unwrap();
+        assert_eq!(c["status"], "valid");
+        assert_eq!(c["value"], 40.0);
+        let t = patched_tree(
+            &root,
+            "toy",
+            &root.join("toy/submissions/alice-first.patch"),
+        )
+        .unwrap();
+        assert_eq!(
+            score(&root, "toy", Source::Tree(&t), false, None).unwrap()["value"],
+            45.0
+        );
+        assert!(score(&root, "toy", Source::AsIs, false, None)
+            .unwrap_err()
+            .contains("patch mode"));
+    }
+
+    #[test] // Review Focus 3
+    fn pairing_works_when_the_record_is_the_baseline_or_the_candidate_itself() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root); // results.jsonl: baseline, submission "baseline"
+        let (id, tree) = record_tree(&root, "toy").unwrap().unwrap();
+        assert_eq!(id, "baseline");
+        let cand = patched_tree(
+            &root,
+            "toy",
+            &root.join("toy/submissions/alice-first.patch"),
+        )
+        .unwrap();
+        let c = score(&root, "toy", Source::Tree(&cand), false, Some((&id, &tree))).unwrap();
+        assert_eq!(c["paired"]["submission"], "baseline");
+        assert_eq!(c["paired"]["ratio"], 45.0 / 50.0);
+        promote(&root, "alice-first"); // helper: append a promoted entry
+        let (id, tree) = record_tree(&root, "toy").unwrap().unwrap();
+        assert_eq!(id, "alice-first");
+        let c = score(&root, "toy", Source::Tree(&cand), false, Some((&id, &tree))).unwrap();
+        assert_eq!(c["paired"]["ratio"], 1.0);
+    }
+
+    #[test]
+    fn record_tree_names_a_missing_record_patch() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        promote(&root, "bob-vanished");
+        let e = record_tree(&root, "toy").unwrap_err();
+        assert!(e.contains("bob-vanished"), "{e}");
     }
 }
