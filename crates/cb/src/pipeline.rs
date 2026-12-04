@@ -180,8 +180,7 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
         ));
     }
     let editable: Vec<String> = spec
-        .paths
-        .editable
+        .editable()
         .iter()
         .map(|e| format!("{root}/{slug}/{}", e.trim_end_matches('/')))
         .collect();
@@ -214,10 +213,10 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
             }
         }
     }
-    if bytes > spec.paths.max_bytes {
+    if bytes > spec.max_tree_bytes() {
         g.errors.push(format!(
             "editable tree is {bytes} bytes > max_bytes {}",
-            spec.paths.max_bytes
+            spec.max_tree_bytes()
         ));
     }
     if !g.errors.is_empty() {
@@ -231,7 +230,7 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
         }
     }
     if let Some(rust) = &spec.rust {
-        for e in &spec.paths.editable {
+        for e in spec.editable() {
             let dir = out.join(root).join(&slug).join(e.trim_end_matches('/'));
             if let Err(errs) = rustpolicy::check_dir(&dir, &rust.allow) {
                 g.errors.extend(errs);
@@ -240,7 +239,7 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
     }
     if let Some(hs) = &spec.haskell {
         let base = repo.join(root).join(&slug).join("baseline");
-        for e in &spec.paths.editable {
+        for e in spec.editable() {
             let dir = out.join(root).join(&slug).join(e.trim_end_matches('/'));
             if let Err(errs) = haskellpolicy::check(&base, &dir, &hs.src) {
                 g.errors.extend(errs);
@@ -291,10 +290,7 @@ pub fn record_tree(root: &Path, slug: &str) -> Result<Option<(String, PathBuf)>,
         return Ok(None);
     };
     let spec = Spec::load(&root.join(slug))?;
-    let [editable] = &spec.paths.editable[..] else {
-        return Err("one editable path supported".into());
-    };
-    let editable = editable.trim_end_matches('/');
+    let editable = spec.candidate_dir()?;
     let out = paths::scratch(&format!("record-{slug}"));
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     // Paths relative to the repo top, which git archive wants.
@@ -325,10 +321,7 @@ pub fn score(
 ) -> Result<Value, String> {
     let dir = root.join(slug);
     let spec = Spec::load(&dir)?;
-    let [editable] = &spec.paths.editable[..] else {
-        return Err("one editable path supported".into());
-    };
-    let editable = editable.trim_end_matches('/');
+    let editable = spec.candidate_dir()?;
     // World-readable scratch copy: `nobody` can read and run it, not write it.
     let ws = paths::scratch(&format!("score-{slug}"));
     let status = Command::new("cp")

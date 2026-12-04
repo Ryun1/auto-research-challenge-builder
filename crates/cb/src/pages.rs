@@ -390,7 +390,7 @@ pub fn challenge(
         .map(|r| {
             let commit = str_of(&r["commit"]);
             let diff = matches!(str_of(&r["status"]), "promoted" | "valid_claim_better")
-                .then(|| patch(repo, slug, &spec.paths.editable, str_of(&r["stage"]), commit))
+                .then(|| patch(repo, slug, spec.editable(), str_of(&r["stage"]), commit))
                 .flatten()
                 .map(|text| {
                     let path = format!("diffs/{slug}/{commit}.patch");
@@ -413,8 +413,8 @@ pub fn challenge(
         "direction": spec.challenge.direction,
         "metric": spec.objective.expr,
         "min_improvement_bips": spec.objective.min_improvement_bips,
-        "editable": spec.paths.editable,
-        "max_bytes": spec.paths.max_bytes,
+        "editable": spec.editable(),
+        "max_bytes": spec.max_tree_bytes(),
         "baseline": base_value.map(|v| json!({"value": v, "at": str_of(&baseline.unwrap()["at"])})),
         "record": record.map(|r| json!({"value": r["value"].as_f64(), "by": str_of(&r["by"]), "at": str_of(&r["at"])})),
         "to_beat": to_beat,

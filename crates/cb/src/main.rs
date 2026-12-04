@@ -416,7 +416,7 @@ fn main() -> ExitCode {
                     };
                     let entry = pipeline::record(&root, &slug, &runs, &a)?;
                     let rc = pipeline::record_commit(&root, &slug)?;
-                    let editable = challenge::Spec::load(&root.join(&slug))?.paths.editable;
+                    let editable = challenge::Spec::load(&root.join(&slug))?.editable().to_vec();
                     println!(
                         "{}",
                         serde_json::json!({"entry": entry, "record_commit": rc, "editable": editable})

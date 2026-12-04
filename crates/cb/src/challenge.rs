@@ -14,7 +14,11 @@ use std::path::Path;
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub challenge: Meta,
-    pub paths: Paths,
+    /// In-place submissions: participants edit these paths in the repo.
+    /// Exactly one of `paths` and `submissions`.
+    pub paths: Option<Paths>,
+    /// Patch submissions: participants add a patch against `base`.
+    pub submissions: Option<Submissions>,
     pub commands: Commands,
     pub objective: Objective,
     pub perf: Option<Perf>,
@@ -53,6 +57,25 @@ pub struct Paths {
     pub editable: Vec<String>,
     pub max_bytes: u64,
 }
+
+/// Patch mode: a submission is one patch applied to the `base` tree; the
+/// patched tree is scored from the workspace directory `candidate`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Submissions {
+    /// Only `"patch"`.
+    pub mode: String,
+    /// The tree a patch applies to, relative to the challenge dir. Only `"baseline"`.
+    pub base: String,
+    /// Relative to `base`. A patch touching anything else is refused.
+    pub editable: Vec<String>,
+    pub max_patch_bytes: u64,
+    /// Cap on the patched tree.
+    pub max_tree_bytes: u64,
+}
+
+/// The workspace directory holding the patched tree in patch mode.
+const PATCH_CANDIDATE_DIR: &str = "candidate";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -166,6 +189,39 @@ impl Spec {
         Ok(spec)
     }
 
+    pub fn patch_mode(&self) -> Option<&Submissions> {
+        self.submissions.as_ref()
+    }
+
+    /// In-place: the entries of [paths] editable. Patch: [submissions] editable (relative to base).
+    pub fn editable(&self) -> &[String] {
+        match (&self.paths, &self.submissions) {
+            (Some(p), _) => &p.editable,
+            (None, Some(s)) => &s.editable,
+            (None, None) => &[],
+        }
+    }
+
+    /// In-place: the single [paths] editable entry without its trailing slash, or Err if there are several. Patch: "candidate".
+    pub fn candidate_dir(&self) -> Result<&str, String> {
+        if self.patch_mode().is_some() {
+            return Ok(PATCH_CANDIDATE_DIR);
+        }
+        match self.editable() {
+            [editable] => Ok(editable.trim_end_matches('/')),
+            _ => Err("one editable path supported".into()),
+        }
+    }
+
+    /// In-place: paths.max_bytes. Patch: max_tree_bytes.
+    pub fn max_tree_bytes(&self) -> u64 {
+        match (&self.paths, &self.submissions) {
+            (Some(p), _) => p.max_bytes,
+            (None, Some(s)) => s.max_tree_bytes,
+            (None, None) => 0,
+        }
+    }
+
     fn validate(&self) -> Result<(), String> {
         let c = &self.challenge;
         if let Some(t) = &c.kind {
@@ -198,32 +254,58 @@ impl Spec {
                 c.runner
             ));
         }
-        let editable: Vec<&str> = self
-            .paths
-            .editable
-            .iter()
-            .map(|p| p.trim_end_matches('/'))
-            .collect();
-        if editable.is_empty() || !editable.iter().all(|p| paths::is_canonical(p)) {
-            return Err("paths.editable: non-empty, relative, no . or .. components".into());
-        }
-        for protected in [
-            "challenge.toml",
-            "verifier",
-            "bench",
-            "baseline",
-            "reference",
-            "oracle",
-        ] {
-            if editable
-                .iter()
-                .any(|p| *p == protected || p.starts_with(&format!("{protected}/")))
-            {
-                return Err(format!("paths.editable: {protected} is part of the judge"));
+        match (&self.paths, &self.submissions) {
+            (Some(_), Some(_)) => return Err("[paths] or [submissions], not both".into()),
+            (None, None) => return Err("needs [paths] or [submissions]".into()),
+            (Some(p), None) => {
+                let editable: Vec<&str> =
+                    p.editable.iter().map(|p| p.trim_end_matches('/')).collect();
+                if editable.is_empty() || !editable.iter().all(|p| paths::is_canonical(p)) {
+                    return Err("paths.editable: non-empty, relative, no . or .. components".into());
+                }
+                for protected in [
+                    "challenge.toml",
+                    "verifier",
+                    "bench",
+                    "baseline",
+                    "reference",
+                    "oracle",
+                ] {
+                    if editable
+                        .iter()
+                        .any(|p| *p == protected || p.starts_with(&format!("{protected}/")))
+                    {
+                        return Err(format!("paths.editable: {protected} is part of the judge"));
+                    }
+                }
+                if p.max_bytes == 0 {
+                    return Err("paths.max_bytes must be > 0".into());
+                }
             }
-        }
-        if self.paths.max_bytes == 0 {
-            return Err("paths.max_bytes must be > 0".into());
+            (None, Some(s)) => {
+                if s.mode != "patch" {
+                    return Err(format!("submissions.mode {:?}: only \"patch\"", s.mode));
+                }
+                if s.base != "baseline" {
+                    return Err(format!("submissions.base {:?}: only \"baseline\"", s.base));
+                }
+                if s.editable.is_empty()
+                    || !s
+                        .editable
+                        .iter()
+                        .all(|p| paths::is_canonical(p.trim_end_matches('/')))
+                {
+                    return Err(
+                        "submissions.editable: non-empty, relative, no . or .. components".into(),
+                    );
+                }
+                if s.max_patch_bytes == 0 {
+                    return Err("submissions.max_patch_bytes must be > 0".into());
+                }
+                if s.max_tree_bytes == 0 {
+                    return Err("submissions.max_tree_bytes must be > 0".into());
+                }
+            }
         }
         match (c.family.as_str(), &self.perf, &self.commands.build) {
             ("perf", None, _) => return Err("perf family needs [perf]".into()),
@@ -599,5 +681,63 @@ mod tests {
         assert!(
             Spec::parse(&math.replace("[commands]\n", "[commands]\nbuild = \"./b\"\n")).is_err()
         );
+    }
+
+    const PATCH_SPEC: &str = r#"
+[challenge]
+slug = "toy"
+family = "resource"
+direction = "maximise"
+status = "open"
+runner = "ubuntu-24.04"
+[submissions]
+mode = "patch"
+base = "baseline"
+editable = ["program.flat.hex", "src/"]
+max_patch_bytes = 262144
+max_tree_bytes = 1048576
+[commands]
+setup = "./setup.sh"
+verify = "./verifier/run"
+score = "./bench/run"
+[objective]
+expr = "fee_ratio"
+min_improvement_bips = 100
+"#;
+
+    #[test]
+    fn patch_mode_spec_parses() {
+        let s = Spec::parse(PATCH_SPEC).unwrap();
+        assert!(s.patch_mode().is_some());
+        assert_eq!(s.candidate_dir().unwrap(), "candidate");
+        assert_eq!(s.editable(), ["program.flat.hex", "src/"]);
+        assert_eq!(s.max_tree_bytes(), 1048576);
+    }
+
+    #[test]
+    fn patch_mode_spec_refusals() {
+        let bad = |from: &str, to: &str| Spec::parse(&PATCH_SPEC.replace(from, to)).unwrap_err();
+        assert!(bad("mode = \"patch\"", "mode = \"dir\"").contains("mode"));
+        assert!(bad("base = \"baseline\"", "base = \"verifier\"").contains("base"));
+        assert!(bad(
+            "editable = [\"program.flat.hex\", \"src/\"]",
+            "editable = [\"../x\"]"
+        )
+        .contains("editable"));
+        assert!(bad("max_patch_bytes = 262144", "max_patch_bytes = 0").contains("max_patch_bytes"));
+        let both = PATCH_SPEC.replace(
+            "[commands]",
+            "[paths]\neditable = [\"candidate/\"]\nmax_bytes = 9\n[commands]",
+        );
+        assert!(Spec::parse(&both).unwrap_err().contains("not both"));
+        let neither = PATCH_SPEC
+            .split("[submissions]")
+            .next()
+            .unwrap()
+            .to_string()
+            + PATCH_SPEC.split("max_tree_bytes = 1048576").nth(1).unwrap();
+        assert!(Spec::parse(&neither)
+            .unwrap_err()
+            .contains("[paths] or [submissions]"));
     }
 }

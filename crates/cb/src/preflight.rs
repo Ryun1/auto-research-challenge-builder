@@ -632,10 +632,9 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
         facts: None,
         peaks: None,
     };
-    let [editable] = &spec.paths.editable[..] else {
-        return Err("preflight supports exactly one editable path for now".into());
-    };
-    let editable = editable.trim_end_matches('/');
+    let editable = spec
+        .candidate_dir()
+        .map_err(|_| "preflight supports exactly one editable path for now".to_string())?;
 
     // Threat model: required and answered.
     match std::fs::read_to_string(dir.join("THREAT_MODEL.md")) {
@@ -707,13 +706,13 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
         }
     }
     let size = tree_bytes(&dir.join("baseline"));
-    if size > spec.paths.max_bytes {
+    if size > spec.max_tree_bytes() {
         r.push(
             "size cap",
             Status::Fail,
             format!(
                 "baseline is {size} bytes > max_bytes {}",
-                spec.paths.max_bytes
+                spec.max_tree_bytes()
             ),
         );
     }

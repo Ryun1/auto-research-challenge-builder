@@ -85,8 +85,7 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
             .unwrap_or("challenges")
     );
     let editable: Vec<String> = spec
-        .paths
-        .editable
+        .editable()
         .iter()
         .map(|e| e.trim_end_matches('/').to_string())
         .collect();
@@ -161,7 +160,7 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
             "selection_basis": "PR gate: only editable paths change; no symlinks or gitlinks; size cap",
             "measurement_policy": {
                 "runner": spec.challenge.runner,
-                "max_submission_bytes": spec.paths.max_bytes,
+                "max_submission_bytes": spec.max_tree_bytes(),
                 "perf": spec.perf.as_ref().map(|p| json!({"blocks": p.blocks, "max_dispersion": p.max_dispersion})),
                 "salted_inputs": spec.inputs.salted,
                 "rust_allow": spec.rust.as_ref().map(|r| r.allow.clone()),
