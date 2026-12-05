@@ -93,11 +93,19 @@ jobs:
           sha256sum cb-* > SHA256SUMS
           [ "$(wc -l < SHA256SUMS)" -eq 2 ] || { echo "SHA256SUMS should have 2 lines"; cat SHA256SUMS; exit 1; }
           cat SHA256SUMS
+      - name: Tag still points at the commit that was built
+        # A tag moved (deleted and re-pushed) while the build ran would otherwise publish
+        # binaries under a tag naming another commit.
+        run: |
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          [ "$tag_sha" = "$GITHUB_SHA" ] || { echo "tag $GITHUB_REF_NAME now points at $tag_sha; this run built $GITHUB_SHA"; exit 1; }
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Create the release
         working-directory: dist
         # No --clobber: fails if the release already exists, so nothing is overwritten.
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$GITHUB_REF_NAME" --notes "cb $GITHUB_REF_NAME" cb-* SHA256SUMS
+            --title "$GITHUB_REF_NAME" --notes "cb $GITHUB_REF_NAME, built from $GITHUB_SHA" cb-* SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}

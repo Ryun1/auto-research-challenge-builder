@@ -681,6 +681,7 @@ fn record_research(
 }
 
 /// The patch-mode flags of `cb record`.
+#[derive(Default)]
 struct PatchFlags<'a> {
     gate: Option<&'a Path>,
     id: Option<&'a str>,
@@ -713,7 +714,7 @@ fn patch_attempt(
     match (stage, f.gate, f.id) {
         ("baseline", None, None) if f.pr.is_none() && f.by_id.is_none() => Ok(PatchAttempt {
             id: None,
-            by: f.by.unwrap_or("baseline").into(),
+            by: f.by.ok_or("--by is required")?.into(),
             model: None,
             meta: None,
         }),
@@ -1362,6 +1363,22 @@ mod tests {
             let e = patch_attempt(&root, "toy", "baseline", &f).unwrap_err();
             assert!(e.contains("--pr") && e.contains("--by-id"), "{e}");
         }
+    }
+
+    #[test]
+    fn a_baseline_record_needs_by() {
+        let (_dir, root) = with_baseline();
+        let e = patch_attempt(
+            &root,
+            "toy",
+            "baseline",
+            &PatchFlags {
+                by: None,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(e.contains("--by"), "{e}");
     }
 
     #[test]

@@ -432,7 +432,9 @@ mod tests {
         refused(
             &add(
                 "s1",
-                "git init -q challenges/toy/submissions/s1/sub && git -C challenges/toy/submissions/s1/sub commit -q --allow-empty -m x &&",
+                // Staged here, without git's "embedded git repository" hint in the test output.
+                "git init -q challenges/toy/submissions/s1/sub && git -C challenges/toy/submissions/s1/sub commit -q --allow-empty -m x && \
+                 git add --no-warn-embedded-repo -A &&",
             ),
             "gitlink",
         );

@@ -134,10 +134,15 @@ without building it. To cut a release, merge a PR to `main` that bumps
 `cb-v<version>` on that merged commit. The Release workflow
 ([.github/workflows/release.yml](.github/workflows/release.yml)) refuses a
 tag that is not `cb-vX.Y.Z`, does not match the crate version, or is not on
-`main`; it builds and tests `cb` on each target and creates a GitHub Release
+`main`; it builds and tests `cb` on each target and, if the tag still names
+the commit it built, creates a GitHub Release
 with `cb-x86_64-unknown-linux-gnu`, `cb-aarch64-apple-darwin` and
 `SHA256SUMS`. An existing release is never overwritten. To verify a download,
 put it beside `SHA256SUMS` and run `sha256sum -c --ignore-missing SHA256SUMS`.
+A downloaded binary has no exec bit, so `chmod +x` it after checking its hash.
+The Linux binary is built on `ubuntu-24.04` and needs glibc 2.39 or later.
+Enable the repository's "immutable releases" setting so that a published
+release cannot be edited.
 Consumers pin the binary's sha256, not the tag: a tag can be moved or a release
 re-made, a pinned hash cannot. The workflow's checks stop mistakes, not a
 collaborator, because a tag runs the workflow as it is in the tagged commit;

@@ -83,8 +83,7 @@ max_tree_bytes = 8388608
 Patch mode cannot be combined with `[rust]`, `[haskell]` or `kit = "rust"`:
 the patch gate does not run the Rust or Haskell source policy on the patched
 tree, so such a challenge would build stranger-supplied code with no policy.
-`Spec` validation refuses the combination. No `cb new` option scaffolds a
-patch-mode challenge yet.
+`Spec` validation refuses the combination. `cb new <slug> --family resource --kit uplc` scaffolds one (see `kits/uplc/README.md`).
 
 ### The file
 
@@ -130,7 +129,9 @@ cb score <slug> --patch challenges/<slug>/submissions/<id>.patch
 
 `cb patch` lists the files the patch carries on stderr (check for stray
 `*~` or `.orig` files), then checks the written file with `materialise` and
-deletes it if that refuses it. With
+with the gate's rules 7 and 8 (below) against the `<id>.patch` files in the
+working tree's `submissions/`, and deletes it if any refuses it. A file
+there that `materialise` refuses is skipped with a note on stderr. With
 `--work <dir>` it needs `--builds-on`. `cb score` on a patch-mode challenge
 needs one of `--patch`, `--id`, `--baseline` or `--submission`.
 
@@ -166,6 +167,8 @@ On success the gate exports the patched tree to
 `<out>/challenges/<slug>/candidate/` and writes `gate.json` with
 `"mode": "patch"`, the id, the header, `patch_sha` (the file's blob id) and
 `tree`. `cb score --submission <out>` scores it.
+
+The gate's protection against a stale fork (rules 4, 7 and 8 read main's tip) holds only when `--base` is the base branch's **current** tip and the checkout is that same revision, because rule 4 reads `results.jsonl` from the working tree. `pull_request.base.sha` goes stale. So the workflow that lands a patch pulls `main` and re-gates with `--base HEAD` immediately before it commits the patch file. The Accept drain runs in a concurrency group (one run at a time per challenge, never cancelled), so two drains never decide the same patch. Once a patch has landed it is never re-gated: on `main` it is now "already landed", and re-gating it would refuse it.
 
 ### Flow
 

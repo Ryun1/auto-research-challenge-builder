@@ -153,14 +153,8 @@ pub fn check(
     };
 
     // 7. Builds-on names baseline or a patch landed at the merge-base or on main.
-    let builds_on = &p.header.builds_on;
-    if builds_on != "baseline"
-        && !(patch::is_id(builds_on) && landed.iter().any(|(id, _)| id == builds_on))
-    {
-        g.errors.push(format!(
-            "Builds-on \"{}\": not `baseline` and not a landed submission in {dir}",
-            esc(builds_on)
-        ));
+    if let Some(e) = builds_on_refusal(&p.header.builds_on, landed.iter().map(|(id, _)| id), &dir) {
+        g.errors.push(e);
     }
 
     // 8. The patched tree differs from every patch landed at the merge-base or on main.
@@ -171,10 +165,7 @@ pub fn check(
     g.tree = Some(mine.clone());
     for (other, blob) in &landed {
         match landed_tree(repo, &challenge_dir, spec, blob) {
-            Ok(t) if t == mine => g.errors.push(format!(
-                "the patched tree is identical to landed submission \"{}\"",
-                esc(other)
-            )),
+            Ok(t) if t == mine => g.errors.push(duplicate_refusal(other)),
             Ok(_) => {}
             Err(e) => eprintln!(
                 "warning: landed submission \"{}\" skipped: {}",
@@ -186,6 +177,29 @@ pub fn check(
     if !g.errors.is_empty() {
         let _ = std::fs::remove_dir_all(&tree);
     }
+}
+
+/// Rule 7's refusal, if `builds_on` is neither `baseline` nor one of the `landed` ids in `dir`.
+pub(crate) fn builds_on_refusal<'a>(
+    builds_on: &str,
+    mut landed: impl Iterator<Item = &'a String>,
+    dir: &str,
+) -> Option<String> {
+    (builds_on != "baseline" && !(patch::is_id(builds_on) && landed.any(|id| id == builds_on)))
+        .then(|| {
+            format!(
+                "Builds-on \"{}\": not `baseline` and not a landed submission in {dir}",
+                esc(builds_on)
+            )
+        })
+}
+
+/// Rule 8's refusal: the patched tree equals landed submission `other`'s.
+pub(crate) fn duplicate_refusal(other: &str) -> String {
+    format!(
+        "the patched tree is identical to landed submission \"{}\"",
+        esc(other)
+    )
 }
 
 /// Rule 1: the diff is exactly one entry, an added `<dir><id>.patch`. Returns the id.

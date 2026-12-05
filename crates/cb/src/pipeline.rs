@@ -105,8 +105,8 @@ pub(crate) fn esc(s: &str) -> String {
         .collect()
 }
 
-/// `gate_as` with no PR author.
-#[allow(dead_code)] // the CLI passes --actor through gate_as; tests call this
+/// `gate_as` with no PR author. The CLI passes --actor through `gate_as`; tests call this.
+#[cfg(test)]
 pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate {
     gate_as(repo, root, base, head, out, None)
 }
@@ -1049,13 +1049,23 @@ pub(crate) fn md(s: &str) -> String {
         .collect()
 }
 
+/// How many gate errors a PR comment lists.
+const MAX_COMMENT_ERRORS: usize = 20;
+
 /// A PR comment for a gate result and (if the gate passed) a score claim.
 pub fn comment(gate: &Value, claim: Option<&Value>, entry: Option<&Value>) -> String {
     let mut out = String::from("<!-- cb:score -->\n### Challenge builder\n\n");
     if gate["ok"] != true {
         out += "**Refused by the gate.** Nothing was built or run.\n\n";
-        for e in gate["errors"].as_array().into_iter().flatten() {
+        let errors = gate["errors"].as_array().map_or(&[][..], Vec::as_slice);
+        for e in errors.iter().take(MAX_COMMENT_ERRORS) {
             out += &format!("- {}\n", md(e.as_str().unwrap_or("?")));
+        }
+        if errors.len() > MAX_COMMENT_ERRORS {
+            out += &format!(
+                "\n…and {} more; the full list is in the workflow log.\n",
+                errors.len() - MAX_COMMENT_ERRORS
+            );
         }
         return out;
     }
@@ -1563,6 +1573,15 @@ pub(crate) mod tests {
         );
         let refused = comment(&json!({"ok": false, "errors": ["x: outside"]}), None, None);
         assert!(refused.contains("Refused"));
+    }
+
+    #[test]
+    fn a_comment_lists_at_most_twenty_gate_errors() {
+        let errors: Vec<String> = (0..25).map(|i| format!("problem {i:02}")).collect();
+        let gate = json!({"ok": false, "type": "simple", "mode": "patch", "slug": "toy", "errors": errors});
+        let c = comment(&gate, None, None);
+        assert!(c.contains("problem 19") && !c.contains("problem 20"), "{c}");
+        assert!(c.contains("and 5 more"));
     }
 
     #[test]
