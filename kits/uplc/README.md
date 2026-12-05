@@ -60,8 +60,10 @@ while any is left.
    - `Expect::Error` (and `IntOrError`, `BoolOrError`) is met only by an
      evaluation error whose fixed code is in `EVALUATION_ERROR_CODES`
      (`judge/kit/src/eval.rs`). Running out of budget (`out-of-budget`), a
-     panic in the evaluator (`evaluator-panic`) and an unknown kind of error
-     (`evaluation-error`) never count as the expected error.
+     panic in the evaluator (`evaluator-panic`), an unknown kind of error
+     (`evaluation-error`) and `overflow` (raised at the pinned evaluator's
+     own representation limits) never count as the expected error. A code is
+     accepted only if the evaluator raises it exactly where the node fails.
    - `TIME_LIMITS` (below) is also set here.
 2. `judge/harness/tests/toy.rs`: replace it with tests of your adapter.
 3. `judge/harness/Cargo.toml`: add the dependencies a case generator needs
@@ -110,12 +112,22 @@ only in `harness/src/iface.rs`, in modules it adds, and in its tests.
 ### Time limits
 
 The budget does not bound wall time, so a watchdog does. One case may take
-at most 90 s, and one run of `verify`, `bench` or `uplc-judge eval` at most
-60 s + 0.8 s per case it evaluates (the per-case limit is never above that
-total). `bench` evaluates the reference and the candidate, so it counts the
-workload twice: the toy's verify limit is 90.4 s (38 cases) and its bench
-limit 162.4 s (2 × 64 cases). Past a limit the run prints
-`time limit exceeded at <class>[i]` and fails the candidate. [KIT-TOY]
+at most 90 s. A `verify` run may take at most 60 s + 0.8 s per case. `bench`
+gives each program its own limit of 60 s + 0.8 s per workload case: the
+reference first, then the candidate. The per-case limit is never above the
+total. Past a limit the run prints `time limit exceeded at <class>[i]`: while
+the candidate runs that is the candidate's failure (exit 1), while the
+reference runs it is infrastructure (exit 2).
+
+For the toy, verify's limit is 90.4 s (38 cases) and each program's bench
+limit 111.2 s (64 cases). [KIT-TOY]
+
+`cb` stops any verify or score run after 3,600 s and counts it as an
+infrastructure failure. The judge's own message comes first only while the
+run's limits add up to less than that: with the default limits, a verify of
+at most 4,425 cases and a bench workload of at most 2,212 cases. Beyond that,
+or with raised limits, a slow candidate is cut off by `cb`'s timeout as
+infra, not failed by the judge.
 
 These are `TimeLimits::DEFAULT` (`judge/kit/src/watchdog.rs`, with the
 measurements behind them). A challenge whose honest cases are slower sets
@@ -160,7 +172,7 @@ stderr. `verifier/run` and `bench/run` run from the challenge directory, read
 |---|---|
 | `setup.sh` | `{"ok": true, "judge": "<16-hex key>", "cached": bool, "secs": n}`, or `{"ok": false, "detail": …}` with exit 1 |
 | `verifier/run` | Exit 0: `{"ok": true, "detail": "38 cases passed: edge 5, salted 32, malformed 1", "cases": 38}`. Exit 1, the candidate failed: `{"ok": false, "detail": "<class>[i]: expected …, got …", "cases": N}`, `{"ok": false, "detail": "program refused (<code>): …"}`, `{"ok": false, "detail": "cannot read candidate/program.flat.hex"}` or `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`. Exit 2, the judge or its environment: `{"ok": false, "infra": true, "detail": …}` (a missing or bad `CB_SEED`, the cost model, a case argument past a node limit, a time limit before the first case, a judge fault) |
-| `bench/run` | Exit 0: `{"metrics": {"fee_ratio", "exec_fee_ratio", "ref_script_fee_lovelace", "cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "fits_tx"}, "n", "reference": {"cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "ref_script_fee_lovelace"}}`. Exit 1: `{"error": "workload[i]: …" \| "program refused (<code>): …" \| "time limit exceeded at workload[i]" \| …}`. Exit 2: `{"error": …, "infra": true}` (a missing or bad `CB_SEED`, the cost model, or a reference that is missing, refused, wrong or over a time limit). A missing candidate is exit 1, `cannot read candidate/program.flat.hex` |
+| `bench/run` | Exit 0: `{"metrics": {"fee_ratio", "exec_fee_ratio", "ref_script_fee_lovelace", "cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "fits_tx"}, "n", "reference": {"cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "ref_script_fee_lovelace"}}`. Exit 1: `{"error": "workload[i]: …" \| "program refused (<code>): …" \| "time limit exceeded at workload[i]" \| …}`. Exit 2: `{"error": …, "infra": true}` (a missing or bad `CB_SEED`, the cost model, or a reference that is missing, refused, wrong or over its time limit). A missing candidate is exit 1, `cannot read candidate/program.flat.hex` |
 | `judge/bin/uplc-judge version` | `{"kit": "uplc", "uplc_crate": "1.1.24", "protocol_major": 11, "plutus_v3_params": 350, "plutus_v3_sha256": …}` |
 | `judge/bin/uplc-judge check F` | `{"ok": true, "script_bytes", "version"}`, or `{"ok": false, "refusal": <code>, "detail"}` with exit 1 |
 | `judge/bin/uplc-judge eval --program F --cases C [--wrapper W]` | `{"ok", "script_bytes", "version", "cap", "cases": [{"id", "result", "cpu", "mem", "fee_lovelace"}], "summary": {"n", "errors", "cpu_mean", "cpu_max", "mem_mean", "mem_max", "fee_mean_lovelace", "ref_script_fee_lovelace", "total_fee_mean_lovelace", "fits_tx"}}` |
