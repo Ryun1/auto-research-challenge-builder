@@ -10,7 +10,7 @@
 
 use serde_json::Value;
 
-use super::html::{el, text, untrusted_plain, Html};
+use super::html::{el, svg_avatar, text, untrusted_plain, Href, Html};
 use super::num;
 
 /// The chart's two sizes: CSS shows one of them.
@@ -29,6 +29,8 @@ struct Pt {
     v: f64,
     title: String,
     claim: bool,
+    /// Who made it (a login), for the avatar drawn at it; empty for the baseline.
+    by: String,
 }
 
 /// What the chart draws, read from the challenge JSON.
@@ -143,6 +145,7 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
                         v,
                         title: point_title(c, word, Some(v), a),
                         claim: false,
+                        by: str_of(&a["by"]).to_string(),
                     });
                 }
             }
@@ -168,6 +171,7 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
                         v,
                         title: point_title(c, word, Some(v), a),
                         claim: stage != "promotion",
+                        by: str_of(&a["by"]).to_string(),
                     },
                 ));
             }
@@ -188,6 +192,7 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
                             v,
                             title,
                             claim: false,
+                            by: str_of(&a["by"]).to_string(),
                         },
                     ));
                 }
@@ -224,6 +229,7 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
         v: base,
         title: base_title,
         claim: false,
+        by: String::new(),
     });
     // The baseline sorts first among records at the same time.
     records.reverse();
@@ -654,6 +660,44 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     }
     body.push(el("g", &[("class", "pts")], pts));
 
+    // Who: each person's GitHub avatar, in a ring, over each record (above the line) and
+    // each other scored attempt (on its dot). A login that fails `Href::user`'s rule gets
+    // none. The `<title>` is the point's own.
+    let mut faces = Html::default();
+    let face = |p: &Pt, size: f64, lift: f64, ring: &'static str| {
+        let src = Href::avatar(&p.by, 64)?;
+        // Never above the picture: a record at the top keeps its face inside.
+        let (px, py) = (x(p.t), (y(p.v) - lift).max(size / 2.0 + 2.0));
+        let mut g = el(
+            "circle",
+            &[
+                ("class", ring),
+                ("cx", &cx(px)),
+                ("cy", &cy(py)),
+                ("r", &format!("{:.1}", size / 2.0 + 1.5)),
+            ],
+            Html::default(),
+        );
+        g.push(svg_avatar(
+            &src,
+            "av-img",
+            px - size / 2.0,
+            py - size / 2.0,
+            size,
+        ));
+        g.push(el("title", &[], untrusted_plain(&p.title)));
+        Some(el("g", &[], g))
+    };
+    for p in &s.tries {
+        faces.push(face(p, 14.0, 0.0, "av-ring av-try").unwrap_or_default());
+    }
+    for p in s.records.iter().skip(1) {
+        faces.push(face(p, 22.0, 20.0, "av-ring").unwrap_or_default());
+    }
+    if !faces.is_empty() {
+        body.push(el("g", &[], faces));
+    }
+
     // failed checks: ticks in a band under the x axis
     if !s.fails.is_empty() {
         let mut g = Html::default();
@@ -1010,7 +1054,11 @@ mod tests {
         // The claim (erin's), in the wide and the narrow chart, is dashed; every dashed dot's
         // tooltip says claim, and every claim tooltip is on a dashed dot.
         assert_eq!(page.matches("pt-claim").count(), 2);
-        for dot in page.split("<circle ").skip(1) {
+        for dot in page
+            .split("<circle ")
+            .skip(1)
+            .filter(|d| !d.starts_with("class=\"av-ring"))
+        {
             let title = &dot[dot.find("<title>").unwrap()..dot.find("</title>").unwrap()];
             assert_eq!(
                 dot.starts_with("class=\"pt pt-try pt-claim\""),

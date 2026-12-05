@@ -411,6 +411,7 @@ pub(crate) fn display(ctx: &Value, slug: &str, title: &str) -> Value {
         "diagram_title",
         "diagram_caption",
         "rules",
+        "links",
     ] {
         if let Some(v) = set(k) {
             d.insert(k.into(), v);

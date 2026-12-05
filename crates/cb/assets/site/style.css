@@ -257,6 +257,7 @@ main > #new { background: var(--card); border: 1px solid var(--line); border-rad
 .invite { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: var(--s3) var(--s4); margin-top: var(--s3); }
 @media (max-width: 880px) {
   main > .hero { grid-template-columns: minmax(0, 1fr); }
+  .about { grid-template-columns: minmax(0, 1fr); }
   .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
@@ -285,7 +286,6 @@ td time { white-space: nowrap; }
 .diagcap { max-width: 440px; margin: var(--s2) 0 0; font-size: var(--t-1); color: var(--dim); }
 .lead { font-size: var(--t1); }
 .stat .v { color: var(--ink); }
-.stat .v-cost { color: var(--good); }
 .stat .v-holder { color: var(--bar); font-weight: 600; font-family: var(--sans); overflow-wrap: anywhere; }
 .stat .v-take { color: var(--bar); }
 .stat .s { font: 400 var(--t-1)/1.4 var(--sans); color: var(--dim); }
@@ -299,6 +299,41 @@ td time { white-space: nowrap; }
 .b-now, .key-now { fill: var(--good); background: var(--good); }
 .key-lim { background: var(--soft); border: 1px solid var(--line); }
 details.more > summary { cursor: pointer; color: var(--accent); margin: var(--s1) 0 var(--s2); }
+
+/* The hero's board (how many times cheaper, the holder, the bar) and its chart */
+.board { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: var(--s3) var(--s4); align-self: center; display: flex; flex-direction: column; justify-content: center; }
+.big { margin: 0; line-height: 1; }
+.big-n { font: 700 clamp(3.25rem, 8vw, 5.25rem)/1 var(--sans); font-stretch: 85%; letter-spacing: -.02em; color: var(--good); font-variant-numeric: tabular-nums; }
+.big-u { font: 650 var(--t2) var(--sans); color: var(--ink); }
+.big-label { display: block; margin-top: var(--s1); font: 400 var(--t0) var(--sans); color: var(--dim); }
+.big-sub { margin: var(--s1) 0 0; font: 15px var(--mono); color: var(--dim); }
+.board .stats { margin: var(--s3) 0 0; gap: var(--s2) var(--s4); }
+.board .stat dd:not(.s) { font-size: var(--t1); }
+.board .note { font-size: var(--t-1); margin: var(--s2) 0 0; }
+.board-count { margin: var(--s2) 0 0; font-size: var(--t-1); color: var(--faint); }
+.hero-chart { grid-column: 1 / -1; min-width: 0; }
+.hero-chart { margin-top: var(--s2); }
+.hero-chart .chart-wide { max-width: none; font-size: 10px; }
+/* Avatars: GitHub's, by login, round */
+img.av { width: 24px; height: 24px; border-radius: 50%; vertical-align: -6px; margin-right: 7px; background: var(--soft); border: 1px solid var(--line); }
+.v-holder img.av { width: 28px; height: 28px; vertical-align: -6px; }
+.who { display: inline-block; }
+.chart .av-img { clip-path: circle(50%); }
+.chart .av-ring { fill: var(--card); stroke: var(--good); stroke-width: 2; }
+.chart .av-try { stroke: var(--dim); stroke-width: 1.5; }
+/* About: the links, then the diagram */
+.about { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s3) 44px; align-items: start; }
+.about h3 { margin-top: 0; }
+.links { list-style: none; padding: 0; display: grid; gap: var(--s2); }
+.links li { margin: 0; }
+.links a { font-weight: 600; }
+/* A submission's page: its words and its patch */
+.sub-title { overflow-wrap: anywhere; }
+.sub-who { font-size: var(--t1); }
+.sub-who a { color: var(--ink); }
+.patch-msg { white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.6 var(--mono); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: var(--s2); }
+.patch .diff-body { font-size: 12.5px; }
+.patch div.dl { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 
 /* The record chart (two sizes, swapped at 720 px) */
 .chart { display: block; width: 100%; height: auto; color: var(--dim); font-family: inherit; overflow: visible; }

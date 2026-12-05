@@ -356,6 +356,7 @@ breaks): it would hide the fallback. A list item must not be blank.
 | `diagram_title` | At most 60 characters. | none |
 | `diagram_caption` | At most 200 characters. | none |
 | `rules` | At most 6 items, each at most 200 characters. | none |
+| `links` | At most 8 tables `{ label, url, note }`: `label` required, at most 200 characters; `url` an `https://` URL of at most 300 ASCII characters (letters, digits and `-._~:/?#[]!$&'()*+,;=%`, a host with a dot, no credentials); `note` at most 200 characters. Shown under "Learn more" in About (the standard, the CIP, the reference implementation). | none |
 | `agent_prompt` | At most 2000 characters; line breaks allowed. | the generated prompt |
 | `judge_note` | At most 1500 characters. | none |
 | `[cost]` | Turns the score into a cost per check. | no cost shown |
@@ -474,46 +475,72 @@ order:
    page's one `<h1>` (falling back to `one_line`, then the title); the
    `display.plain` paragraphs (the README's summary without them); two buttons,
    "Enter this challenge →" (`#enter`; "See the records" when closed) and "How
-   it works". Beside them, when `context.toml` has a `diagram`, the diagram in a
-   terminal window titled `diagram_title` over a faded, faceted low-poly mesh
-   (seeded from the slug), with `diagram_caption` under it. No diagram, no art.
-2. **`#stands`, "Where it stands"**, its header counting people and records.
-   One sentence: with a record and a `[cost]` in lovelace, "One signature check
-   now costs 0.185 ₳, down from 0.643 ₳. That's 3.48× cheaper than where we
-   started." (`[cost].per` names the unit); with a record and no such cost, the
-   record against the baseline ("The record is 127, +29.83% on the starting
-   program's 181."); with only the baseline, "No one has beaten the starting
-   program yet." (and what one check costs, which is then also the cost it
-   started at); closed, "Closed. …", "Closed. No record was set; the baseline
-   was …" or "Closed without a result."; pending, "The bar is set by the first
-   run on main." Then four stats: Cost per check (now, and "started at"; only
-   with a `[cost]` in lovelace), Score (the record's, else the baseline's, with
-   the metric's label and which way is better), Record holder (`♛ <login>` and
-   since when; "No one yet" with only the baseline: no crown), and To take the
-   crown (the bar, `≥ …`, and the step; while open). A paired challenge adds its
-   note under them. A pending challenge has the sentence only.
-3. **`#progress`**: the chart (below), with the same facts as a sentence.
-4. **`#budget`, "Room left in a transaction"**, only when `[[budget]]` gives an
+   it works". Beside them, **`#stands`**, the board: one big figure (with a
+   record and a `[cost]` in lovelace, how many times cheaper one check is than
+   at the start, "3.48× cheaper", and "0.643 ₳ → 0.185 ₳ per signature check"
+   under it; with only the baseline, what one check costs and "No one has
+   beaten the starting program yet."; without a `[cost]`, the score with the
+   metric's label and its gain on the baseline), then Record holder (avatar,
+   `♛ <login>` and since when; "No one yet" with only the baseline) and To take
+   the crown (the bar, `≥ …`, and the step; while open), a paired challenge's
+   note, and a count of people and records. Pending, or without a baseline,
+   the board holds the lead sentence only ("The bar is set by the first run on
+   main.", "Closed without a result."). Under both, full width,
+   **`#progress`**: the chart (below), with the same facts as a sentence.
+2. **`#about`, "About <name>"**, when `context.toml` has `links` or a
+   `diagram`: the links under "Learn more" (each label linked, its note under
+   it), and beside them the diagram in a terminal window titled
+   `diagram_title` over a faded, faceted low-poly mesh (seeded from the slug),
+   with `diagram_caption` under it.
+3. **`#budget`, "Room left in a transaction"**, only when `[[budget]]` gives an
    entry with a limit and a value now: per entry, its share of the limit in
    words ("**Compute** 38% of a transaction (was 39%)"; "under 1%" below a
    half; no "was" when it reads the same) and a bar of three SVG `rect`s whose
    widths are attributes out of 1000 (the limit, where it started, now), then
    a legend.
-5. **`#records`**: every promoted entry, newest first: who (`♛` on the
-   holder) and "with <model>", what they changed (the summary), the score and
-   its cost per check, when, and links to the pull request (public repository
-   only) and the raw patch (`diffs/<slug>/<key>.patch`, when the row's `diff`
-   names one). The first five show; the rest are in a `<details>` "Show all N
+4. **`#records`**: every promoted entry, newest first: who (avatar, `♛` on the
+   holder) and "with <model>", what they changed (the summary), the result
+   (with a `[cost]`, "3.48× cheaper", then the cost per check and the score;
+   else the score), when, and links to the submission's page ("See the
+   changes", `<slug>/s/<key>.html`), the pull request (public repository only),
+   and the raw patch (`diffs/<slug>/<key>.patch`) when the row has no page. The first five show; the rest are in a `<details>` "Show all N
    records". With none, "The starting program still holds. The first valid
    entry that beats it by 1% takes the crown." Under the records, the open pull
    requests: a link to them on GitHub, and `enhance.js`'s list from
    `state.json` (public repository only).
-6. **`#enter`**: for an open or pending patch-mode challenge, the generated
+5. **`#enter`**: for an open or pending patch-mode challenge, the generated
    agent prompt, "By hand", "The rules, briefly" and links (below, "The Enter
    section"). In place and research, the Enter box as before: the lead, the
    `SUBMITTING.md` steps, the `PROMPT.md` text with its Copy button, the agent
    line and the limits. A closed challenge says "This challenge is closed to new
    submissions." and nothing else.
+
+### A submission's page
+
+`<slug>/s/<key>.html`, one per diff the build writes (`diffs/<slug>/<key>.patch`),
+from the newest attempt that names that diff (`pages/submission.rs`): a
+breadcrumb, the outcome pill and when, the summary as the `<h1>`, who (avatar
+and login, linked to GitHub, `♛` on the holder) with which model in which
+harness, the result (how many times cheaper and the cost per check with a
+`[cost]`, the score), links to the pull request and the raw patch, then "What
+they changed": the patch's description (its leading `Challenge:`, `Builds-on:`,
+`Model:`, `Harness:` and `Summary:` lines dropped, as the page shows them from
+the results), a list of its files, and each file as a `<details>` (open up to
+400 lines) of added, removed, hunk and header lines. Every byte of the patch
+goes in through `untrusted_plain`, one line per element; no class or id comes
+from it (a file's anchor is its position, `f0`, `f1`, …).
+
+### Avatars and the icon
+
+A person's GitHub avatar is shown beside their login (board, records,
+submission pages, People, the hub) and in the chart, over each record and on
+each other scored attempt. Its URL is
+`https://avatars.githubusercontent.com/<login>?s=64`, built only from a login
+that passes `Href::user`'s rule (`[A-Za-z0-9-]{1,39}`); any other login gets
+no image. The `<img>` has an empty `alt` (the login is written beside it),
+loads lazily and sends no referrer. In the chart it is an SVG `<image>`
+clipped round by `style.css`. The site's icon is `assets/favicon.svg`, a
+shield with a tick in `site.toml`'s accent, written each build.
 
 Removed from the page in the redesign: the every-attempt table, the Lineage,
 the Measured table, "How it is judged", "What is checked, and what is not",
@@ -933,14 +960,15 @@ How each kind of untrusted text reaches a page:
   its charset:
 
   ```
-  default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'
+  default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'
   ```
 
   Only the site's own script files run. No inline script, event handler or
   `javascript:` URL runs, and nothing is evaluated from a string. Only the
   site's own style sheets apply: no `<style>` and no `style=` (which is why the
-  accent is a generated file). Fonts and images come from the site itself
-  (`data:` is the blank favicon). Scripts can fetch only from the site
+  accent is a generated file). Fonts come from the site itself; images from the
+  site (its icon; `data:` is the 404 page's fallback blank icon) and GitHub's
+  avatar host, which visitors' browsers then contact for each avatar shown. Scripts can fetch only from the site
   (`state.json`, `diffs/…`), so they cannot send data elsewhere. No `<base>`
   can move relative links, and no form can submit anywhere.
 

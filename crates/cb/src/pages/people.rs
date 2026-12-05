@@ -224,7 +224,7 @@ fn row(p: &Person, challenges: &[Value]) -> Html {
     let mut who = a_attrs(
         Href::user(&p.login).as_ref(),
         &[("class", "name")],
-        untrusted(&p.login),
+        super::challenge::person(&p.login, false),
     );
     for slug in &p.holds {
         let name = find(challenges, slug).map_or(slug.as_str(), display_name);
@@ -397,7 +397,7 @@ mod tests {
         // Nine people: no invitation.
         assert!(!page.contains("class=\"invite\""));
         assert!(page.contains(
-            "<a href=\"https://github.com/alice\" class=\"name\" rel=\"noopener noreferrer\"><bdi>alice</bdi></a>"
+            "<a href=\"https://github.com/alice\" class=\"name\" rel=\"noopener noreferrer\"><img class=\"av\" src=\"https://avatars.githubusercontent.com/alice?s=64\" alt=\"\" width=\"24\" height=\"24\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"><bdi>alice</bdi></a>"
         ));
     }
 
@@ -533,8 +533,14 @@ mod tests {
             main.contains("<h1>9 people have taken part.</h1>"),
             "{main}"
         );
+        // The only images are avatars of logins that pass the login rule.
+        assert_eq!(
+            main.matches("<img ").count(),
+            main.matches("<img class=\"av\" src=\"https://avatars.githubusercontent.com/")
+                .count(),
+            "{main}"
+        );
         for bad in [
-            "<img",
             "<b>m",
             "javascript:",
             "onerror=alert(1)>",

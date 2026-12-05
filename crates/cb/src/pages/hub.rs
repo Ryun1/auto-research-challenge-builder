@@ -274,9 +274,11 @@ fn challenge_row(c: &Value) -> Html {
     }
     if c["type"] != "research" {
         if let Some(by) = holder(c) {
-            let mut crown = text("♛ ");
-            crown.push(untrusted(by));
-            who.push(el("span", &[("class", "crown")], crown));
+            who.push(el(
+                "span",
+                &[("class", "crown")],
+                super::challenge::person(by, true),
+            ));
         } else if state == "open" && !has_record(c) {
             who.push(mini(text(NO_ONE_YET)));
         }
@@ -559,7 +561,8 @@ mod tests {
         );
         assert!(lms.contains(">3.48×<"), "{lms}");
         assert!(
-            lms.contains("<span class=\"crown\">♛ <bdi>heidi</bdi></span>"),
+            lms.contains("<span class=\"crown\"><img class=\"av\" src=\"https://avatars.githubusercontent.com/heidi?s=64\"")
+                && lms.contains("♛ <bdi>heidi</bdi></span>"),
             "{lms}"
         );
         assert!(!lms.contains(NO_ONE_YET));

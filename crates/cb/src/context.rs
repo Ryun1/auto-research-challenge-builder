@@ -72,6 +72,10 @@ pub struct Context {
     /// The rules, briefly.
     #[serde(default)]
     pub rules: Vec<String>,
+    /// Further reading for the page's "About" section: the standard, the CIP, the reference
+    /// implementation.
+    #[serde(default)]
+    pub links: Vec<Link>,
     /// Replaces the generated agent prompt.
     #[serde(default)]
     pub agent_prompt: String,
@@ -104,6 +108,18 @@ pub struct Cost {
     pub unit: String,
     /// e.g. "signature check"
     pub per: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    /// What it is, e.g. "CPS-0027: Approaches to post-quantum signatures".
+    pub label: String,
+    /// An https URL (`pages::config::is_external`).
+    pub url: String,
+    /// One line on why it matters.
+    #[serde(default)]
+    pub note: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -274,6 +290,25 @@ fn cost_problem(c: &Cost) -> Option<String> {
     positive("cost.baseline", c.baseline)
         .or_else(|| display_text(&c.unit, MAX_UNIT, false, true).map(|e| format!("cost.unit: {e}")))
         .or_else(|| display_text(&c.per, MAX_SHORT, false, true).map(|e| format!("cost.per: {e}")))
+}
+
+fn links_problem(v: &[Link]) -> Option<String> {
+    if v.len() > MAX_TABLE {
+        return Some(format!("links: at most {MAX_TABLE} entries"));
+    }
+    v.iter().enumerate().find_map(|(i, l)| {
+        display_text(&l.label, MAX_LINE, false, true)
+            .map(|e| format!("links[{i}].label: {e}"))
+            .or_else(|| {
+                (!crate::pages::config::is_external(&l.url)).then(|| {
+                    format!("links[{i}].url: an https URL of at most 300 plain characters")
+                })
+            })
+            .or_else(|| {
+                display_text(&l.note, MAX_LINE, false, false)
+                    .map(|e| format!("links[{i}].note: {e}"))
+            })
+    })
 }
 
 fn budget_problem(v: &[Budget]) -> Option<String> {
@@ -471,6 +506,9 @@ impl Context {
         }
         if check("cost", self.cost.as_ref().and_then(cost_problem)) {
             self.cost = None;
+        }
+        if check("links", links_problem(&self.links)) {
+            self.links.clear();
         }
         if check("budget", budget_problem(&self.budget)) {
             self.budget.clear();

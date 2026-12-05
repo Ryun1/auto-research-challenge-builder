@@ -18,8 +18,8 @@ use super::chart::{self, ChartSize};
 use super::config::SiteConfig;
 use super::data::{ada, ada_cost};
 use super::html::{
-    a, a_attrs, caption, el, stack_cell, stack_col, stack_row, stack_row_head, stack_table, text,
-    untrusted, untrusted_plain, wrapped_table, Href, Html,
+    a, a_attrs, avatar, caption, el, stack_cell, stack_col, stack_row, stack_row_head, stack_table,
+    text, untrusted, untrusted_plain, wrapped_table, Href, Html,
 };
 use super::hub::{self, has_record, holder, mini, pill, time_html, times, NO_ONE_YET};
 use super::num;
@@ -141,10 +141,10 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 /// `#hero`: the state and the parameters, the headline (the page's one `<h1>`), the plain
-/// paragraphs and two buttons; beside them, the diagram in a terminal window over a faceted
-/// mesh, with its caption. Without `display.plain` the README's summary stands in; without a
-/// diagram there is no art.
-fn hero(c: &Value) -> Html {
+/// paragraphs and two buttons; beside them the board (how many times cheaper, the record
+/// holder, the bar); under both, the progress chart. Without `display.plain` the README's
+/// summary stands in.
+fn hero(c: &Value, generated_at: &str) -> Html {
     let state = str_of(&c["state"]);
     let crumb_href = Href::internal("index.html", DEPTH);
     let mut copy = el(
@@ -196,22 +196,11 @@ fn hero(c: &Value) -> Html {
     ));
     copy.push(el("p", &[("class", "buttons")], buttons));
     let mut hero = el("div", &[], copy);
-    if let Some(diagram) = c["display"]["diagram"].as_str() {
-        // `context::Context` refuses invisible characters in these; dropped again here, as the
-        // terminal takes its text as it is.
-        let lines: Vec<(&'static str, String)> = diagram
-            .trim_matches('\n')
-            .lines()
-            .map(|l| ("", strip_invisible(l)))
-            .collect();
-        let name = strip_invisible(set(&c["display"]["diagram_title"]).unwrap_or("diagram.txt"));
-        let seed = art::seed(&format!("challenge {}", str_of(&c["slug"])));
-        let mut art = art::mesh(500, 360, 9, 6, seed, art::Mode::Fill, "diagmesh");
-        art.push(art::term(&name, &lines, false));
-        if let Some(cap) = set(&c["display"]["diagram_caption"]) {
-            art.push(el("p", &[("class", "diagcap")], untrusted_plain(cap)));
-        }
-        hero.push(el("div", &[("class", "art diagram")], art));
+    if let Some(b) = board(c) {
+        hero.push(b);
+    }
+    if let Some(p) = progress(c, generated_at) {
+        hero.push(p);
     }
     el("section", &[("id", "hero"), ("class", "hero")], hero)
 }
@@ -282,47 +271,73 @@ fn stands_lead(c: &Value) -> Html {
     lead
 }
 
-/// `#stands`, "Where it stands": the sentence, then the cost per check (with a `[cost]` in
-/// lovelace), the score, the record holder (♛) and the bar to take the crown (while open).
-/// Its header counts the people and the records.
-fn stands_section(c: &Value) -> Html {
+/// A person: their GitHub avatar (when the login passes `Href::user`'s rule) and their login,
+/// crowned (`♛`) when they hold the record.
+pub(crate) fn person(login: &str, crowned: bool) -> Html {
+    let mut h = Html::default();
+    if let Some(src) = Href::avatar(login, 64) {
+        h.push(avatar(&src, "av", 24));
+    }
+    if crowned {
+        h.push(text("♛ "));
+    }
+    h.push(untrusted(login));
+    h
+}
+
+/// The board beside the hero's words (`#stands`): the standing result as one big figure, then
+/// the record holder and the bar to take the crown (while open). With a `[cost]` in lovelace
+/// and a record the figure is how many times cheaper one check is than at the start ("3.48×
+/// cheaper", from 0.643 ₳ to 0.185 ₳); without a record, what one check costs; without a
+/// `[cost]`, the score. None while pending or without a baseline (the lead sentence says why).
+fn board(c: &Value) -> Option<Html> {
     let state = str_of(&c["state"]);
-    let n = records(c).len();
-    let right = text(&format!(
-        "{} · {}",
-        count(hub::people(c), "person", "people"),
-        count(n, "record", "records")
-    ));
-    let mut body = el("p", &[("class", "lead")], stands_lead(c));
     let base = finite(&c["baseline"]["value"]);
+    let mut body = Html::default();
     if state == "pending" || base.is_none() {
-        return hub::section("stands", "Where it stands", Some(right), body);
+        body.push(el("p", &[("class", "lead")], stands_lead(c)));
+        return Some(el("div", &[("id", "stands"), ("class", "board")], body));
     }
+    let rec = finite(&c["record"]["value"]).filter(|_| has_record(c));
+    // The big figure, and under it the plain sentence (`stands_lead`) unless the figure is
+    // the times-cheaper one, whose line is the cost then and now.
+    let (big, unit, sub) = match (rec, ada_cost(c)) {
+        (Some(_), Some((now, was))) => {
+            let mut sub = text(&format!("{} → {} per ", ada(was), ada(now)));
+            sub.push(per(c));
+            (times(was / now), text("cheaper"), sub)
+        }
+        (None, Some((_, was))) => {
+            let mut unit = text("per ");
+            unit.push(per(c));
+            (ada(was), unit, stands_lead(c))
+        }
+        (v, None) => {
+            let mut unit = untrusted_plain(&metric_label(c));
+            unit.push(text(&format!(", {}", better_words(c))));
+            (vt(c, v.or(base)), unit, stands_lead(c))
+        }
+    };
+    // A short unit ("cheaper", "per signature check") sits beside the figure; a metric's
+    // label goes under it.
+    let unit_class = if ada_cost(c).is_some() {
+        "big-u"
+    } else {
+        "big-u big-label"
+    };
+    let mut fig = el("span", &[("class", "big-n")], text(&big));
+    if !unit.is_empty() {
+        fig.push(text(" "));
+        fig.push(el("span", &[("class", unit_class)], unit));
+    }
+    body.push(el("p", &[("class", "big")], fig));
+    body.push(el("p", &[("class", "big-sub")], sub));
     let mut stats = Html::default();
-    if let Some((now, was)) = ada_cost(c) {
-        stats.push(stat(
-            "v-cost",
-            "Cost per check",
-            text(&ada(now)),
-            text(&format!("started at {}", ada(was))),
-        ));
-    }
-    let standing = finite(&c["record"]["value"])
-        .filter(|_| has_record(c))
-        .or(base);
-    stats.push(stat(
-        "v",
-        "Score",
-        text(&vt(c, standing)),
-        untrusted_plain(&format!("{}, {}", metric_label(c), better_words(c))),
-    ));
     let (who, since) = match holder(c) {
         Some(login) => {
-            let mut who = text("♛ ");
-            who.push(untrusted(login));
             let mut since = text("since ");
             since.push(time_html(str_of(&c["record"]["at"])));
-            (who, since)
+            (person(login, true), since)
         }
         None if has_record(c) => (text("–"), time_html(str_of(&c["record"]["at"]))),
         None => (text("No one yet"), text("the starting program holds")),
@@ -344,19 +359,82 @@ fn stands_section(c: &Value) -> Html {
             body.push(el("p", &[("class", "note")], text(&note)));
         }
     }
-    hub::section("stands", "Where it stands", Some(right), body)
+    let right = format!(
+        "{} · {}",
+        count(hub::people(c), "person", "people"),
+        count(records(c).len(), "record", "records")
+    );
+    body.push(el("p", &[("class", "board-count")], text(&right)));
+    Some(el("div", &[("id", "stands"), ("class", "board")], body))
 }
 
-/// `#progress`: the chart at both sizes and the same facts as a sentence. None without a
-/// baseline.
-fn progress_section(c: &Value, generated_at: &str) -> Option<Html> {
+/// `#progress`, under the hero's words and board: the chart at both sizes (each person's
+/// avatar at their points) and the same facts as a sentence. None without a baseline.
+fn progress(c: &Value, generated_at: &str) -> Option<Html> {
     let wide = chart::record_chart(c, generated_at, ChartSize::Wide)?;
     let narrow = chart::record_chart(c, generated_at, ChartSize::Narrow)?;
     let note = chart::summary(c)?;
-    let mut body = wide;
+    let mut body = el("h2", &[("class", "vh")], text("Progress"));
+    body.push(wide);
     body.push(narrow);
     body.push(el("p", &[("class", "chart-note")], text(&note)));
-    Some(hub::section("progress", "Progress", None, body))
+    Some(el(
+        "div",
+        &[("id", "progress"), ("class", "hero-chart")],
+        body,
+    ))
+}
+
+/// `#about`, "About <name>": the diagram in a terminal window over a faceted mesh, with its
+/// caption, and `[[links]]` as "Learn more" (the standard, the CIP, the reference
+/// implementation). None with neither.
+fn about_section(c: &Value) -> Option<Html> {
+    let mut art_box = Html::default();
+    if let Some(diagram) = c["display"]["diagram"].as_str() {
+        // `context::Context` refuses invisible characters in these; dropped again here, as the
+        // terminal takes its text as it is.
+        let lines: Vec<(&'static str, String)> = diagram
+            .trim_matches('\n')
+            .lines()
+            .map(|l| ("", strip_invisible(l)))
+            .collect();
+        let name = strip_invisible(set(&c["display"]["diagram_title"]).unwrap_or("diagram.txt"));
+        let seed = art::seed(&format!("challenge {}", str_of(&c["slug"])));
+        let mut art = art::mesh(500, 360, 9, 6, seed, art::Mode::Fill, "diagmesh");
+        art.push(art::term(&name, &lines, false));
+        if let Some(cap) = set(&c["display"]["diagram_caption"]) {
+            art.push(el("p", &[("class", "diagcap")], untrusted_plain(cap)));
+        }
+        art_box = el("div", &[("class", "art diagram")], art);
+    }
+    let links: Vec<Html> = arr(&c["display"]["links"])
+        .iter()
+        .filter_map(|l| {
+            let href = Href::external(str_of(&l["url"]))?;
+            let label = set(&l["label"])?;
+            let mut li = a(Some(&href), untrusted_plain(label));
+            if let Some(n) = set(&l["note"]) {
+                li.push(el("span", &[("class", "mini")], untrusted_plain(n)));
+            }
+            Some(el("li", &[], li))
+        })
+        .collect();
+    if art_box.is_empty() && links.is_empty() {
+        return None;
+    }
+    let mut body = Html::default();
+    if !links.is_empty() {
+        let mut more = el("h3", &[], text("Learn more"));
+        more.push(el("ul", &[("class", "links")], Html::concat(links)));
+        body.push(el("div", &[], more));
+    }
+    body.push(art_box);
+    // The name is repository text: through `untrusted_plain`, never `text`.
+    let mut h2 = text("About ");
+    h2.push(untrusted_plain(super::data::display_name(c)));
+    let mut sec = el("div", &[("class", "head")], el("h2", &[], h2));
+    sec.push(el("div", &[("class", "about")], body));
+    Some(el("section", &[("id", "about")], sec))
 }
 
 /// A share of a transaction's limit in words: `38%`, `under 1%`.
@@ -465,19 +543,15 @@ fn budget_section(c: &Value) -> Option<Html> {
     ))
 }
 
-const RECORD_COLS: [&str; 5] = ["Who", "What they changed", "Score", "When", "Links"];
+const RECORD_COLS: [&str; 5] = ["Who", "What they changed", "Result", "When", "Links"];
 
 /// One record's row: who (♛ on the holder) and with which model, what they changed, the score
 /// and its cost per check, when, and links to its pull request and its patch.
 fn record_row(c: &Value, r: &Value, crowned: bool, repo: Option<&super::html::Repo>) -> Html {
     let by = set(&r["by"]);
     let mut who = match by {
-        Some(b) if crowned => {
-            let mut crown = text("♛ ");
-            crown.push(untrusted(b));
-            el("span", &[("class", "crown")], crown)
-        }
-        Some(b) => el("b", &[], untrusted(b)),
+        Some(b) if crowned => el("span", &[("class", "crown who")], person(b, true)),
+        Some(b) => el("b", &[("class", "who")], person(b, false)),
         None => text("–"),
     };
     if let Some(m) = set(&r["model"]) {
@@ -487,16 +561,41 @@ fn record_row(c: &Value, r: &Value, crowned: bool, repo: Option<&super::html::Re
     }
     let what = set(&r["summary"]).map_or_else(|| text("–"), untrusted);
     let v = finite(&r["value"]);
-    let mut score = text(&num::minus(&num::value_by_bar(c, v)));
-    if let (Some((_, was)), Some(v)) = (ada_cost(c), v.filter(|v| *v > 0.0)) {
-        score.push(mini(text(&format!("{} per check", ada(was / v)))));
+    let score_text = num::minus(&num::value_by_bar(c, v));
+    // With a `[cost]`: how many times cheaper, then the cost and the score under it.
+    let mut score = match (ada_cost(c), v.filter(|v| *v > 0.0)) {
+        (Some((_, was)), Some(v)) => {
+            let mut s = el(
+                "b",
+                &[("class", "now")],
+                text(&format!("{} cheaper", times(v))),
+            );
+            s.push(mini(text(&format!(
+                "{} per check · score {score_text}",
+                ada(was / v)
+            ))));
+            s
+        }
+        _ => text(&score_text),
+    };
+    if score.is_empty() {
+        score = text("–");
     }
     let mut links = Vec::new();
+    let page = r["diff"]
+        .as_str()
+        .and_then(|d| super::submission::page_path(str_of(&c["slug"]), d))
+        .and_then(|p| Href::internal(&p, DEPTH));
+    if let Some(h) = &page {
+        links.push(a(Some(h), text("See the changes")));
+    }
     if let (Some(repo), Some(n)) = (repo, r["pr"].as_u64()) {
         links.push(a(Some(&Href::pr(repo, n)), text(&format!("PR #{n}"))));
     }
-    if let Some(h) = r["diff"].as_str().and_then(|d| Href::internal(d, DEPTH)) {
-        links.push(a(Some(&h), text("Patch")));
+    if page.is_none() {
+        if let Some(h) = r["diff"].as_str().and_then(|d| Href::internal(d, DEPTH)) {
+            links.push(a(Some(&h), text("Patch")));
+        }
     }
     let links = if links.is_empty() {
         text("–")
@@ -515,7 +614,7 @@ fn record_row(c: &Value, r: &Value, crowned: bool, repo: Option<&super::html::Re
     // Who is the row's header; one block each, so a phone's stacked cell keeps its lines.
     let mut cells = stack_row_head(el("div", &[], who));
     cells.push(stack_cell("What they changed", "", what));
-    cells.push(stack_cell("Score", "num", el("div", &[], score)));
+    cells.push(stack_cell("Result", "num", el("div", &[], score)));
     cells.push(stack_cell("When", "", time_html(str_of(&r["at"]))));
     cells.push(stack_cell("Links", "", links));
     stack_row(&[], cells)
@@ -586,8 +685,9 @@ fn records_section(c: &Value, cfg: &SiteConfig) -> Html {
     hub::section("records", "Records", None, body)
 }
 
-/// The `<main>` of a challenge's page, in order: `#hero`, `#stands`, `#progress` (with a
-/// baseline), `#budget` (with a `[[budget]]`), `#records` and `#enter`. The progress chart's
+/// The `<main>` of a challenge's page, in order: `#hero` (holding `#stands` and, with a
+/// baseline, `#progress`), `#about` (with a diagram or links), `#budget` (with a
+/// `[[budget]]`), `#records` and `#enter`. The progress chart's
 /// time axis ends at `generated_at`; `base_url` (where the site is served) is printed in the
 /// agent line of `#enter`.
 pub(crate) fn challenge_page(
@@ -597,12 +697,8 @@ pub(crate) fn challenge_page(
     generated_at: &str,
     base_url: &str,
 ) -> Html {
-    let mut main = hero(c);
-    main.push(stands_section(c));
-    for part in [progress_section(c, generated_at), budget_section(c)]
-        .into_iter()
-        .flatten()
-    {
+    let mut main = hero(c, generated_at);
+    for part in [about_section(c), budget_section(c)].into_iter().flatten() {
         main.push(part);
     }
     main.push(records_section(c, cfg));
@@ -1483,15 +1579,15 @@ mod tests {
         let p = read(&out, "aiken-lms/index.html");
         assert_eq!(
             section_ids(&p),
-            ["hero", "stands", "progress", "budget", "records", "enter"],
+            ["hero", "about", "budget", "records", "enter"],
             "{p}"
         );
         for gone in ["id=\"attempts\"", "id=\"lineage\"", "id=\"measured\""] {
             assert!(!p.contains(gone), "{gone}");
         }
-        // The hero: pill, params, the headline as the one h1, the plain words, the buttons and
-        // the diagram in a terminal over a filled mesh, with its caption.
-        let hero = &p[p.find("id=\"hero\"").unwrap()..p.find("id=\"stands\"").unwrap()];
+        // The hero: pill, params, the headline as the one h1, the plain words, the buttons;
+        // the board (how many times cheaper, the holder, the bar); the chart.
+        let hero = &p[p.find("id=\"hero\"").unwrap()..p.find("id=\"about\"").unwrap()];
         assert!(
             hero.contains("<span class=\"pill open\">Open</span>"),
             "{hero}"
@@ -1505,33 +1601,43 @@ mod tests {
         );
         assert!(hero.contains("href=\"#enter\"") && hero.contains("Enter this challenge →"));
         assert!(hero.contains("href=\"../how/index.html\""), "{hero}");
+        let st = &hero[hero.find("id=\"stands\"").unwrap()..hero.find("id=\"progress\"").unwrap()];
         assert!(
-            hero.contains("<figure class=\"term\">") && hero.contains("<span>lms-key.txt</span>")
-        );
-        assert!(hero.contains("public key (root)") && hero.contains("class=\"f0\""));
-        assert!(
-            hero.contains("How an LMS key works: one public key"),
-            "{hero}"
-        );
-        // Where it stands: the sentence, then the four stats.
-        let st = &p[p.find("id=\"stands\"").unwrap()..p.find("id=\"progress\"").unwrap()];
-        assert!(
-            st.contains("now costs 0.185 ₳, down from 0.643 ₳. That&#39;s 3.48× cheaper than where we started."),
+            st.contains("<span class=\"big-n\">3.48×</span> <span class=\"big-u\">cheaper</span>"),
             "{st}"
         );
-        for k in [
-            "Cost per check",
-            "Score",
-            "Record holder",
-            "To take the crown",
-        ] {
+        assert!(st.contains("0.643 ₳ → 0.185 ₳ per signature check"), "{st}");
+        for k in ["Record holder", "To take the crown"] {
             assert!(st.contains(&format!("<dt>{k}</dt>")), "{k}: {st}");
         }
+        assert!(!st.contains("<dt>Score</dt>"), "{st}");
         assert!(
             st.contains("♛ <bdi>heidi</bdi>") && st.contains("≥ 3.5166"),
             "{st}"
         );
-        assert!(st.contains("3.4817"), "{st}");
+        assert!(
+            st.contains(
+                "<img class=\"av\" src=\"https://avatars.githubusercontent.com/heidi?s=64\""
+            ),
+            "{st}"
+        );
+        let chart = &hero[hero.find("id=\"progress\"").unwrap()..];
+        assert!(chart.contains("class=\"chart chart-wide\"") && chart.contains("3.4817"));
+        assert!(chart.contains("href=\"https://avatars.githubusercontent.com/heidi?s=64\""));
+        // About: the diagram in a terminal over a filled mesh, with its caption.
+        let about = &p[p.find("id=\"about\"").unwrap()..p.find("id=\"budget\"").unwrap()];
+        assert!(
+            about.contains("<h2>About <bdi>LMS</bdi></h2>") || about.contains("<h2>About LMS</h2>"),
+            "{about}"
+        );
+        assert!(
+            about.contains("<figure class=\"term\">") && about.contains("<span>lms-key.txt</span>")
+        );
+        assert!(about.contains("public key (root)") && about.contains("class=\"f0\""));
+        assert!(
+            about.contains("How an LMS key works: one public key"),
+            "{about}"
+        );
         // Records: newest first, the holder crowned, the model, the patch and the PR.
         let rec = &p[p.find("id=\"records\"").unwrap()..p.find("id=\"enter\"").unwrap()];
         assert!(
@@ -1540,9 +1646,10 @@ mod tests {
         );
         assert_eq!(rec.matches('♛').count(), 1, "{rec}");
         assert!(
-            rec.contains("href=\"../diffs/aiken-lms/heidi-flat-chains.patch\""),
+            rec.contains("<a href=\"../aiken-lms/s/heidi-flat-chains.html\">See the changes</a>"),
             "{rec}"
         );
+        assert!(rec.contains("3.48× cheaper"), "{rec}");
         assert!(
             rec.contains("https://github.com/Ryun1/cardano-pq-challenges/pull/10"),
             "{rec}"
@@ -1639,9 +1746,9 @@ mod tests {
         assert!(s.contains(crate::pages::hub::NO_ONE_YET), "{s}");
         // Only a baseline: no crown anywhere, as in `only_a_baseline_is_not_a_held_record`.
         assert!(!s.contains('♛'), "{s}");
-        assert_eq!(
-            section_ids(&s),
-            ["hero", "stands", "progress", "records", "enter"],
+        assert_eq!(section_ids(&s), ["hero", "records", "enter"], "{s}");
+        assert!(
+            s.contains("id=\"stands\"") && s.contains("id=\"progress\""),
             "{s}"
         );
     }
@@ -1703,7 +1810,10 @@ mod tests {
             b.iter()
                 .any(|e| e["limit"].is_number() && e["now"].is_number())
         });
-        let mut want = vec!["hero", "stands", "progress"];
+        let mut want = vec!["hero"];
+        if lc["display"]["diagram"].is_string() || lc["display"]["links"].is_array() {
+            want.push("about");
+        }
         if budget {
             want.push("budget");
         }
@@ -1712,26 +1822,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
     }
 
-    /// Where it stands, on the fixture: the cost sentence, the score with its metric, the
-    /// holder with the time they took it, the bar with its step; the header counts.
+    /// The board, on the fixture: how many times cheaper, the cost then and now, the holder
+    /// with the time they took it, the bar with its step, the counts.
     #[test]
     fn where_it_stands_states_the_bar_and_the_holder() {
         let (out, _) = fixture_site("stands");
         let p = read(&out, "aiken-lms/index.html");
         let st = &p[p.find("id=\"stands\"").unwrap()..p.find("id=\"progress\"").unwrap()];
-        assert!(st.contains("<h2>Where it stands</h2>"), "{st}");
-        assert!(st.contains("6 records</span>"), "{st}");
+        assert!(st.contains("6 records</p>"), "{st}");
+        assert!(st.contains("<span class=\"big-n\">3.48×</span>"), "{st}");
         assert!(
-            st.contains("<dd class=\"v-cost\">0.185 ₳</dd><dd class=\"s\">started at 0.643 ₳</dd>"),
-            "{st}"
-        );
-        assert!(st.contains("<dd class=\"v\">3.4817</dd>"), "{st}");
-        assert!(
-            st.contains("Fee ratio vs the reference, higher is better"),
+            st.contains("<p class=\"big-sub\">0.643 ₳ → 0.185 ₳ per signature check</p>"),
             "{st}"
         );
         assert!(
-            st.contains("<dd class=\"v-holder\">♛ <bdi>heidi</bdi></dd><dd class=\"s\">since <time datetime=\"2026-12-04T20:30:00Z\">"),
+            st.contains("♛ <bdi>heidi</bdi></dd><dd class=\"s\">since <time datetime=\"2026-12-04T20:30:00Z\">"),
             "{st}"
         );
         assert!(
@@ -1745,7 +1850,6 @@ mod tests {
             p.contains("class=\"chart chart-wide\"") && p.contains("class=\"chart chart-narrow\"")
         );
         assert!(p.contains("failed checks"));
-        assert!(!p.contains("/s/"), "no submission pages to link");
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
     }
 
@@ -1815,9 +1919,7 @@ mod tests {
                 "{s}"
             );
             assert!(
-                s.contains(
-                    "<dd class=\"v-cost\">0.643 ₳</dd><dd class=\"s\">started at 0.643 ₳</dd>"
-                ),
+                s.contains("<span class=\"big-n\">0.643 ₳</span> <span class=\"big-u\">per signature check</span>"),
                 "{s}"
             );
             assert!(s.contains("<dd class=\"v-holder\">No one yet</dd>"), "{s}");
@@ -1863,7 +1965,7 @@ mod tests {
             s.contains("The record is −3.5000, +75.00% on the starting program&#39;s −2.0000."),
             "{s}"
         );
-        assert!(s.contains("<dd class=\"v\">−3.5000</dd>"), "{s}");
+        assert!(s.contains("<span class=\"big-n\">−3.5000</span>"), "{s}");
         assert!(s.contains("<dd class=\"v-take\">&lt; −3.6000</dd>"), "{s}");
         assert!(s.contains(">−3.5000<"), "the record's row: {s}");
         for ascii in [">-2", ">-3", " -2", " -3"] {
@@ -1903,17 +2005,20 @@ mod tests {
         assert!(s.contains("href=\"#records\"") && !s.contains("Enter this challenge"));
         let rec = &s[s.find("id=\"records\"").unwrap()..s.find("id=\"enter\"").unwrap()];
         assert!(
-            rec.contains("<span class=\"crown\">♛ <bdi>Ryun1</bdi></span>"),
+            rec.contains("<span class=\"crown who\"><img class=\"av\" src=\"https://avatars.githubusercontent.com/Ryun1?s=64\"")
+                && rec.contains("♛ <bdi>Ryun1</bdi></span>"),
             "{rec}"
         );
         assert!(
-            rec.contains(&format!("<a href=\"../diffs/g/{commit}.patch\">Patch</a>")),
+            rec.contains(&format!(
+                "<a href=\"../g/s/{commit}.html\">See the changes</a>"
+            )),
             "{rec}"
         );
         // The links are one block: a phone's stacked cell (a grid) keeps them on one line.
         assert!(
             rec.contains(&format!(
-                "data-label=\"Links\"><span><a href=\"../diffs/g/{commit}.patch\">"
+                "data-label=\"Links\"><span><a href=\"../g/s/{commit}.html\">"
             )),
             "{rec}"
         );

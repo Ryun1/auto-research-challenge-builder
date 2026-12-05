@@ -18,8 +18,9 @@
 //!     escaping.
 //!   - [`el`]: an element whose tag and attribute names are on the allowlists below and whose
 //!     values are escaped and double-quoted.
-//!   - [`a`] / [`a_attrs`], [`script`], [`link`], [`blank_icon`]: the only elements that carry
-//!     a URL, each taking an [`Href`] of the kind it needs.
+//!   - [`a`] / [`a_attrs`], [`script`], [`link`], [`blank_icon`], [`avatar`] and
+//!     [`svg_avatar`]: the only elements that carry a URL, each taking an [`Href`] of the kind
+//!     it needs (an avatar only an `Href::avatar`, which is built from a checked login).
 //!   - [`csp_meta`] (the page's Content-Security-Policy, one fixed string) and
 //!     [`json_script`] (the one inline `<script>`, JSON data with `<`, `>`, `&` escaped, of a
 //!     type no browser runs). Any other data a script needs goes in `data-*` attributes
@@ -29,7 +30,8 @@
 //! - [`Href`] is a URL that passed an allowlist and remembers its kind: an `asset` (a file
 //!   `cb` ships under `assets/`, named in its source), a relative `internal` path of
 //!   `[a-z0-9._/-]`, a GitHub pull request, commit, user, blob or `site.toml` link, a page
-//!   under `--base-url`, or a static `#fragment`. Only an asset can be loaded as a script, a
+//!   under `--base-url`, an `external` https link from `context.toml`'s `[[links]]`, a GitHub
+//!   avatar image, or a static `#fragment`. Only an asset can be loaded as a script, a
 //!   style sheet or a font; any kind can be a link (`<a>`); `internal` and `absolute` can be a
 //!   `<link rel="alternate">`.
 //!
@@ -634,7 +636,11 @@ pub(crate) fn a_attrs(href: Option<&Href>, attrs: &[(&'static str, &str)], body:
     let Some(h) = href else {
         return el("span", attrs, body);
     };
-    let rel = if matches!(h.kind, Kind::Absolute | Kind::GitHub) {
+    assert!(
+        h.kind != Kind::Avatar,
+        "a: an avatar is an image, not a link"
+    );
+    let rel = if matches!(h.kind, Kind::Absolute | Kind::GitHub | Kind::External) {
         " rel=\"noopener noreferrer\""
     } else {
         ""
@@ -667,6 +673,8 @@ pub(crate) enum LinkRel {
     Stylesheet,
     /// A `.woff2` asset.
     FontPreload,
+    /// The site's icon: an `.svg` asset.
+    Icon,
     /// Another form of this page's data: an `internal` or `absolute` href.
     Alternate(Mime),
 }
@@ -695,6 +703,10 @@ pub(crate) fn link(rel: LinkRel, href: &Href) -> Html {
                 "<link rel=\"preload\" href=\"{url}\" as=\"font\" type=\"font/woff2\" crossorigin>"
             )
         }
+        LinkRel::Icon => {
+            assert!(asset(".svg"), "link: the icon is an .svg asset: {href:?}");
+            format!("<link rel=\"icon\" type=\"image/svg+xml\" href=\"{url}\">")
+        }
         LinkRel::Alternate(mime) => {
             assert!(
                 matches!(href.kind, Kind::Internal | Kind::Absolute),
@@ -710,6 +722,47 @@ pub(crate) fn link(rel: LinkRel, href: &Href) -> Html {
     Html(out)
 }
 
+/// An avatar `<img>`: `class` (cb's own), empty `alt` (the login is always written beside
+/// it), sized `px` square, lazy, and sent without a referrer. Panics unless `src` is an
+/// `Href::avatar`.
+pub(crate) fn avatar(src: &Href, class: &'static str, px: u32) -> Html {
+    assert!(src.kind == Kind::Avatar, "avatar: not an avatar: {src:?}");
+    assert!(is_ident(class), "avatar: class {class:?}");
+    // `class` is one of cb's own (checked above), so the style sheet test reads the caller's.
+    let mut out = String::from("<img class=\"");
+    out.push_str(class);
+    out.push_str(&format!(
+        "\" src=\"{}\" alt=\"\" width=\"{px}\" height=\"{px}\" loading=\"lazy\" \
+         decoding=\"async\" referrerpolicy=\"no-referrer\">",
+        escape(&src.url)
+    ));
+    Html(out)
+}
+
+/// An avatar in an SVG chart: `<image>` at (`x`, `y`), `size` square, its numbers printed
+/// with one decimal. `style.css` clips it to a circle by `class`. Panics unless `src` is an
+/// `Href::avatar`.
+pub(crate) fn svg_avatar(src: &Href, class: &'static str, x: f64, y: f64, size: f64) -> Html {
+    assert!(
+        src.kind == Kind::Avatar,
+        "svg_avatar: not an avatar: {src:?}"
+    );
+    assert!(is_ident(class), "svg_avatar: class {class:?}");
+    let n = |v: f64| format!("{:.1}", if v.is_finite() { v } else { 0.0 });
+    let mut out = String::from("<image class=\"");
+    out.push_str(class);
+    Html(
+        out + &format!(
+            "\" href=\"{}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/>",
+            escape(&src.url),
+            n(x),
+            n(y),
+            n(size),
+            n(size)
+        ),
+    )
+}
+
 /// `<link rel="icon" href="data:,">`: no favicon request.
 pub(crate) fn blank_icon() -> Html {
     Html("<link rel=\"icon\" href=\"data:,\">".to_string())
@@ -721,7 +774,9 @@ pub(crate) fn blank_icon() -> Html {
 /// - `script-src 'self'`: the site's own `assets/*.js`; no inline script runs and nothing is
 ///   evaluated from a string (the JSON data block is `application/json`, never run).
 /// - `style-src 'self'`: `style.css` and the generated `accent.css`; no `<style>`, no `style=`.
-/// - `img-src 'self' data:`: the blank favicon is `data:,` (charts are inline SVG markup).
+/// - `img-src 'self' data: https://avatars.githubusercontent.com`: the favicon
+///   (`assets/favicon.svg`; `data:,` is the old blank one) and GitHub avatars by login (charts
+///   are inline SVG markup).
 /// - `font-src 'self'`: Instrument Sans, `assets/instrument-sans.woff2`.
 /// - `connect-src 'self'`: `state.json` and `diffs/…`, fetched from this site.
 /// - `base-uri 'none'`, `form-action 'none'`: no `<base>` can move relative links, and no form
@@ -739,8 +794,8 @@ pub(crate) fn blank_icon() -> Html {
 /// under `--base-url`, so a site served from another origin gets an unstyled 404 page (its
 /// text and links still work).
 pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-     img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; \
-     form-action 'none'";
+     img-src 'self' data: https://avatars.githubusercontent.com; font-src 'self'; \
+     connect-src 'self'; base-uri 'none'; form-action 'none'";
 
 /// `<meta http-equiv="Content-Security-Policy" content="…">` with [`CSP`]: fixed text, the
 /// first thing after the charset in every page's `<head>`.
@@ -761,6 +816,20 @@ pub(crate) fn accent_css(light: Rgb, dark: Rgb) -> String {
         ":root{{--accent:{l}}}\n\
          @media screen and (prefers-color-scheme: dark){{:root:not([data-theme=light]){{--accent:{d}}}}}\n\
          @media screen{{:root[data-theme=dark]{{--accent:{d}}}}}\n"
+    )
+}
+
+/// The site's icon, `assets/favicon.svg`: a shield with a tick, white on the light accent,
+/// in a rounded square. Fixed SVG around three numbers.
+pub(crate) fn favicon_svg(accent: Rgb) -> String {
+    let Rgb([r, g, b]) = accent;
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">\
+         <rect width=\"64\" height=\"64\" rx=\"14\" fill=\"#{r:02x}{g:02x}{b:02x}\"/>\
+         <path d=\"M32 10 51 17v14c0 12-8 20-19 25-11-5-19-13-19-25V17z\" fill=\"none\" \
+         stroke=\"#fff\" stroke-width=\"5\" stroke-linejoin=\"round\"/>\
+         <path d=\"m23 32 6.5 6.5L42 26\" fill=\"none\" stroke=\"#fff\" stroke-width=\"5\" \
+         stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>\n"
     )
 }
 
@@ -802,6 +871,11 @@ enum Kind {
     Internal,
     Absolute,
     GitHub,
+    /// An https link from `context.toml`'s `[[links]]` (`config::is_external`).
+    External,
+    /// A GitHub avatar image: `AVATARS` then a checked login. Only `avatar` and `svg_avatar`
+    /// take one; never a link.
+    Avatar,
     Fragment,
 }
 
@@ -813,12 +887,14 @@ pub(crate) struct Href {
 }
 
 const GITHUB: &str = "https://github.com/";
+/// Where GitHub serves a user's avatar by login (the one image origin the policy allows).
+pub(crate) const AVATARS: &str = "https://avatars.githubusercontent.com/";
 /// Longest path `internal`, `blob` and `absolute` take, in bytes.
 const MAX_PATH: usize = 512;
 /// Deepest page `internal` and `asset` link from.
 const MAX_DEPTH: usize = 16;
 /// The kinds of file `cb` ships under `assets/`.
-const ASSET_EXTS: [&str; 3] = [".css", ".js", ".woff2"];
+const ASSET_EXTS: [&str; 4] = [".css", ".js", ".woff2", ".svg"];
 
 /// A relative path made of `ok` bytes, at most `MAX_PATH` long, not starting with `/`, with no
 /// empty segment and no segment that ends with `.` (so no `.` or `..`).
@@ -904,6 +980,19 @@ impl Href {
     pub fn blob(repo: &Repo, path: &str) -> Option<Href> {
         is_path(path, |b| internal_byte(b) || b.is_ascii_uppercase())
             .then(|| Href::new(format!("{GITHUB}{}/blob/main/{path}", repo.0), Kind::GitHub))
+    }
+
+    /// A user's GitHub avatar, `AVATARS<login>?s=<px>`, by `user`'s login rule; `px` is the
+    /// size asked for (cb's own number). Only `avatar` and `svg_avatar` take it.
+    pub fn avatar(login: &str, px: u32) -> Option<Href> {
+        let user = Href::user(login)?;
+        let login = &user.url[GITHUB.len()..];
+        Some(Href::new(format!("{AVATARS}{login}?s={px}"), Kind::Avatar))
+    }
+
+    /// An https link from `context.toml`'s `[[links]]`, by `config::is_external`.
+    pub fn external(url: &str) -> Option<Href> {
+        super::config::is_external(url).then(|| Href::new(url.to_string(), Kind::External))
     }
 
     /// A `site.toml` link, by `config::is_link` (the rule `site.toml` is loaded with).
@@ -1577,8 +1666,9 @@ mod tests {
         assert_eq!(
             csp_meta().as_str(),
             "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
-             script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; \
-             connect-src 'self'; base-uri 'none'; form-action 'none'\">"
+             script-src 'self'; style-src 'self'; img-src 'self' data: \
+             https://avatars.githubusercontent.com; font-src 'self'; connect-src 'self'; \
+             base-uri 'none'; form-action 'none'\">"
         );
         let cfg = crate::pages::config::SiteConfig::default();
         let (l, d) = cfg.accents();

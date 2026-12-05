@@ -169,6 +169,26 @@ pub(crate) fn is_link(s: &str) -> bool {
         })
 }
 
+/// An `https://` URL for `context.toml`'s `[[links]]`: at most 300 ASCII characters of
+/// `[A-Za-z0-9]` and `-._~:/?#[]!$&'()*+,;=%`, a host of `[A-Za-z0-9.-]` with a dot and no
+/// credentials. So nothing in it can end an attribute, start markup or reorder text.
+pub(crate) fn is_external(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    s.len() <= 300
+        && host.contains('.')
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#[]!$&'()*+,;=%".contains(&b))
+}
+
 /// A parsed `#rrggbb` colour: three channels, so no string from `site.toml`
 /// reaches the page's CSS.
 #[derive(Clone, Copy, Debug, PartialEq)]
