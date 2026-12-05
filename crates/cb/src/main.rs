@@ -47,6 +47,7 @@ enum ChallengeType {
 #[derive(Clone, Copy, ValueEnum)]
 enum Kit {
     Rust,
+    Uplc,
 }
 
 #[derive(Subcommand)]

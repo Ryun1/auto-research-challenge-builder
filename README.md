@@ -22,7 +22,8 @@ indexed in [docs/](docs/README.md).
 | `crates/cb/` | the `cb` CLI (Rust): scaffold, preflight, gate, score, record, feed, rank |
 | `candidates/` | one `<slug>.toml` per evaluated problem (internal, never published) |
 | `challenges/<slug>/` | one directory per challenge: `challenge.toml`, judge, baseline, editable `candidate/`, `results.jsonl` |
-| `kits/rust/` | template copied by `cb new --kit rust` (harness, oracle, reference, broken variants) |
+| `kits/rust/` | template written by `cb new --kit rust` (harness, oracle, reference, broken variants) |
+| `kits/uplc/` | template written by `cb new --kit uplc`: a patch-mode Plutus (UPLC) challenge with its judge in `judge/` |
 | `.claude/skills/` | the `judging-challenge-candidates` skill and research rubric |
 | `.github/workflows/` | the submission → comment → promote pipeline, plus CI, preflight, warm, site |
 | `scripts/` | owner tooling: deploy-key setup, audit of `main`, malicious-PR suite |
@@ -71,7 +72,7 @@ cargo run -- --help            # list subcommands
 | `cb rank` | score every `candidates/*.toml` against the rubric |
 | `cb site` | render the candidate ranking to `target/site` (internal: never deploy) |
 | `cb import <benchmark.json> --url <repo>` | pre-fill a candidate from a Yukon-style repo |
-| `cb new <slug> --family <perf\|resource\|math\|proof> [--kit rust]` | scaffold `challenges/<slug>/` |
+| `cb new <slug> --family <perf\|resource\|math\|proof> [--kit rust\|uplc]` | scaffold `challenges/<slug>/` |
 | `cb preflight <slug>` | launch checks: baseline passes, broken variants fail, noise, determinism, peaks |
 | `cb score <slug> --baseline` | build, verify and score the baseline locally |
 | `cb score <slug>` | same for the checkout's editable files |
@@ -106,6 +107,24 @@ and are judged with the research rubric.
 4. Answer `THREAT_MODEL.md`.
 5. `cb preflight <slug>` until it passes, then open a PR with
    `status = "draft"`. Flip it to `open` to launch.
+
+`cb` carries its kits inside the binary (`crates/cb/build.rs` embeds `kits/`
+at build time, minus build output), so a released `cb` scaffolds without this
+repository. Each kit scaffold records the `cb` version in `KIT_VERSION`.
+
+### Building a UPLC challenge
+
+`cb new <slug> --family resource --kit uplc` writes a patch-mode challenge
+whose submissions are Plutus V3 programs (`program.flat.hex`), scored by
+`fee_ratio`: the reference program's mainnet fee over the candidate's on the
+same salted workload, the reference-script fee included. `kit = "uplc"` is
+accepted only with `[submissions]` (patch mode), the `resource` family and no
+build command: a submission is data that the judge evaluates, and nothing
+from it is built. `./setup.sh` builds the trusted judge in `judge/`. The kit ships a toy
+(the sum of two Data integers); the kit README
+([kits/uplc/README.md](kits/uplc/README.md)) lists what to replace, and
+`cb preflight` warns (check "kit placeholders") while any file still carries
+the toy marker.
 
 ## How submissions are scored
 

@@ -617,6 +617,24 @@ fn fact(ok: bool, secs: f64) -> Fact {
     }
 }
 
+/// The marker a kit puts on toy text the challenge maker must replace.
+const KIT_TOY: &str = "[KIT-TOY]";
+
+/// The files among the ones a kit's toy text lives in that still carry [`KIT_TOY`].
+pub(crate) fn kit_placeholders(dir: &Path) -> Vec<String> {
+    [
+        "THREAT_MODEL.md",
+        "SUBMITTING.md",
+        "PROMPT.md",
+        "README.md",
+        "context.toml",
+    ]
+    .into_iter()
+    .filter(|f| std::fs::read_to_string(dir.join(f)).is_ok_and(|t| t.contains(KIT_TOY)))
+    .map(String::from)
+    .collect()
+}
+
 /// Unanswered template lines: a `- question:` bullet with nothing after it,
 /// or a `## section` with no text before the next heading.
 pub(crate) fn threat_model_gaps(text: &str) -> Vec<String> {
@@ -685,6 +703,18 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
             ),
             g => r.push("threat model", Status::Fail, g.join("; ")),
         },
+    }
+
+    match kit_placeholders(dir) {
+        p if p.is_empty() => r.push("kit placeholders", Status::Pass, "none"),
+        p => r.push(
+            "kit placeholders",
+            Status::Warn,
+            format!(
+                "still the kit's toy text (marked {KIT_TOY}): {}",
+                p.join(", ")
+            ),
+        ),
     }
 
     match crate::context::Context::load(dir) {
@@ -1077,6 +1107,25 @@ pub fn render(r: &Report) -> String {
 mod tests {
     use super::*;
     use crate::challenge::scaffold;
+
+    #[test]
+    fn kit_placeholders_are_listed() {
+        let d = crate::paths::scratch("ph");
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(kit_placeholders(&d).is_empty());
+        std::fs::write(d.join("THREAT_MODEL.md"), "x [KIT-TOY]\n").unwrap();
+        std::fs::write(d.join("SUBMITTING.md"), "done\n").unwrap();
+        // Only the five files are read; the marker in words is not the marker.
+        std::fs::write(d.join("NOTES.md"), "[KIT-TOY]\n").unwrap();
+        std::fs::write(
+            d.join("README.md"),
+            "the marker KIT-TOY in square brackets\n",
+        )
+        .unwrap();
+        assert_eq!(kit_placeholders(&d), ["THREAT_MODEL.md"]);
+        std::fs::write(d.join("context.toml"), "a = \"b [KIT-TOY]\"\n").unwrap();
+        assert_eq!(kit_placeholders(&d), ["THREAT_MODEL.md", "context.toml"]);
+    }
 
     /// Only a failed verify that says `"infra": true` is the infrastructure's.
     #[test]
