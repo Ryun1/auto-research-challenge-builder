@@ -206,7 +206,10 @@ pub(crate) fn target_text(c: &Value) -> Option<String> {
 }
 
 /// How an attempt's (stage, status) reads everywhere on the site: (glyph, word, class), the
-/// class naming its colour (`out-<class>`). An unknown pair reads as `?` `Unrecognised`.
+/// class naming its colour (`out-<class>`). Lenient on purpose: a status at a stage where the
+/// pipeline does not write it still gets that status's word (`rejected` reads `Rejected on
+/// main` at `promotion` and `Failed checks` at any other stage), and an unknown status reads
+/// `?` `Unrecognised`.
 pub(crate) fn outcome(stage: &str, status: &str) -> (&'static str, &'static str, &'static str) {
     match (stage, status) {
         (_, "baseline") => ("◆", "Baseline", "base"),
@@ -218,6 +221,14 @@ pub(crate) fn outcome(stage: &str, status: &str) -> (&'static str, &'static str,
         (_, "infra_failed") => ("!", "Run failed", "warn"),
         _ => ("?", "Unrecognised", "plain"),
     }
+}
+
+/// Whether the challenge's standing value is its baseline, not a record someone holds:
+/// `record.status` is `"baseline"`, or there is no record but there is a baseline. Pages show
+/// such a value as `Baseline`, never with a holder.
+pub(crate) fn record_is_baseline(c: &Value) -> bool {
+    let rec = &c["record"];
+    rec["status"] == "baseline" || (!rec.is_object() && c["baseline"].is_object())
 }
 
 /// Days from 1970-01-01 to the proleptic Gregorian date `y-m-d` (H. Hinnant's algorithm).

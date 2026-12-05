@@ -130,9 +130,12 @@ fn title_heading(c: &Value) -> Html {
     )
 }
 
-/// The record line: `Record` (or `Final record`) with the value and its holder; the baseline
-/// when nothing has beaten it yet; `No record yet.` with neither; a note for a research
-/// challenge, which has no single record.
+/// The record line, and the bar while the challenge is open:
+/// - a held record: `Record` (`Final record` when closed), the value, `held by <login>`;
+/// - only a baseline (`num::record_is_baseline`): `Baseline`, the value, and
+///   `No record yet: the baseline is the bar.` (closed: `No record was set.`), never a holder;
+/// - neither: `No record yet.` (closed: `Closed without a result.`);
+/// - a research challenge, which has no single record: a note saying so.
 fn record_lines(c: &Value, closed: bool) -> Html {
     let mut out = Html::default();
     if c["type"] == "research" {
@@ -143,32 +146,52 @@ fn record_lines(c: &Value, closed: bool) -> Html {
         ));
         return out;
     }
+    let finite = |v: &Value| v.as_f64().filter(|v| v.is_finite());
     let rec = &c["record"];
-    let (label, value, by) = match rec["value"].as_f64().filter(|v| v.is_finite()) {
-        Some(v) => (
-            if closed { "Final record" } else { "Record" },
-            Some(v),
-            rec["by"].as_str().filter(|b| !b.trim().is_empty()),
-        ),
-        None => (
-            "Baseline",
-            c["baseline"]["value"].as_f64().filter(|v| v.is_finite()),
-            None,
-        ),
-    };
-    if let Some(v) = value {
-        let mut body = el(
+    let value_html = |v: f64| {
+        el(
             "strong",
             &[("class", "rec-value")],
             text(&num::value_text(c, Some(v))),
-        );
-        if let Some(by) = by {
-            body.push(text(" held by "));
-            body.push(untrusted(by));
-        }
-        out.push(line("rec", label, body));
+        )
+    };
+    let baseline_value = if num::record_is_baseline(c) {
+        Some(finite(&rec["value"]).or_else(|| finite(&c["baseline"]["value"])))
     } else {
-        out.push(el("p", &[("class", "rec")], text("No record yet.")));
+        None
+    };
+    match (baseline_value, finite(&rec["value"])) {
+        (Some(Some(v)), _) => {
+            let mut body = value_html(v);
+            body.push(text(" "));
+            body.push(el(
+                "span",
+                &[("class", "note")],
+                text(if closed {
+                    "No record was set."
+                } else {
+                    "No record yet: the baseline is the bar."
+                }),
+            ));
+            out.push(line("rec", "Baseline", body));
+        }
+        (None, Some(v)) => {
+            let mut body = value_html(v);
+            if let Some(by) = rec["by"].as_str().filter(|b| !b.trim().is_empty()) {
+                body.push(text(" held by "));
+                body.push(untrusted(by));
+            }
+            let label = if closed { "Final record" } else { "Record" };
+            out.push(line("rec", label, body));
+        }
+        _ => {
+            let none = if closed {
+                "Closed without a result."
+            } else {
+                "No record yet."
+            };
+            out.push(el("p", &[("class", "rec")], text(none)));
+        }
     }
     if !closed {
         if let Some(t) = num::target_text(c) {
@@ -248,17 +271,34 @@ fn section(id: &'static str, heading: &str, body: Html) -> Html {
     el("section", &[("id", id)], s)
 }
 
-/// `cb work <slug>`-style steps for patch mode when any open challenge is in patch mode, else
-/// the in-place steps.
+/// How entering works, for the open and pending challenges: the patch steps if any is in
+/// patch mode, else the in-place steps if any is in place; then, if some open challenge enters
+/// another way (a research challenge, or in-place beside patch), the sentence
+/// `Each challenge page says how to enter it.` (which is all there is when none has steps).
 fn how(open: &[&Value]) -> Html {
-    let patch = open.iter().any(|c| c["submission_mode"] == "patch");
-    let steps: &[&str] = if patch { &PATCH_STEPS } else { &INPLACE_STEPS };
-    let items = steps.iter().map(|s| el("li", &[], text(s)));
-    section(
-        "how",
-        "How entering works",
-        el("ol", &[("class", "steps")], Html::concat(items)),
-    )
+    let patch = |c: &&Value| c["submission_mode"] == "patch";
+    let inplace = |c: &&Value| c["submission_mode"] == "inplace" && c["type"] != "research";
+    // The steps shown, and whether they describe every open challenge.
+    let (steps, all): (&[&str], bool) = if open.iter().any(patch) {
+        (&PATCH_STEPS, open.iter().all(patch))
+    } else if open.iter().any(inplace) {
+        (&INPLACE_STEPS, open.iter().all(inplace))
+    } else {
+        (&[], false)
+    };
+    let mut body = Html::default();
+    if !steps.is_empty() {
+        let items = steps.iter().map(|s| el("li", &[], text(s)));
+        body.push(el("ol", &[("class", "steps")], Html::concat(items)));
+    }
+    if !all {
+        body.push(el(
+            "p",
+            &[("class", "how-note")],
+            text("Each challenge page says how to enter it."),
+        ));
+    }
+    section("how", "How entering works", body)
 }
 
 /// The page key of an activity row's page (`<slug>/s/<key>.html`), as the submission pages
@@ -431,6 +471,15 @@ mod tests {
         h
     }
 
+    /// The number of steps in the `#how` list (0 when there is none).
+    fn steps(h: &str) -> usize {
+        h.split_once("<ol class=\"steps\">")
+            .and_then(|(_, rest)| rest.split_once("</ol>"))
+            .map_or(0, |(list, _)| list.matches("<li>").count())
+    }
+
+    const HOW_NOTE: &str = "<p class=\"how-note\">Each challenge page says how to enter it.</p>";
+
     fn ch(slug: &str, state: &str, extra: Value) -> Value {
         let mut c = json!({"slug": slug, "title": format!("T {slug}"), "state": state,
             "status": if state == "closed" { "closed" } else { "open" },
@@ -453,7 +502,7 @@ mod tests {
         assert!(at("id=\"open\"") < at("id=\"upcoming\""));
         assert!(at("id=\"upcoming\"") < at("id=\"activity\""));
         assert!(!h.contains("id=\"closed\""));
-        assert!(h.contains("<ol class=\"steps\">") && h.matches("<li>").count() >= 7);
+        assert!(steps(&h) == 7 && !h.contains(HOW_NOTE));
         assert!(h.contains("Run cb work &lt;slug&gt;"));
         assert!(h.contains("<span class=\"label\">Record</span> <strong class=\"rec-value\">1.3418</strong> held by <bdi>alice</bdi>"));
         assert!(h.contains("<span class=\"label\">Next record needs</span> <strong class=\"bar-value\">≥ 1.3553</strong>"));
@@ -494,12 +543,21 @@ mod tests {
     fn the_hub_reads_with_awkward_data() {
         let cfg = SiteConfig::default();
         let pending = ch("pend", "pending", json!({"submission_mode": "patch"}));
+        // A record that is the baseline entry (`record.status`), run by the maintainer.
         let quiet = ch(
             "quiet",
             "open",
             json!({"baseline": {"value": 0.0, "at": "2026-01-02T03:04:05Z"}, "to_beat": 0.0,
-                   "attempts": [{"stage": "baseline", "status": "baseline", "by": "baseline",
+                   "record": {"value": 0.0, "by": "Ryun1", "at": "2026-01-02T03:04:05Z",
+                              "status": "baseline"},
+                   "attempts": [{"stage": "baseline", "status": "baseline", "by": "Ryun1",
                                  "at": "2026-01-02T03:04:05Z", "value": 0.0}]}),
+        );
+        // No record object at all beside a baseline (what `pages::challenge` writes today).
+        let bare = ch(
+            "bare",
+            "open",
+            json!({"baseline": {"value": 7.0, "at": "2026-01-02T03:04:05Z"}, "to_beat": 7.07}),
         );
         let no_holder = ch(
             "noholder",
@@ -520,7 +578,7 @@ mod tests {
                                  "at": "2026-12-04T13:00:00+01:00", "value": 1e300}]}),
         );
         let data = json!({
-            "challenges": [pending, quiet, no_holder, null_record, huge],
+            "challenges": [pending, quiet, bare, no_holder, null_record, huge],
             "upcoming": [{"slug": "u", "title": "", "one_line": "", "when": "", "link": "javascript:alert(1)"}],
             "activity": [
                 {"slug": "huge", "at": "2026-12-04T13:00:00+01:00", "by": "big", "stage": "pr",
@@ -532,12 +590,20 @@ mod tests {
         });
         let h = render(&data, &cfg);
         assert!(h.contains("Opening: the baseline run on main sets the bar."));
-        // Patch mode anywhere open: the seven steps.
-        assert!(h.contains("Run cb patch to write your patch file"));
-        // No attempts: the baseline and its bar, no holder.
+        // Patch mode open beside in-place: the seven steps, then the pointer to each page.
+        assert_eq!(steps(&h), 7);
+        assert!(h.contains(&format!("</ol>{HOW_NOTE}")));
+        // Only a baseline: labelled Baseline, its bar, and no holder (not even the maintainer).
         assert!(h.contains(
-            "<span class=\"label\">Baseline</span> <strong class=\"rec-value\">0</strong></p>"
+            "<span class=\"label\">Baseline</span> <strong class=\"rec-value\">0</strong> <span class=\"note\">No record yet: the baseline is the bar.</span></p>"
         ));
+        assert!(h.contains(
+            "<span class=\"label\">Baseline</span> <strong class=\"rec-value\">7.0000</strong> <span class=\"note\">No record yet: the baseline is the bar.</span></p>"
+        ));
+        assert!(
+            !h.contains("Ryun1") && h.matches("held by").count() == 1,
+            "{h}"
+        );
         assert!(h.contains("No attempts yet · last activity <time datetime=\"2026-01-02T03:04:05Z\">2026-01-02 03:04 UTC</time>"));
         assert!(h.contains("&gt; 0</strong>") || h.contains("≥ 0</strong>"));
         // A negative record with no holder; an unparsed time is text.
@@ -589,17 +655,39 @@ mod tests {
                 && !h.contains("Recent activity")
         );
 
-        let closed = json!({"challenges": [ch("old", "closed", json!({"record": {"value": 41.0, "by": "x"},
-            "to_beat": 40.0, "direction": "minimise"}))]});
+        let closed = json!({"challenges": [
+            ch("old", "closed", json!({"record": {"value": 41.0, "by": "x", "status": "promoted"},
+                "to_beat": 40.0, "direction": "minimise"})),
+            ch("void", "closed", json!({})),
+            ch("stood", "closed", json!({"baseline": {"value": 3.0},
+                "record": {"value": 3.0, "by": "Ryun1", "status": "baseline"}})),
+        ]});
         let h = render(&closed, &cfg);
         assert!(h.contains("No challenges are open yet.") && h.contains("id=\"closed\""));
         assert!(h.contains("Final record</span> <strong class=\"rec-value\">41</strong>"));
+        assert!(h.contains("<p class=\"rec\">Closed without a result.</p>"));
+        assert!(h.contains("Baseline</span> <strong class=\"rec-value\">3</strong> <span class=\"note\">No record was set.</span>"));
+        assert!(!h.contains("Ryun1"));
         assert!(!h.contains("id=\"how\"") && !h.contains("Next record needs"));
-        // In-place only: the four in-place steps.
+        // In-place only: the four in-place steps and nothing more.
         let inplace = json!({"challenges": [ch("ip", "open", json!({}))]});
         let h = render(&inplace, &cfg);
-        assert_eq!(h.matches("<li>").count(), 4, "{h}");
-        assert!(!h.contains("cb patch"));
+        assert_eq!(steps(&h), 4, "{h}");
+        assert!(!h.contains("cb patch") && !h.contains(HOW_NOTE));
+        // In-place beside research: the in-place steps, then the pointer.
+        let research = ch(
+            "r",
+            "open",
+            json!({"type": "research", "submission_mode": null}),
+        );
+        let mixed = json!({"challenges": [ch("ip", "open", json!({})), research.clone()]});
+        let h = render(&mixed, &cfg);
+        assert_eq!(steps(&h), 4);
+        assert!(h.contains(&format!("</ol>{HOW_NOTE}")));
+        // Research only: no step list, only the pointer.
+        let h = render(&json!({"challenges": [research]}), &cfg);
+        assert_eq!(steps(&h), 0);
+        assert!(h.contains(&format!("<h2>How entering works</h2>{HOW_NOTE}")));
         // Data that is not even the right shape.
         for d in [
             json!(null),
@@ -641,5 +729,65 @@ mod tests {
         ));
         // A link that is not a plain GitHub URL, and a page outside the site, are not links.
         assert_eq!(h.matches("href=").count(), 2, "{h}");
+    }
+
+    #[test]
+    fn a_baseline_is_not_a_held_record() {
+        // The fixture repo with only its baseline entry, through the real producer.
+        let repo = crate::pages::fixture::pq_repo();
+        let results = repo.join("challenges/aiken-lms/results.jsonl");
+        let text = std::fs::read_to_string(&results).unwrap();
+        let base: String = text
+            .lines()
+            .filter(|l| l.contains("\"stage\":\"baseline\""))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(base.lines().count(), 1);
+        std::fs::write(&results, base).unwrap();
+        let out = crate::paths::scratch("hub-baseline-only");
+        let base_url = "https://ryun1.github.io/cardano-pq-challenges";
+        crate::feed::build(
+            &repo.join("challenges"),
+            &out,
+            base_url,
+            "2026-12-05T00:00:00Z",
+        )
+        .unwrap();
+        let data: Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
+                .unwrap();
+        assert!(num::record_is_baseline(&data["challenges"][0]));
+        let h = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert_eq!(html::dropped_attrs(), 0);
+        assert!(h.contains("<span class=\"label\">Baseline</span> <strong class=\"rec-value\">1.0000</strong> <span class=\"note\">No record yet: the baseline is the bar.</span>"), "{h}");
+        assert!(h.contains("Next record needs"));
+        assert!(!h.contains("held by") && !h.contains("<bdi>baseline</bdi>"));
+        assert!(h.contains("No attempts yet"));
+    }
+
+    #[test]
+    fn the_builders_open_baselines_name_no_holder() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges");
+        let out = crate::paths::scratch("hub-builder");
+        crate::feed::build(&root, &out, "http://localhost", "2026-12-05T00:00:00Z").unwrap();
+        let data: Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
+                .unwrap();
+        let h = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert_eq!(html::dropped_attrs(), 0);
+        // Each listed challenge's article: one that has only a baseline never says "held by".
+        for c in data["challenges"].as_array().unwrap() {
+            let Some(page) = c["page"].as_str() else {
+                continue;
+            };
+            let start = h.find(&format!("<a href=\"{page}\">")).unwrap();
+            let article = &h[start..start + h[start..].find("</article>").unwrap()];
+            if num::record_is_baseline(c) {
+                assert!(!article.contains("held by"), "{article}");
+                assert!(article.contains("Baseline"), "{article}");
+            } else if c["record"]["value"].is_number() {
+                assert!(article.contains("held by"), "{article}");
+            }
+        }
     }
 }

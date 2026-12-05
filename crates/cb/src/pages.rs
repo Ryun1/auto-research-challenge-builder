@@ -513,7 +513,8 @@ pub fn challenge(
         "max_bytes": spec.max_tree_bytes(),
         "baseline": base_value.map(|v| json!({"value": v, "at": str_of(&baseline.unwrap()["at"])})),
         "record": record.map(|r| {
-            let mut rec = json!({"value": r["value"].as_f64(), "by": str_of(&r["by"]), "at": str_of(&r["at"])});
+            let mut rec = json!({"value": r["value"].as_f64(), "by": str_of(&r["by"]), "at": str_of(&r["at"]),
+                "status": str_of(&r["status"])});
             // Patch mode: the holder's submission id, so pages can link it.
             if let Some(id) = data::submission_id(&r["submission"]) {
                 rec["submission"] = id.into();
