@@ -1,0 +1,383 @@
+//! `site.toml` at the repo root: the site's identity (title, intro, repo
+//! link, accent colours, setup steps, upcoming challenges). Optional and
+//! maintainer-written, but its values end up in page markup and CSS, so it is
+//! parsed strictly: a value that breaks a rule is a problem, never passed
+//! through. A missing or broken file never fails `cb feed`: the site falls
+//! back to the default identity.
+
+use crate::patch::is_id;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub(crate) const FILE: &str = "site.toml";
+/// The page backgrounds the accents are checked against.
+pub(crate) const PAPER_LIGHT: &str = "#F5F6F8";
+pub(crate) const PAPER_DARK: &str = "#161A21";
+/// (light, dark)
+pub(crate) const DEFAULT_ACCENT: (&str, &str) = ("#0F6B7A", "#5CC3D1");
+/// WCAG AA for normal text.
+const MIN_CONTRAST: f64 = 4.5;
+
+const MAX_TITLE: usize = 80;
+const MAX_INTRO: usize = 600;
+const MAX_SETUP: usize = 4;
+const MAX_SETUP_LINE: usize = 120;
+const MAX_UPCOMING: usize = 8;
+const MAX_UPCOMING_TITLE: usize = 120;
+const MAX_ONE_LINE: usize = 200;
+const MAX_WHEN: usize = 80;
+const MAX_LINK: usize = 200;
+const LINK_PREFIX: &str = "https://github.com/";
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct SiteConfig {
+    pub title: String,
+    pub intro: String,
+    /// `owner/name` on GitHub.
+    pub repo: Option<String>,
+    /// Whether the repo can be linked to (the builder's own is private).
+    pub public_repo: bool,
+    /// `#rrggbb`, lower-case, ≥ 4.5:1 on `PAPER_LIGHT`.
+    pub accent: String,
+    /// `#rrggbb`, lower-case, ≥ 4.5:1 on `PAPER_DARK`.
+    pub accent_dark: String,
+    /// Commands a participant runs first, one per line.
+    pub setup: Vec<String>,
+    pub upcoming: Vec<Upcoming>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Upcoming {
+    pub slug: String,
+    pub title: String,
+    pub one_line: String,
+    /// Free text, e.g. "January 2027"; empty when unknown.
+    pub when: String,
+    /// A `https://github.com/` URL.
+    pub link: Option<String>,
+}
+
+impl Default for SiteConfig {
+    fn default() -> Self {
+        SiteConfig {
+            title: "Auto-research challenges".into(),
+            intro: String::new(),
+            repo: None,
+            public_repo: true,
+            accent: DEFAULT_ACCENT.0.to_ascii_lowercase(),
+            accent_dark: DEFAULT_ACCENT.1.to_ascii_lowercase(),
+            setup: Vec::new(),
+            upcoming: Vec::new(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Raw {
+    site: RawSite,
+    #[serde(default)]
+    upcoming: Vec<RawUpcoming>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSite {
+    title: String,
+    intro: Option<String>,
+    repo: Option<String>,
+    public_repo: Option<bool>,
+    accent: Option<String>,
+    accent_dark: Option<String>,
+    setup: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawUpcoming {
+    slug: String,
+    title: String,
+    one_line: String,
+    when: Option<String>,
+    link: Option<String>,
+}
+
+fn text(p: &mut Vec<String>, field: &str, v: &str, max: usize, required: bool) {
+    if required && v.trim().is_empty() {
+        p.push(format!("{field}: must not be empty"));
+    }
+    if v.chars().count() > max {
+        p.push(format!("{field}: at most {max} characters"));
+    }
+}
+
+/// `[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}`
+fn is_repo(s: &str) -> bool {
+    let Some((owner, name)) = s.split_once('/') else {
+        return false;
+    };
+    (1..=39).contains(&owner.len())
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && (1..=100).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A `https://github.com/` URL of at most `MAX_LINK` characters with nothing
+/// that could end an attribute or a URL early.
+fn is_link(s: &str) -> bool {
+    s.starts_with(LINK_PREFIX)
+        && s.chars().count() <= MAX_LINK
+        && !s
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'))
+}
+
+/// `#rrggbb` as its three channels.
+fn rgb(s: &str) -> Option<[u8; 3]> {
+    let hex = s.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let ch = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([ch(0)?, ch(2)?, ch(4)?])
+}
+
+/// WCAG 2 relative luminance.
+fn luminance([r, g, b]: [u8; 3]) -> f64 {
+    let lin = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+/// WCAG 2 contrast ratio of two #rrggbb colours (≥ 1.0); None if either is not #rrggbb.
+#[allow(dead_code)] // `pub(crate)` for Task 13's stylesheet contrast test
+pub(crate) fn contrast(a: &str, b: &str) -> Option<f64> {
+    let (la, lb) = (luminance(rgb(a)?), luminance(rgb(b)?));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    Some((hi + 0.05) / (lo + 0.05))
+}
+
+/// An accent given in `site.toml`, lower-cased, or the default.
+fn accent(
+    p: &mut Vec<String>,
+    field: &str,
+    v: Option<String>,
+    paper: &str,
+    default: &str,
+) -> String {
+    let Some(v) = v else {
+        return default.to_ascii_lowercase();
+    };
+    match contrast(&v, paper) {
+        None => p.push(format!("{field}: #rrggbb")),
+        Some(r) if r < MIN_CONTRAST => p.push(format!(
+            "{field}: contrast {r:.2}:1 on {paper}, at least {MIN_CONTRAST}:1"
+        )),
+        Some(_) => {}
+    }
+    v.to_ascii_lowercase()
+}
+
+/// One problem for a TOML error, naming the line it is on (the line names the
+/// key when the message, e.g. a type mismatch, does not).
+fn toml_problem(src: &str, e: &toml::de::Error) -> String {
+    let msg = e.message().trim();
+    match e.span() {
+        Some(span) => {
+            let start = span.start.min(src.len());
+            let n = src
+                .get(..start)
+                .map_or(0, |s| s.bytes().filter(|b| *b == b'\n').count());
+            match src.lines().nth(n).map(str::trim) {
+                Some(line) if !line.is_empty() => format!("line {}: {msg} (in `{line}`)", n + 1),
+                _ => format!("line {}: {msg}", n + 1),
+            }
+        }
+        None => msg.to_string(),
+    }
+}
+
+/// Strict parse: every problem, or the config.
+pub(crate) fn parse(src: &str) -> Result<SiteConfig, Vec<String>> {
+    let raw: Raw = toml::from_str(src).map_err(|e| vec![toml_problem(src, &e)])?;
+    let mut p = Vec::new();
+    let s = raw.site;
+    text(&mut p, "title", &s.title, MAX_TITLE, true);
+    let intro = s.intro.unwrap_or_default();
+    text(&mut p, "intro", &intro, MAX_INTRO, false);
+    if let Some(r) = &s.repo {
+        if !is_repo(r) {
+            p.push("repo: owner/name, [A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}".into());
+        }
+    }
+    let accent_light = accent(&mut p, "accent", s.accent, PAPER_LIGHT, DEFAULT_ACCENT.0);
+    let accent_dark = accent(
+        &mut p,
+        "accent_dark",
+        s.accent_dark,
+        PAPER_DARK,
+        DEFAULT_ACCENT.1,
+    );
+    let setup = s.setup.unwrap_or_default();
+    if setup.len() > MAX_SETUP {
+        p.push(format!("setup: at most {MAX_SETUP} items"));
+    }
+    for (i, l) in setup.iter().enumerate() {
+        let f = format!("setup[{i}]");
+        text(&mut p, &f, l, MAX_SETUP_LINE, true);
+        if l.chars().any(char::is_control) {
+            p.push(format!("{f}: no control characters"));
+        }
+    }
+    if raw.upcoming.len() > MAX_UPCOMING {
+        p.push(format!("upcoming: at most {MAX_UPCOMING} items"));
+    }
+    let upcoming = raw
+        .upcoming
+        .into_iter()
+        .enumerate()
+        .map(|(i, u)| {
+            let f = |k: &str| format!("upcoming[{i}].{k}");
+            if !is_id(&u.slug) {
+                p.push(format!("{}: [a-z0-9][a-z0-9-]{{2,62}}", f("slug")));
+            }
+            text(&mut p, &f("title"), &u.title, MAX_UPCOMING_TITLE, true);
+            text(&mut p, &f("one_line"), &u.one_line, MAX_ONE_LINE, true);
+            let when = u.when.unwrap_or_default();
+            text(&mut p, &f("when"), &when, MAX_WHEN, false);
+            if let Some(l) = &u.link {
+                if !is_link(l) {
+                    p.push(format!(
+                        "{}: a {LINK_PREFIX} URL of at most {MAX_LINK} characters, with no whitespace, \", <, > or \\",
+                        f("link")
+                    ));
+                }
+            }
+            Upcoming {
+                slug: u.slug,
+                title: u.title,
+                one_line: u.one_line,
+                when,
+                link: u.link,
+            }
+        })
+        .collect();
+    if !p.is_empty() {
+        return Err(p);
+    }
+    Ok(SiteConfig {
+        title: s.title,
+        intro,
+        repo: s.repo,
+        public_repo: s.public_repo.unwrap_or(true),
+        accent: accent_light,
+        accent_dark,
+        setup,
+        upcoming,
+    })
+}
+
+/// `<repo_root>/site.toml`: missing → default; broken → each problem on stderr prefixed "site.toml: ", then default.
+#[allow(dead_code)] // wired into `pages::write` by Task 4
+pub(crate) fn load(repo_root: &Path) -> SiteConfig {
+    let problems = match std::fs::read_to_string(repo_root.join(FILE)) {
+        Ok(src) => match parse(&src) {
+            Ok(c) => return c,
+            Err(p) => p,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SiteConfig::default(),
+        Err(e) => vec![e.to_string()],
+    };
+    for p in problems {
+        eprintln!("{FILE}: {p}");
+    }
+    SiteConfig::default()
+}
+
+/// The repo root for a challenges root: its parent, or "." when that is empty.
+#[allow(dead_code)] // wired into `pages::write` by Task 4
+pub(crate) fn repo_root(root: &Path) -> PathBuf {
+    match root.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn site_toml_parses_and_defaults() {
+        let c = parse("[site]\ntitle = \"PQ\"\nrepo = \"Ryun1/cardano-pq-challenges\"\naccent = \"#5B3FD1\"\naccent_dark = \"#b4a6ff\"\nsetup = [\"scripts/get-cb.sh\"]\n\n[[upcoming]]\nslug = \"plutus-slh-dsa\"\ntitle = \"SLH-DSA\"\none_line = \"x\"\n").unwrap();
+        assert_eq!(c.title, "PQ");
+        assert_eq!(c.accent, "#5b3fd1");
+        assert!(c.public_repo);
+        assert_eq!(c.upcoming[0].slug, "plutus-slh-dsa");
+        assert_eq!(c.upcoming[0].link, None);
+        let d = SiteConfig::default();
+        assert_eq!(
+            (d.title.as_str(), d.repo.clone()),
+            ("Auto-research challenges", None)
+        );
+        let dir = crate::paths::scratch("site-toml-none");
+        assert_eq!(load(&dir).title, "Auto-research challenges");
+    }
+
+    #[test]
+    fn site_toml_refusals() {
+        for (src, needle) in [
+            ("[site]\ntitle = \"\"\n", "title"),
+            ("[site]\ntitle = \"t\"\nrepo = \"a/b/c\"\n", "repo"),
+            ("[site]\ntitle = \"t\"\naccent = \"#ffff00\"\n", "accent"), // 1.01:1 on the paper
+            ("[site]\ntitle = \"t\"\naccent = \"red\"\n", "accent"),
+            ("[site]\ntitle = \"t\"\nsetup = [\"a\\nb\"]\n", "setup"),
+            ("[site]\ntitle = \"t\"\nlogo = \"x\"\n", "logo"),
+            ("[site]\ntitle = \"t\"\n[[upcoming]]\nslug = \"x\"\ntitle = \"t\"\none_line = \"o\"\n", "slug"),
+            ("[site]\ntitle = \"t\"\n[[upcoming]]\nslug = \"abc\"\ntitle = \"t\"\none_line = \"o\"\nlink = \"javascript:alert(1)\"\n", "link"),
+        ] {
+            let e = parse(src).unwrap_err().join("; ");
+            assert!(e.contains(needle), "{src}: {e}");
+        }
+        let dir = crate::paths::scratch("site-toml-broken");
+        std::fs::create_dir_all(&dir).unwrap(); // `paths::scratch` names the directory without creating it
+        std::fs::write(dir.join("site.toml"), "[site]\ntitle = 3\n").unwrap();
+        assert_eq!(load(&dir).title, "Auto-research challenges"); // warns, never fails
+    }
+
+    /// The builder's own `site.toml` is valid (`load` would only warn).
+    #[test]
+    fn the_builders_site_toml_parses() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let src = std::fs::read_to_string(root.join(FILE)).unwrap();
+        let c = parse(&src).unwrap_or_else(|p| panic!("{p:?}"));
+        assert!(!c.public_repo);
+        assert_eq!(repo_root(&root.join("challenges")), root);
+        assert_eq!(repo_root(Path::new("challenges")), PathBuf::from("."));
+    }
+
+    #[test]
+    fn contrast_matches_wcag() {
+        assert_eq!(
+            contrast("#000000", "#ffffff").map(|r| (r * 100.0).round()),
+            Some(2100.0)
+        );
+        assert!(contrast(DEFAULT_ACCENT.0, PAPER_LIGHT).unwrap() >= 4.5);
+        assert!(contrast(DEFAULT_ACCENT.1, PAPER_DARK).unwrap() >= 4.5);
+        assert!(
+            contrast("#5b3fd1", PAPER_LIGHT).unwrap() >= 4.5
+                && contrast("#b4a6ff", PAPER_DARK).unwrap() >= 4.5
+        );
+        assert_eq!(contrast("#fff", "#000000"), None);
+    }
+}

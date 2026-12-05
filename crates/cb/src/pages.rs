@@ -24,6 +24,8 @@ use crate::pipeline::{current_record, read_results};
 use serde_json::{json, Value};
 use std::path::Path;
 
+mod config;
+
 pub const SITE_SCHEMA_VERSION: u32 = 1;
 const STYLE: &str = include_str!("../assets/site/style.css");
 const SCRIPT: &str = include_str!("../assets/site/app.js");

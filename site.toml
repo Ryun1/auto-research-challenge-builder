@@ -1,0 +1,5 @@
+[site]
+title = "Auto-research challenges"
+intro = "Open optimisation challenges for Cardano infrastructure, judged by CI. Every attempt is recorded; a record stands only when two runs on main agree."
+repo = "Ryun1/auto-research-challenge-builder"
+public_repo = false
