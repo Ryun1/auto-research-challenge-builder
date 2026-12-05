@@ -18,7 +18,9 @@ use serde_json::Value;
 #[cfg(test)]
 use std::path::{Path, PathBuf};
 
-/// The asset files every page loads (`404.html` the style sheet only, absolutely).
+/// The asset files every page loads (`404.html` the two style sheets only, absolutely under
+/// `--base-url`: served from another origin, `style-src 'self'` refuses them and the 404 page
+/// is unstyled).
 const STYLESHEET: &str = "assets/style.css";
 /// The site's accent colours, written by `pages::write` from `site.toml`; after `style.css`.
 pub(crate) const ACCENT: &str = "assets/accent.css";

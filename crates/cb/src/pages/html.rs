@@ -749,7 +749,16 @@ pub(crate) fn blank_icon() -> Html {
 ///   (the attempts filter is one) can submit anywhere.
 ///
 /// It does not stop navigation: a script that could run could still send the page elsewhere,
-/// which is what the scan and the scripts' own checks are for.
+/// which is what the scan and the scripts' own checks are for. Nor does it limit what a
+/// running script does to its own page (rewrite it, `alert`, set `window.name`).
+///
+/// Delivered as a `<meta>` (the site is static files), so the directives a meta policy
+/// ignores are absent: `frame-ancestors` (any site may frame a page), `report-uri` /
+/// `report-to` (a violation is not reported) and `sandbox`.
+///
+/// `'self'` is the origin a page is served from. `404.html` links its style sheets absolutely
+/// under `--base-url`, so a site served from another origin gets an unstyled 404 page (its
+/// text and links still work).
 pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
      img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; \
      form-action 'none'";

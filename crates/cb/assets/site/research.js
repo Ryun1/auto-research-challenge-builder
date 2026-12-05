@@ -216,8 +216,8 @@
       add(root, svg("line", { x1: X(t), x2: X(t), y1: m.t, y2: H - m.b, "class": "grid" }));
       add(root, add(svg("text", { x: X(t), y: H - m.b + 17, "text-anchor": "middle" }), tickText(t)));
     });
-    var midX = m.l + (W - m.l - m.r) / 2;
-    var midY = m.t + (H - m.t - m.b) / 2;
+    var midX = m.l + (W - m.l - m.r) * 0.5;
+    var midY = m.t + (H - m.t - m.b) * 0.5;
     add(root, add(svg("text", { x: midX, y: H - 8, "text-anchor": "middle", "class": "axis-title" }), axisLabel(ax)),
       add(svg("text", { x: 0, y: 0, "text-anchor": "middle", "class": "axis-title", transform: "translate(13," + midY + ") rotate(-90)" }), axisLabel(ay)));
     var nd = R.nd ? nonDominated(pts, ax, ay) : null;

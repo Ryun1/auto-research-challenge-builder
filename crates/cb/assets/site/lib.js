@@ -21,7 +21,6 @@
     if (!isFinite(t) || typeof nowMs !== "number" || !isFinite(nowMs)) return "";
     var s = (nowMs - t) / 1000;
     if (s < 90 && s > -90) return "just now";
-    // (Each count on its own line: the script scan refuses a quote after a `/` on its line.)
     var min = Math.round(s / 60), hours = Math.round(s / 3600), days = Math.round(s / 86400);
     if (s > 0 && s < 90 * 60) return min + " min ago";
     if (s > 0 && s < 36 * 3600) return hours + " h ago";

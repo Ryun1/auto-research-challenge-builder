@@ -7,8 +7,9 @@
 //! script files run, nothing is evaluated from a string, no inline script, style or handler
 //! applies, and nothing is loaded from or sent to another origin. The policy does NOT stop
 //! navigation: a script that runs can still send the visitor elsewhere (`location`, a link it
-//! clicks), and it does not limit what a script does to the page it is on. Those are what
-//! this scan, the scripts' own run-time checks and review are for.
+//! clicks), and it does not limit what a script does to the page it is on (rewrite it,
+//! `alert`, set `window.name`). Those are what this scan, the scripts' own run-time checks
+//! and review are for.
 //!
 //! The principle is allow-by-construction.
 //! - **Globals are an allow-list.** Every identifier that is not a keyword, a member (after a
@@ -31,10 +32,10 @@
 //!   and storage calls a script needs are allowed (`location.replace(legacy)` right after
 //!   `CB.legacyTarget`, one `history.replaceState` to a `CB.filterHash`, `localStorage` under
 //!   one key, `document.execCommand("copy")`).
-//! - **Regular expressions are pinned.** A `/` is read as a regex only where it starts one of
-//!   the row's [`Expect::regexes`] (exact text and count) in a place JavaScript also reads a
-//!   regex; every other `/` outside strings and comments is a division, and a division
-//!   followed by a quote, a backtick or `/` (on its line, before the next `/`) is refused.
+//! - **Every `/` in code is on a pinned line.** Outside strings and comments a `/` may appear
+//!   only on a line whose whole text (leading whitespace trimmed) is one of the row's
+//!   [`Expect::lines`], each the number of times it says: every regular expression and
+//!   division the script has, each a line a reviewer can read and vouch for.
 //! - Text goes in through `textContent`. A request is only one of the row's [`Expect::fetches`]
 //!   spellings, a timer takes a function, and `querySelector(All)` takes one string literal.
 //!
@@ -44,20 +45,43 @@
 //! which a local reaches without naming a global), a member read with a quoted key
 //! (`a["onclick"]`), a call through a computed member (`a[k](…)`), an assignment to a
 //! computed member of anything but the script's own plain maps, template literals, a
-//! backslash outside a literal (an escape such as `eval` spells an identifier the
-//! matcher would not see), U+2028, U+2029 and carriage returns anywhere (JavaScript ends a
-//! line at them, this lexer does not), and URLs other than `https://github.com/…` (the SVG
-//! namespace aside) or any `javascript:` in a literal.
+//! backslash outside a literal (an escape such as `\u0065val` spells an identifier the
+//! matcher would not see), and URLs other than `https://github.com/…` (the SVG namespace
+//! aside) or any `javascript:` in a literal.
 //!
 //! Before matching, comments are removed and the contents of string and regular-expression
 //! literals are blanked (their text is checked separately), so a forbidden word in a comment
 //! or a message does not fail, and a quoted key cannot hide a member.
 //!
+//! **What the lexer assumes, and why JavaScript cannot read the text differently.** The scan
+//! is only as good as its split of the source into code, strings and comments, so the
+//! scripts keep to a surface on which that split has one answer:
+//! - Lines end only at `\n`: `\r`, U+2028 and U+2029, which JavaScript also ends a line at,
+//!   are refused anywhere ([`R_LINE`]).
+//! - Outside strings and comments there is only printable ASCII and tabs ([`R_CHAR`]): no
+//!   other white space, no format characters, no non-ASCII identifier. No backslash
+//!   ([`R_BACKSLASH`]), no backtick ([`R_TEMPLATE`]), and no `<!--` or `-->`, which a classic
+//!   script reads as a line comment (Annex B), even inside a comment ([`R_HTML_COMMENT`]).
+//! - A string is `'…'` or `"…"` closed on its own line, and does not end in a backslash (a
+//!   line continuation) ([`R_UNTERMINATED`]).
+//! - A `/` outside a string or comment is refused ([`R_SLASH`]) unless it is `//` or `/*`,
+//!   except on a pinned line, which a reviewer has read as a whole. Whether a `/` starts a
+//!   regular expression or divides is the one thing a JavaScript lexer decides from the
+//!   grammar; with no such `/` off the pinned lines, the scan never has to guess.
+//! - A pinned line is matched only where the line starts in code (not inside a block
+//!   comment) and must end in code: it may not open a comment, string or regular expression
+//!   it does not close ([`R_PINNED_LINE`]). The rule that finds its regular expressions only
+//!   decides what on that exact, reviewed text is blanked.
+//!
+//! Given those, the only ways to open or close a string or comment are a quote, `//`, `/*`
+//! and `*/`, and the scan and JavaScript read each the same way: a quote outside a comment
+//! opens a string that ends at the same quote on that line; `//` runs to the end of the
+//! line; `/*` runs to the next `*/`; and no other character can change the state.
+//!
 //! What the scan cannot guarantee, in plain words:
-//! - It is a hand-written lexer, not a JavaScript parser. Where it and a JavaScript engine
-//!   disagree about where a string, comment or regular expression starts or ends, code can
-//!   hide from it. The rules above close the disagreements known to us (regex against
-//!   division, line terminators, escapes); others may exist.
+//! - It is a hand-written lexer, not a JavaScript parser. The surface above is chosen so the
+//!   two cannot disagree about strings and comments; that is an argument, not a proof, and
+//!   it rests on the pinned lines having been read.
 //! - It reads text; it does not run, scope or type-check the script. It cannot see what value
 //!   flows into an allowed call, and its notion of a declared name ignores scope.
 //! - A key built from literals at run time (`"ownerDoc" + "ument"`) read with a computed
@@ -65,6 +89,9 @@
 //!   any function: such a chain on a DOM object can reach the document, the window or a
 //!   navigation the deny-lists name. Only the CSP (for loading and evaluating) and review
 //!   (for the rest) stand behind that.
+//! - The member deny-list is incomplete by nature. An event listener on the window gets the
+//!   window as `ev.target` / `ev.currentTarget`, and a node reaches its Document as
+//!   `e.parentNode.parentNode…`; neither name is refused, as both are needed on elements.
 //!
 //! The run-time checks in `el`, `svg` and `attr` are what actually stop a data-derived element
 //! or attribute name.
@@ -89,8 +116,10 @@ const R_CONST: &str = "reassigned";
 const R_BRACKET: &str = "bracket";
 const R_TABLE: &str = "table";
 const R_LITERAL: &str = "literal";
-const R_REGEX: &str = "regex";
-const R_DIVISION: &str = "division";
+const R_PINNED_LINE: &str = "pinned-line";
+const R_SLASH: &str = "slash";
+const R_CHAR: &str = "character";
+const R_HTML_COMMENT: &str = "html-comment";
 const R_LINE: &str = "line-terminator";
 
 /// Identifiers no shipped script may use anywhere (variable, member or key), with why.
@@ -186,6 +215,9 @@ pub(crate) const FORBIDDEN_MEMBERS: &[(&str, &str)] = &[
     ("top", "reaches another window"),
     ("frames", "reaches another window"),
     ("view", "reaches the window from an event"),
+    ("composedPath", "lists the window among an event's targets"),
+    ("srcElement", "an event's target, which may be the window"),
+    ("source", "a message event's sending window"),
 ];
 
 /// Words that may appear only inside the exact texts a script's row pins (see
@@ -469,9 +501,10 @@ pub(crate) struct Expect {
     pins: &'static [(&'static str, &'static str, Option<usize>)],
     /// Text (comments removed) the script must contain.
     guards: &'static [&'static str],
-    /// The script's regular expression literals, exact text with flags, and how many times
-    /// each appears: the only places a `/` is read as a regex (any other is a division).
-    regexes: &'static [(&'static str, usize)],
+    /// The only lines (leading whitespace trimmed) on which a `/` may appear outside a string
+    /// or comment, each with how many times it appears: every regular expression and division
+    /// the script has.
+    lines: &'static [(&'static str, usize)],
     /// The only `fetch` spellings, besides `typeof fetch`.
     fetches: &'static [&'static str],
     /// Whether the script has the `ATTRS` / `TAGS` tables (and so its own DOM helpers).
@@ -526,23 +559,54 @@ pub(crate) const RESEARCH_JS: Expect = Expect {
         ("TAGS", "has(TAGS, tag)", Some(2)),
     ],
     guards: HELPER_GUARDS,
-    regexes: &[
-        (r"/^(\.\.\/)*$/", 1),
-        (r"/^https:\/\/github\.com\/[A-Za-z0-9._~\/-]*$/", 1),
-        (r"/^(\.\.\/)*/", 1),
+    lines: &[
+        (r#"var ROOT = /^(\.\.\/)*$/.test(root) ? root : "";"#, 1),
         (
-            r"/^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/",
+            r#"if (u.indexOf("https://github.com/") === 0) return /^https:\/\/github\.com\/[A-Za-z0-9._~\/-]*$/.test(u) ? u : null;"#,
             1,
         ),
-        (r"/^[a-z][a-z0-9 -]*$/", 1),
-        (r"/-/g", 1),
-        (r"/^diffs\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\.patch$/", 1),
-        (r"/\n$/", 1),
-        (r"/^diff --git /", 1),
-        (r"/^diff --git a\/(.*) b\/(.*)$/", 1),
-        (r"/^(--- |\+\+\+ |index )/", 1),
+        (r#"var up = /^(\.\.\/)*/.exec(u)[0];"#, 1),
         (
-            r"/^(new file|deleted file|similarity|rename |old mode|new mode|Binary )/",
+            r#"return /^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/.test(rest) ? u : null;"#,
+            1,
+        ),
+        (
+            r#"if (!/^[a-z][a-z0-9 -]*$/.test(cls)) throw new Error("class not allowed");"#,
+            1,
+        ),
+        (r#"return t.replace(/-/g, "−");"#, 1),
+        (
+            r#"var raw = (hi - lo) / n, mag = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10));"#,
+            1,
+        ),
+        (
+            r#"for (var t = Math.ceil(lo / step - 1e-9) * step; t <= hi + step * 1e-9 && out.length < 50; t += step) out.push(Math.abs(t) < step * 1e-9 ? 0 : t);"#,
+            1,
+        ),
+        (
+            r#"function X(v) { return m.l + (v - xe[0]) / (xe[1] - xe[0]) * (W - m.l - m.r); }"#,
+            1,
+        ),
+        (
+            r#"function Y(v) { return H - m.b - (v - ye[0]) / (ye[1] - ye[0]) * (H - m.t - m.b); }"#,
+            1,
+        ),
+        (
+            r#"return /^diffs\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\.patch$/.test(p) && p.indexOf("..") < 0 ? p : null;"#,
+            1,
+        ),
+        (
+            r#"text.replace(/\n$/, "").split("\n").forEach(function (line) {"#,
+            1,
+        ),
+        (r#"if (/^diff --git /.test(line)) {"#, 1),
+        (r#"var m = /^diff --git a\/(.*) b\/(.*)$/.exec(line);"#, 1),
+        (
+            r#"if (/^(--- |\+\+\+ |index )/.test(line)) return; // the file header says it"#,
+            1,
+        ),
+        (
+            r#"if (/^(new file|deleted file|similarity|rename |old mode|new mode|Binary )/.test(line) || line.charAt(0) === "[") cls += " dl-meta";"#,
             1,
         ),
     ],
@@ -617,11 +681,20 @@ pub(crate) const ENHANCE_JS: Expect = Expect {
         ("execCommand", COPY_FALLBACK, Some(1)),
     ],
     guards: HELPER_GUARDS,
-    regexes: &[
-        (r"/^(\.\.\/)*$/", 1),
-        (r"/^[a-z][a-z0-9 -]*$/", 1),
-        (r"/^([a-z0-9-]+)\/index\.html$/", 1),
-        (r"/^[a-z0-9-]+$/", 1),
+    lines: &[
+        (r#"var ROOT = /^(\.\.\/)*$/.test(root) ? root : "";"#, 1),
+        (
+            r#"if (!/^[a-z][a-z0-9 -]*$/.test(cls)) throw new Error("class not allowed");"#,
+            1,
+        ),
+        (
+            r#"var m = /^([a-z0-9-]+)\/index\.html$/.exec(a.getAttribute("href") || "");"#,
+            1,
+        ),
+        (
+            r#"if (!/^[a-z0-9-]+$/.test(slug) || typeof fetch !== "function") return;"#,
+            1,
+        ),
     ],
     fetches: &["fetch(ROOT + \"state.json\", { cache: \"no-store\" })"],
     tables: true,
@@ -637,15 +710,29 @@ pub(crate) const LIB_JS: Expect = Expect {
     ],
     pins: &[],
     guards: &["var CB = Object.freeze({"],
-    regexes: &[
-        (r"/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/", 1),
+    lines: &[
+        (r#"var SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;"#, 1),
         (
-            r"/^[A-Za-z0-9-]{1,39}\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/",
+            r#"var REPO = /^[A-Za-z0-9-]{1,39}\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;"#,
             1,
         ),
-        (r"/^\d{4}-\d\d-\d\dT/", 1),
-        (r"/^https:\/\/github\.com\/[A-Za-z0-9._~\/-]*$/", 1),
-        (r"/^[1-9][0-9]{0,9}$/", 1),
+        (
+            r#"if (typeof iso !== "string" || !/^\d{4}-\d\d-\d\dT/.test(iso)) return "";"#,
+            1,
+        ),
+        (r#"var s = (nowMs - t) / 1000;"#, 1),
+        (
+            r#"var min = Math.round(s / 60), hours = Math.round(s / 3600), days = Math.round(s / 86400);"#,
+            1,
+        ),
+        (
+            r#"return typeof u === "string" && /^https:\/\/github\.com\/[A-Za-z0-9._~\/-]*$/.test(u) ? u : null;"#,
+            1,
+        ),
+        (
+            r#"return /^[1-9][0-9]{0,9}$/.test(n) ? head + n : null;"#,
+            1,
+        ),
     ],
     fetches: &[],
     tables: false,
@@ -673,8 +760,8 @@ struct Lexed {
     plain: Vec<u8>,
     blank: Vec<u8>,
     literals: Vec<(usize, String)>,
-    /// How many times each of the row's pinned regular expressions was read as one.
-    regex_counts: Vec<usize>,
+    /// How many times each of the row's pinned lines appears.
+    line_counts: Vec<usize>,
     problems: Vec<(Option<usize>, &'static str, String)>,
 }
 
@@ -682,180 +769,231 @@ fn is_ident(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
-/// Whether a `/` after code `before` is where JavaScript reads a regular expression: after an
-/// operator or opening bracket, or a keyword that takes an expression. Not after `)`, `]` or
-/// `}`, where either reading is possible (`if (x) /re/` against `(a) / b`; a block against an
-/// object literal): a pinned regex there is refused rather than guessed at.
-fn regex_may_start(before: &[u8]) -> bool {
-    let trimmed = before.trim_ascii_end();
-    match trimmed.last() {
-        None => true,
-        Some(b) if b"(,=:[!&|?{;+-*%<>~^".contains(b) => {
-            // `x++ /` and `x-- /` are divisions.
-            !(trimmed.ends_with(b"++") || trimmed.ends_with(b"--"))
-        }
-        Some(b) if is_ident(*b) => {
-            let start = trimmed
-                .iter()
-                .rposition(|b| !is_ident(*b))
-                .map_or(0, |i| i + 1);
-            matches!(
-                &trimmed[start..],
-                b"return"
-                    | b"typeof"
-                    | b"case"
-                    | b"else"
-                    | b"throw"
-                    | b"do"
-                    | b"in"
-                    | b"of"
-                    | b"void"
-                    | b"delete"
-                    | b"new"
-                    | b"instanceof"
-                    | b"yield"
-                    | b"await"
-            )
-        }
-        _ => false,
-    }
-}
-
-/// Lexes `src`. A regular expression is read only where it is one of `regexes` (exact text,
-/// flags included) AND JavaScript would read a regex there; every other `/` outside strings
-/// and comments is a division. A division whose right operand starts with a quote, a backtick
-/// or `/`, or that is followed on its line by a quote or backtick before the next `/`, is
-/// refused: that is where a JavaScript engine could read a regex containing a quote that this
-/// lexer would take as the start of a string over real code.
-fn lex(src: &str, regexes: &[(&str, usize)]) -> Lexed {
+/// Lexes `src` line by line under the assumptions in the module doc. A line whose text
+/// (leading whitespace trimmed) is one of `pinned` is read as a unit, its regular expressions
+/// found by a simple rule that only has to be right for that exact, reviewed text; it must
+/// end in code. On every other line a `/` that does not open a comment is refused.
+fn lex(src: &str, pinned: &[(&str, usize)]) -> Lexed {
     let s = src.as_bytes();
-    let mut plain = s.to_vec();
-    let mut blank = s.to_vec();
-    let mut literals = Vec::new();
-    let mut regex_counts = vec![0; regexes.len()];
-    let mut problems = Vec::new();
+    let mut lx = Lexed {
+        plain: s.to_vec(),
+        blank: s.to_vec(),
+        literals: Vec::new(),
+        line_counts: vec![0; pinned.len()],
+        problems: Vec::new(),
+    };
     for (at, c) in src.char_indices() {
         if matches!(c, '\u{2028}' | '\u{2029}' | '\r') {
-            problems.push((
+            lx.problems.push((
                 Some(at),
                 R_LINE,
                 format!("{c:?}: a line terminator this lexer does not treat as one"),
             ));
         }
     }
-    let mut i = 0;
-    let wipe = |v: &mut Vec<u8>, from: usize, to: usize| {
-        for b in &mut v[from.min(s.len())..to.min(s.len())] {
-            if *b != b'\n' {
-                *b = b' ';
+    let mut in_block = false;
+    let mut start = 0;
+    for line in src.split('\n') {
+        let end = start + line.len();
+        let body = line.trim_start();
+        let k = if in_block {
+            None
+        } else {
+            pinned.iter().position(|(t, _)| *t == body)
+        };
+        if let Some(k) = k {
+            lx.line_counts[k] += 1;
+            let from = end - body.len();
+            if lex_line(s, &mut lx, from, end, true, &mut in_block) || in_block {
+                lx.problems.push((
+                    Some(from),
+                    R_PINNED_LINE,
+                    "a pinned line that does not end in code".into(),
+                ));
+                in_block = false;
             }
+        } else {
+            lex_line(s, &mut lx, start, end, false, &mut in_block);
+        }
+        start = end + 1;
+    }
+    if in_block {
+        lx.problems
+            .push((None, R_UNTERMINATED, "an unterminated comment".into()));
+    }
+    lx
+}
+
+/// Lexes `s[from..to]`, one line, starting inside a block comment if `in_block` (and leaving
+/// it set if the line ends inside one). On a `pinned` line a `/` opens a regular expression
+/// after an operator, an opening bracket, `return` or nothing, and is a division elsewhere;
+/// on any other line a `/` that opens no comment is refused. Returns whether the line ended
+/// inside a string or regular expression.
+fn lex_line(
+    s: &[u8],
+    lx: &mut Lexed,
+    from: usize,
+    to: usize,
+    pinned: bool,
+    in_block: &mut bool,
+) -> bool {
+    let wipe = |v: &mut Vec<u8>, a: usize, b: usize| {
+        for x in &mut v[a..b] {
+            *x = b' ';
         }
     };
-    while i < s.len() {
-        match s[i] {
-            b'/' if s.get(i + 1) == Some(&b'/') => {
-                let end = s[i..]
-                    .iter()
-                    .position(|b| *b == b'\n')
-                    .map_or(s.len(), |n| i + n);
-                wipe(&mut plain, i, end);
-                wipe(&mut blank, i, end);
-                i = end;
+    // `<!--` and `-->` open a comment in a classic script (Annex B): refused in code and in
+    // comments alike.
+    let html_comment = |lx: &mut Lexed, a: usize, b: usize| {
+        let t = &s[a..b];
+        if let Some(n) =
+            (0..t.len()).find(|&n| t[n..].starts_with(b"<!--") || t[n..].starts_with(b"-->"))
+        {
+            lx.problems.push((
+                Some(a + n),
+                R_HTML_COMMENT,
+                "`<!--` or `-->`, which JavaScript reads as the start of a comment".into(),
+            ));
+        }
+    };
+    let find = |a: usize, pat: &[u8]| (a..to).find(|&n| s[n..to].starts_with(pat));
+    let mut i = from;
+    if *in_block {
+        match find(i, b"*/") {
+            Some(n) => {
+                html_comment(lx, i, n);
+                wipe(&mut lx.plain, i, n + 2);
+                wipe(&mut lx.blank, i, n + 2);
+                *in_block = false;
+                i = n + 2;
             }
-            b'/' if s.get(i + 1) == Some(&b'*') => {
-                let end = src[i + 2..].find("*/").map_or(s.len(), |n| i + 2 + n + 2);
-                wipe(&mut plain, i, end);
-                wipe(&mut blank, i, end);
-                i = end;
+            None => {
+                html_comment(lx, i, to);
+                wipe(&mut lx.plain, i, to);
+                wipe(&mut lx.blank, i, to);
+                return false;
+            }
+        }
+    }
+    while i < to {
+        let c = s[i];
+        let next = s.get(i + 1).copied().filter(|_| i + 1 < to);
+        match c {
+            b'/' if next == Some(b'/') => {
+                html_comment(lx, i, to);
+                wipe(&mut lx.plain, i, to);
+                wipe(&mut lx.blank, i, to);
+                return false;
+            }
+            b'/' if next == Some(b'*') => match find(i + 2, b"*/") {
+                Some(n) => {
+                    html_comment(lx, i, n);
+                    wipe(&mut lx.plain, i, n + 2);
+                    wipe(&mut lx.blank, i, n + 2);
+                    i = n + 2;
+                }
+                None => {
+                    html_comment(lx, i, to);
+                    wipe(&mut lx.plain, i, to);
+                    wipe(&mut lx.blank, i, to);
+                    *in_block = true;
+                    return false;
+                }
+            },
+            b'/' if !pinned => {
+                lx.problems.push((
+                    Some(i),
+                    R_SLASH,
+                    "a `/` outside a string or comment, on a line that is not one of this \
+                     script's pinned lines"
+                        .into(),
+                ));
+                i += 1;
             }
             b'/' => {
-                // The longest pinned text here, not followed by more flags.
-                let pin = (0..regexes.len())
-                    .filter(|&k| {
-                        let re = regexes[k].0;
-                        src[i..].starts_with(re)
-                            && !s.get(i + re.len()).copied().is_some_and(is_ident)
-                    })
-                    .max_by_key(|&k| regexes[k].0.len());
-                match pin {
-                    Some(k) if regex_may_start(&blank[..i]) => {
-                        let re = regexes[k].0;
-                        let close = re.rfind('/').unwrap_or(0);
-                        regex_counts[k] += 1;
-                        literals.push((i, re[1..close].to_string()));
-                        // The pattern and the flags: neither is code.
-                        wipe(&mut blank, i + 1, i + re.len());
-                        i += re.len();
-                    }
-                    Some(_) => {
-                        problems.push((
-                            Some(i),
-                            R_REGEX,
-                            "a pinned regular expression where JavaScript may read a division"
-                                .into(),
-                        ));
-                        i += 1;
-                    }
-                    None => {
-                        // A division. Its right operand, and the rest of its line up to the
-                        // next `/`, must not hold what a regex reading would hide behind.
-                        let next = s[i + 1..]
-                            .iter()
-                            .position(|b| !b.is_ascii_whitespace() && *b != b'=')
-                            .map(|n| s[i + 1 + n]);
-                        let line_end = s[i + 1..]
-                            .iter()
-                            .position(|b| *b == b'\n')
-                            .map_or(s.len(), |n| i + 1 + n);
-                        let until = s[i + 1..line_end]
-                            .iter()
-                            .position(|b| *b == b'/')
-                            .map_or(line_end, |n| i + 1 + n);
-                        if matches!(next, Some(b'"' | b'\'' | b'`' | b'/'))
-                            || s[i + 1..until]
-                                .iter()
-                                .any(|b| matches!(b, b'"' | b'\'' | b'`'))
-                        {
-                            problems.push((
-                                Some(i),
-                                R_DIVISION,
-                                "a `/` that is not one of this script's pinned regular \
-                                 expressions, before a quote, backtick or `/`"
-                                    .into(),
-                            ));
-                        }
-                        i += 1;
-                    }
-                }
-            }
-            q @ (b'"' | b'\'' | b'`') => {
-                if q == b'`' {
-                    problems.push((Some(i), R_TEMPLATE, "a template literal".into()));
+                let code = lx.blank[from..i].trim_ascii_end();
+                let after_word = |w: &[u8]| {
+                    code.ends_with(w)
+                        && (code.len() == w.len() || !is_ident(code[code.len() - w.len() - 1]))
+                };
+                let regex =
+                    code.last().is_none_or(|b| b"(,=:[!&|?{;".contains(b)) || after_word(b"return");
+                if !regex {
+                    i += 1;
+                    continue;
                 }
                 let mut j = i + 1;
-                while j < s.len() && s[j] != q {
-                    if s[j] == b'\\' {
-                        j += 1;
-                    } else if s[j] == b'\n' && q != b'`' {
-                        problems.push((Some(i), R_UNTERMINATED, "an unterminated string".into()));
-                        break;
+                let mut class = false;
+                loop {
+                    match s.get(j).filter(|_| j < to) {
+                        None => return true,
+                        Some(b'\\') => j += 1,
+                        Some(b'[') => class = true,
+                        Some(b']') => class = false,
+                        Some(b'/') if !class => break,
+                        _ => {}
                     }
                     j += 1;
                 }
-                literals.push((i, String::from_utf8_lossy(&s[i + 1..j.min(s.len())]).into()));
-                wipe(&mut blank, i + 1, j);
+                let mut e = j + 1;
+                while e < to && is_ident(s[e]) {
+                    e += 1;
+                }
+                lx.literals
+                    .push((i, String::from_utf8_lossy(&s[i + 1..j]).into_owned()));
+                wipe(&mut lx.blank, i + 1, e);
+                i = e;
+            }
+            q @ (b'"' | b'\'' | b'`') => {
+                if q == b'`' {
+                    lx.problems
+                        .push((Some(i), R_TEMPLATE, "a template literal".into()));
+                }
+                let mut j = i + 1;
+                while j < to && s[j] != q {
+                    j += if s[j] == b'\\' { 2 } else { 1 };
+                }
+                if j >= to {
+                    lx.problems.push((
+                        Some(i),
+                        R_UNTERMINATED,
+                        "a string that does not end on its line (or ends in a line \
+                         continuation)"
+                            .into(),
+                    ));
+                    j = to;
+                }
+                lx.literals
+                    .push((i, String::from_utf8_lossy(&s[i + 1..j]).into_owned()));
+                wipe(&mut lx.blank, i + 1, j);
+                if j == to {
+                    return true;
+                }
                 i = j + 1;
             }
-            _ => i += 1,
+            b'\t' | b' '..=b'~' => {
+                if c == b'<' || c == b'-' {
+                    html_comment(lx, i, (i + 4).min(to));
+                }
+                i += 1;
+            }
+            _ => {
+                lx.problems.push((
+                    Some(i),
+                    R_CHAR,
+                    "a character other than printable ASCII or a tab outside a string or \
+                     comment"
+                        .into(),
+                ));
+                // The rest of a UTF-8 character.
+                i += 1;
+                while i < to && s[i] & 0xC0 == 0x80 {
+                    i += 1;
+                }
+            }
         }
     }
-    Lexed {
-        plain,
-        blank,
-        literals,
-        regex_counts,
-        problems,
-    }
+    false
 }
 
 /// Each identifier in `code`: (start, end).
@@ -1033,7 +1171,7 @@ fn table_names(plain: &str, table: &str) -> Option<Vec<String>> {
 
 /// Every problem with shipped script `src` against its row `x`; empty when clean.
 pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
-    let lexed = lex(src, x.regexes);
+    let lexed = lex(src, x.lines);
     let code = &lexed.blank[..];
     let plain = String::from_utf8_lossy(&lexed.plain).into_owned();
     // `<script>:<line>:` for a problem at a place; `<script>:` for one about the whole file
@@ -1057,14 +1195,14 @@ pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
     for (at, rule, msg) in &lexed.problems {
         bad(at.unwrap_or(WHOLE), rule, msg.clone());
     }
-    for (k, (re, n)) in x.regexes.iter().enumerate() {
-        if lexed.regex_counts[k] != *n {
+    for (k, (text, n)) in x.lines.iter().enumerate() {
+        if lexed.line_counts[k] != *n {
             bad(
                 WHOLE,
-                R_REGEX,
+                R_PINNED_LINE,
                 format!(
-                    "the regular expression {re} is read {} times, not {n}",
-                    lexed.regex_counts[k]
+                    "the pinned line {text:?} appears {} times, not {n}",
+                    lexed.line_counts[k]
                 ),
             );
         }
@@ -1394,20 +1532,11 @@ mod tests {
             // escaped identifiers and line terminators the lexer does not treat as such
             ("\\u0065val(s);", R_BACKSLASH),
             ("e.inner\\u0048TML = s;", R_BACKSLASH),
-            ("// x\u{2028}e.innerHTML = s;", R_LINE),
-            ("// x\u{2029}e.innerHTML = s;", R_LINE),
-            ("// x\re.innerHTML = s;", R_LINE),
-            // code hidden from the lexer by a slash it reads one way and JavaScript the other
-            ("if (s) /\"/.test(s); e.innerHTML = s; //\"", R_DIVISION),
-            ("if (s) {} else /\"/.test(s); e.innerHTML = s; //\"", R_DIVISION),
-            ("throw /\"/; e.innerHTML = s; //\"", R_DIVISION),
-            ("if (s) /x\"/.test(s); e.innerHTML = s; //\"", R_DIVISION),
-            ("var q = 1 / '2';", R_DIVISION),
-            ("var q = 1 / `2`;", R_DIVISION),
-            ("var y = {} / 1; e.write(s); var z = 1 / 2;", R_MEMBER),
-            ("i++ / 1; e.write(s); var t = 1 /2;", R_MEMBER),
-            ("if (s) /^[a-z][a-z0-9 -]*$/.test(s);", R_REGEX),
-            ("var r = /^[a-z][a-z0-9 -]*$/;", R_REGEX),
+            // a `/` off the pinned lines, whatever it would be
+            ("var q = 1 / '2';", R_SLASH),
+            ("var q = a / b;", R_SLASH),
+            ("q /= 2;", R_SLASH),
+            ("var r = /^[a-z][a-z0-9 -]*$/;", R_SLASH),
             // timers
             ("setTimeout(\"go()\", 1);", R_TIMER),
             ("setTimeout(s, 1);", R_TIMER),
@@ -1469,6 +1598,9 @@ mod tests {
             ("function g(top) { return top; } top.navigation.navigate(u);", R_DECLARE),
             ("function g(top) { return top; } top.x = u;", R_GLOBAL),
             ("x.addEventListener(\"click\", function (ev) { ev.view.x = u; });", R_MEMBER),
+            ("ev.composedPath()[2].x = u;", R_MEMBER),
+            ("ev.srcElement.x = u;", R_MEMBER),
+            ("ev.source.x = u;", R_MEMBER),
             ("var name = s;", R_DECLARE),
             ("function f(status) { return status; }", R_DECLARE),
             ("function close() {}", R_DECLARE),
@@ -1682,24 +1814,156 @@ mod tests {
         assert!(script_problems(&LIB_JS, &src)
             .iter()
             .any(|m| m.contains(&format!("[{R_GUARD}]"))));
-        // A pinned regular expression removed or repeated is refused by its count.
-        let src = super::super::LIB.replacen("/^[1-9][0-9]{0,9}$/.test(n)", "n.length > 0", 1);
-        assert_ne!(src, super::super::LIB);
-        assert!(script_problems(&LIB_JS, &src)
-            .iter()
-            .any(|m| m.contains(&format!("[{R_REGEX}]"))));
+        // A pinned line removed, changed or repeated is refused by its count.
+        for (from, to) in [
+            (
+                "    var s = (nowMs - t) / 1000;\n",
+                "    var s = nowMs - t;\n",
+            ),
+            (
+                "    var s = (nowMs - t) / 1000;\n",
+                "    var s = (nowMs - t) / 1000;\n    var s = (nowMs - t) / 1000;\n",
+            ),
+        ] {
+            let src = super::super::LIB.replacen(from, to, 1);
+            assert_ne!(src, super::super::LIB);
+            let p = script_problems(&LIB_JS, &src);
+            assert!(
+                p.iter()
+                    .any(|m| m.starts_with(&format!("lib.js: [{R_PINNED_LINE}]"))),
+                "{p:?}"
+            );
+        }
     }
 
-    /// A word in a comment or in a string is not code; a comparison is not an assignment; a
-    /// division with no quote after it on its line is a division.
+    /// The nine ways found to hide code from an earlier lexer, and the neighbours of each.
+    /// Each is inserted as new lines into the real script, so every pinned line and text
+    /// keeps its count: the refusal comes from the rule named, never from a count.
+    #[test]
+    fn code_cannot_hide_from_the_lexer() {
+        const ANCHOR: &str =
+            "  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }\n";
+        let shapes: &[(&str, &str)] = &[
+            // the first review: a regex JavaScript reads where this lexer saw a division
+            ("if (s) /\"/.test(s); e.innerHTML = s; //\"", R_SLASH),
+            (
+                "if (s) {} else /\"/.test(s); e.innerHTML = s; //\"",
+                R_SLASH,
+            ),
+            ("throw /\"/; e.innerHTML = s; //\"", R_SLASH),
+            ("var y = {} / 1; e.write(s); var z = 1 / 2;", R_SLASH),
+            ("i++ / 1; e.write(s); var t = 1 /2;", R_SLASH),
+            // ... and a line JavaScript ends where this lexer would not
+            ("// x\u{2028}e.innerHTML = s;", R_LINE),
+            ("// x\u{2029}e.innerHTML = s;", R_LINE),
+            ("// x\re.innerHTML = s;", R_LINE),
+            // the second review: a `/` in a regex's character class
+            ("if (s) /[//]/.test(s); e.innerHTML = s;", R_SLASH),
+            ("if (s) {} else /[//]/.test(s); e.innerHTML = s;", R_SLASH),
+            ("while (s) /[//]/.test(s); e.innerHTML = s;", R_SLASH),
+            ("if (s) /[/*]/.test(s); e.innerHTML = s; // */", R_SLASH),
+            // a keyword used as a property or variable name before a slash
+            (
+                "var u = t.of /-/g; var a = \"/; e.innerHTML = s; //\";",
+                R_SLASH,
+            ),
+            (
+                "var u = t.return /-/g; var a = \"/; e.innerHTML = s; //\";",
+                R_SLASH,
+            ),
+            // HTML-like comments (Annex B)
+            ("x = 1; <!-- /*\ne.innerHTML = s;\n// */", R_HTML_COMMENT),
+            ("--> /*\ne.innerHTML = s;\n// */", R_HTML_COMMENT),
+            // non-ASCII white space around a computed call
+            ("var f = e[k]\u{a0}(s);", R_CHAR),
+            ("var f = e[k]\u{2003}(s);", R_CHAR),
+            ("var f = e[k]\u{feff}(s);", R_CHAR),
+            ("var f = e[k]\u{b}(s);", R_CHAR),
+            // a string that continues onto the next line
+            ("var a = \"x\\\ne.innerHTML = s; //\";", R_UNTERMINATED),
+            ("var a = \"x\u{2028}e.innerHTML = s; //\";", R_LINE),
+            // a pinned line's text with more on its line is not that pinned line
+            (
+                "var ROOT = /^(\\.\\.\\/)*$/.test(root) ? root : \"\"; /[/]/; e.innerHTML = s;",
+                R_SLASH,
+            ),
+        ];
+        for (x, clean) in [
+            (&RESEARCH_JS, super::super::RESEARCH),
+            (&ENHANCE_JS, super::super::ENHANCE),
+        ] {
+            assert_eq!(clean.matches(ANCHOR).count(), 1, "{}", x.name);
+            for (shape, rule) in shapes {
+                let src = clean.replacen(ANCHOR, &format!("{ANCHOR}{shape}\n"), 1);
+                let p = script_problems(x, &src);
+                assert!(
+                    p.iter().any(|m| m.contains(&format!("[{rule}]"))),
+                    "{}: {shape:?} not refused by [{rule}]: {p:?}",
+                    x.name
+                );
+                let whole = format!("{}: [", x.name);
+                assert!(
+                    !p.iter().any(|m| m.starts_with(&whole)),
+                    "{}: {shape:?} changed a count: {p:?}",
+                    x.name
+                );
+            }
+        }
+    }
+
+    /// A pinned line must leave the lexer in code: one that opens a comment, a string or a
+    /// regular expression it does not close is refused, and the next line is lexed as code.
+    #[test]
+    fn a_pinned_line_must_end_in_code() {
+        for (line, src) in [
+            (
+                "var a = /x/; /* x",
+                "var a = /x/; /* x\ne.innerHTML = s; // */\n",
+            ),
+            (
+                "var a = 1 / 2; \"x",
+                "var a = 1 / 2; \"x\ne.innerHTML = s;\n",
+            ),
+            ("var a = (/x", "var a = (/x\ne.innerHTML = s;\n"),
+        ] {
+            let lx = lex(src, &[(line, 1)]);
+            assert_eq!(lx.line_counts, vec![1]);
+            assert!(
+                lx.problems.iter().any(|(_, r, _)| *r == R_PINNED_LINE),
+                "{line:?}: {:?}",
+                lx.problems
+            );
+            let code = String::from_utf8(lx.blank).unwrap();
+            assert!(code.contains("e.innerHTML = s;"), "{line:?}: {code:?}");
+        }
+        // Inside a block comment a pinned line's text is comment, not that pinned line.
+        let lx = lex("/*\nvar a = 1 / 2;\n*/\n", &[("var a = 1 / 2;", 1)]);
+        assert_eq!(lx.line_counts, vec![0]);
+    }
+
+    /// Each pinned line appears in its script exactly as many times as its row says, counted
+    /// without the lexer.
+    #[test]
+    fn every_pinned_line_appears_its_count() {
+        for (x, src) in SCRIPTS {
+            for (text, n) in x.lines {
+                let found = src.lines().filter(|l| l.trim_start() == *text).count();
+                assert_eq!(found, *n, "{}: {text:?}", x.name);
+            }
+        }
+    }
+
+    /// A word in a comment or in a string is not code, a comparison is not an assignment, and
+    /// a `/`, `<!--` or `-->` or non-ASCII text in a string, or a `/` in a comment, is
+    /// allowed.
     #[test]
     fn comments_strings_and_comparisons_pass() {
         let clean = super::super::RESEARCH;
         let ok = format!(
-            "{clean}\n// innerHTML, location, eval( and a.href = s are never used\n\
+            "{clean}\n// innerHTML, location, eval( and a.href = s are never used; a / b\n\
              /* document.write(s) */\nvar note = \"no innerHTML, location or eval here\";\n\
              function retrieval(x) {{ return x.count == 1 && R[x] === 2 && slots[x] = 3; }}\n\
-             var half = (note.length - 1) / 2, third = half / 3;\n"
+             var path = \"a/b <!-- c --> \u{2212}\" + 'd/e';\n/* a\n b / c\n*/\n"
         );
         assert_eq!(script_problems(&RESEARCH_JS, &ok), Vec::<String>::new());
     }
