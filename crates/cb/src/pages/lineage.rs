@@ -33,7 +33,7 @@ fn verdict_words(v: &str) -> (&'static str, &'static str, &'static str) {
 }
 
 /// `<span class="out out-…">`, as `hub::outcome_badge` draws it.
-fn verdict_badge(v: &str) -> Html {
+pub(super) fn verdict_badge(v: &str) -> Html {
     let (glyph, word, class) = verdict_words(v);
     let mut body = el("span", &[("aria-hidden", "true")], text(glyph));
     body.push(text(" "));

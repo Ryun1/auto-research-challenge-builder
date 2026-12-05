@@ -529,6 +529,16 @@ fn copy_button(target: &'static str, label: &str) -> Html {
 fn enter_lead(c: &Value) -> Html {
     let slug = str_of(&c["slug"]);
     let mut lead;
+    if c["type"] == "research" {
+        lead = text("Open a pull request that adds one directory under ");
+        lead.push(el(
+            "code",
+            &[],
+            text(&format!("challenges/{slug}/submissions/")),
+        ));
+        lead.push(text(". CI judges it and comments the result on the PR."));
+        return el("p", &[("class", "enter-lead")], lead);
+    }
     if c["submission_mode"] == "patch" {
         lead = text("Open a pull request from your fork that adds one file, ");
         lead.push(el(
@@ -1162,6 +1172,217 @@ pub(crate) fn second_half(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
         out.push(part);
     }
     out
+}
+
+// ---- Task 10: a research challenge's page. ----
+//
+// The page is complete without script: the state, the accepted submissions as a table, how to
+// enter, why it matters, the reference points and the data. `#research-app` holds a sentence
+// and a link to the data until `research.js` replaces it with the trade-off map, the direction
+// tree, a submission's panel, the taxonomy and the deferred contracts. Every field of an
+// accepted submission (id, direction, parent, login) comes from a pull request: `untrusted`.
+
+/// The data `research.js` draws from, embedded as `site-data`: only the research fields.
+pub(crate) fn research_data(c: &Value) -> Value {
+    let keys = [
+        "slug",
+        "axes",
+        "submissions",
+        "directions",
+        "attempts",
+        "taxonomy",
+        "contracts",
+        "runner",
+    ];
+    let fields: serde_json::Map<String, Value> = keys
+        .iter()
+        .map(|k| (k.to_string(), c[*k].clone()))
+        .collect();
+    serde_json::json!({ "challenge": fields })
+}
+
+/// The state in words, as the old page's badge read it.
+fn state_words(state: &str) -> &'static str {
+    match state {
+        "pending" => "Open, baseline pending",
+        "open" => "Open for submissions",
+        "closed" => "Closed",
+        _ => "Draft",
+    }
+}
+
+/// `#submissions`: every accepted submission, the baseline first, as the data lists them.
+fn research_subs_section(c: &Value) -> Html {
+    let subs = arr(&c["submissions"]);
+    if subs.is_empty() {
+        let p = el(
+            "p",
+            &[("class", "empty")],
+            text("No submissions have been accepted yet."),
+        );
+        return section("submissions", "Accepted submissions", p);
+    }
+    let dash_or = |s: &str| {
+        if s.trim().is_empty() {
+            text("—")
+        } else {
+            untrusted(s)
+        }
+    };
+    let rows = Html::concat(subs.iter().map(|s| {
+        let novelty = if s["baseline"] == true {
+            text("baseline")
+        } else if s["novelty"] == "new" {
+            text("new")
+        } else if s["novelty"] == "builds-on" {
+            let mut n = text("builds on ");
+            n.push(dash_or(str_of(&s["parent"])));
+            n
+        } else {
+            dash_or(str_of(&s["novelty"]))
+        };
+        let mut tr = el("th", &[("scope", "row")], dash_or(str_of(&s["id"])));
+        tr.push(td(dash_or(str_of(&s["direction"]))));
+        tr.push(td(novelty));
+        tr.push(td(time_html(str_of(&s["at"]))));
+        tr.push(td(dash_or(str_of(&s["by"]))));
+        el("tr", &[], tr)
+    }));
+    let mut table = thead(&["Submission", "Direction", "Novelty", "Accepted", "By"]);
+    table.push(el("tbody", &[], rows));
+    section(
+        "submissions",
+        "Accepted submissions",
+        el("table", &[("class", "research-subs")], table),
+    )
+}
+
+/// `#targets` for a research challenge: each reference point's value on each axis it reports.
+fn research_targets_section(c: &Value) -> Option<Html> {
+    let ts: Vec<&Value> = arr(&c["targets"])
+        .iter()
+        .filter(|t| !str_of(&t["label"]).trim().is_empty())
+        .collect();
+    if ts.is_empty() {
+        return None;
+    }
+    let axes: Vec<&str> = arr(&c["axes"])
+        .iter()
+        .filter_map(|a| a["id"].as_str())
+        .filter(|id| ts.iter().any(|t| finite(&t["values"][*id]).is_some()))
+        .collect();
+    let mut cols = vec!["Reference"];
+    cols.extend(axes.iter().copied());
+    cols.push("Kind");
+    let rows = Html::concat(ts.iter().map(|t| {
+        let mut name = el("strong", &[], untrusted_plain(str_of(&t["label"])));
+        if let Some(y) = t["year"].as_u64() {
+            name.push(text(" "));
+            name.push(el("span", &[("class", "sub")], text(&y.to_string())));
+        }
+        let mut tr = td(name);
+        for ax in &axes {
+            let v = finite(&t["values"][*ax]).map_or("–".into(), num::measure_text);
+            tr.push(el("td", &[("class", "num")], text(&v)));
+        }
+        let status = match str_of(&t["status"]) {
+            "measured-here" => "measured here",
+            s => s,
+        };
+        let comparable = match str_of(&t["comparable"]) {
+            "exact" => "like for like",
+            "different" => "different setup",
+            s => s,
+        };
+        tr.push(td(untrusted_plain(&format!("{status}, {comparable}"))));
+        el("tr", &[], tr)
+    }));
+    let mut table = thead(&cols);
+    table.push(el("tbody", &[], rows));
+    let mut body = el(
+        "p",
+        &[("class", "block-note")],
+        text("Outside results, for context. Never ranked with submissions."),
+    );
+    body.push(el("table", &[("class", "targets")], table));
+    let notes = Html::concat(ts.iter().map(|t| {
+        let note = str_of(&t["note"]);
+        let mut li = el(
+            "strong",
+            &[],
+            untrusted_plain(&format!("{}: ", str_of(&t["label"]))),
+        );
+        if !note.trim().is_empty() {
+            li.push(untrusted_plain(&format!("{note} ")));
+        }
+        li.push(el(
+            "span",
+            &[("class", "ctx-source")],
+            untrusted_plain(&format!("Source: {}", str_of(&t["source"]))),
+        ));
+        el("li", &[], li)
+    }));
+    body.push(el("ul", &[("class", "ctx-list ctx-sources")], notes));
+    Some(section("targets", "Reference points", body))
+}
+
+/// `#research-app`: what `research.js` replaces, a sentence and a link to the same data.
+fn research_app(c: &Value) -> Html {
+    let data = c["feed"]
+        .as_str()
+        .and_then(|f| Some((f, Href::internal(f, DEPTH)?)))
+        .or_else(|| Some(("challenges.json", Href::internal("challenges.json", DEPTH)?)));
+    let mut p = text(
+        "The trade-off map, the direction tree and each submission's checks and measurements \
+         are drawn by a script.",
+    );
+    if let Some((label, href)) = data {
+        p.push(text(" The same data is in "));
+        p.push(a(Some(&href), untrusted_plain(label)));
+        p.push(text("."));
+    }
+    el(
+        "div",
+        &[("id", "research-app")],
+        el("p", &[("class", "research-nojs")], p),
+    )
+}
+
+/// The `<main>` of a research challenge's page: the header, the map (drawn by `research.js`),
+/// the accepted submissions, how to enter, why it matters, what it does not check (the threat
+/// model and the context's cautions), reference points and the data.
+pub(crate) fn research_page(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
+    let title = c["title"]
+        .as_str()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| str_of(&c["slug"]));
+    let mut main = el("h1", &[], untrusted_plain(title));
+    if let Some(s) = c["summary"].as_str().filter(|s| !s.trim().is_empty()) {
+        main.push(el("p", &[("class", "summary")], untrusted_plain(s)));
+    }
+    main.push(el(
+        "p",
+        &[("class", "research-state")],
+        text(&format!(
+            "{} · Research challenge",
+            state_words(str_of(&c["state"]))
+        )),
+    ));
+    main.push(research_app(c));
+    main.push(research_subs_section(c));
+    main.push(enter_section(c, cfg, base_url));
+    for part in [
+        why_section(c),
+        not_checked_section(c, cfg),
+        research_targets_section(c),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        main.push(part);
+    }
+    main.push(data_section(c));
+    main
 }
 
 #[cfg(test)]

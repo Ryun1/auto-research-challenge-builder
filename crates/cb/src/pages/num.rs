@@ -191,7 +191,13 @@ fn bar(t: f64, dec: usize, up: bool) -> String {
 
 /// "≥ 1.3553" / "> …" / "≤ …" / "< …": to_beat rounded away from the record at `decimals`. None without to_beat.
 pub(crate) fn target_text(c: &Value) -> Option<String> {
-    let t = c["to_beat"].as_f64().filter(|t| t.is_finite())?;
+    bar_text(c, c["to_beat"].as_f64()?)
+}
+
+/// `target_text` for a bar `t` other than the challenge's own `to_beat` (the bar an earlier
+/// promotion had to clear). None when `t` is not finite.
+pub(crate) fn bar_text(c: &Value, t: f64) -> Option<String> {
+    let t = Some(t).filter(|t| t.is_finite())?;
     let maxi = c["direction"] == "maximise";
     let step = c["min_improvement_bips"].as_u64().unwrap_or(0) > 0;
     let op = match (maxi, step) {

@@ -9,8 +9,9 @@
 //! written to be published), the challenge's context.toml (also written to be
 //! published, #101) and a candidate's title. Nothing else
 //! from `candidates/` is read. Pages are rendered through `html`, which
-//! escapes every string; a research challenge's page still embeds its data
-//! (`html::json_script`) for `app.js`, which renders with `textContent`.
+//! escapes every string; a research challenge's page also embeds its data
+//! (`html::json_script`) for `research.js`, which draws the map, the direction
+//! tree and the submission panel with `textContent` and allowlisted attributes.
 //!
 //! Each scored submission on the record history (a promotion, or a PR that
 //! claimed a record) also gets its diff, `diffs/<slug>/<commit>.patch`: the
@@ -38,10 +39,14 @@ mod hub;
 mod layout;
 mod lineage;
 mod num;
+#[cfg(test)]
+mod script_check;
+mod submission;
 
 pub const SITE_SCHEMA_VERSION: u32 = 1;
 const STYLE: &str = include_str!("../assets/site/style.css");
-const SCRIPT: &str = include_str!("../assets/site/app.js");
+/// The research challenge page's map, tree and submission panel.
+const RESEARCH: &str = include_str!("../assets/site/research.js");
 /// Instrument Sans (variable weight and width), SIL Open Font License 1.1.
 /// Served from the site itself: the page loads nothing from other origins.
 const FONT: &[u8] = include_bytes!("../assets/site/instrument-sans.woff2");
@@ -874,7 +879,9 @@ pub fn write(
     };
     std::fs::create_dir_all(out.join("assets")).map_err(|e| e.to_string())?;
     w("assets/style.css", STYLE)?;
-    w("assets/app.js", SCRIPT)?;
+    w("assets/research.js", RESEARCH)?;
+    // Shipped until the site was split into pages; an old copy must not linger.
+    let _ = std::fs::remove_file(out.join("assets/app.js"));
     // Rewritten whole each build: a diff whose row left the page goes too.
     let _ = std::fs::remove_dir_all(out.join("diffs"));
     write_diffs(out, &patches)?;
@@ -920,7 +927,10 @@ pub fn write(
             std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         for (page, key) in pages {
-            w(&page, &submission_page(c, &key, &cfg, generated_at))?;
+            match submission_page(c, &key, &cfg, generated_at) {
+                Some(html) => w(&page, &html)?,
+                None => eprintln!("site: {}: no submission {key:?}", str_of(&c["slug"])),
+            }
         }
     }
     w("404.html", &layout::not_found(&cfg, &base, generated_at))?;
@@ -997,8 +1007,9 @@ fn hub_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> Strin
     )
 }
 
-/// A challenge's page: `challenge::challenge_page`; for a research challenge (until Task 10),
-/// its title and summary and today's app on its data. `base_url` is where the site is served.
+/// A challenge's page: `challenge::challenge_page`, or for a research challenge
+/// `challenge::research_page` with `research.js` and the data it draws from. `base_url` is
+/// where the site is served.
 fn challenge_page(
     c: &Value,
     data: &Value,
@@ -1006,19 +1017,14 @@ fn challenge_page(
     generated_at: &str,
     base_url: &str,
 ) -> String {
-    use html::{el, text, Href, Html, Mime};
+    use html::{Href, Mime};
     let summary = c["summary"].as_str().filter(|s| !s.trim().is_empty());
     let research = c["type"] == "research";
-    let mut main;
-    if research {
-        main = el("h1", &[], text(title_of(c)));
-        if let Some(s) = summary {
-            main.push(el("p", &[], text(s)));
-        }
-        main.push(el("div", &[("id", "app")], Html::default()));
+    let main = if research {
+        challenge::research_page(c, cfg, base_url)
     } else {
-        main = challenge::challenge_page(c, data, cfg, generated_at, base_url);
-    }
+        challenge::challenge_page(c, data, cfg, generated_at, base_url)
+    };
     let mut alternates: Vec<(Mime, Href)> = Vec::new();
     if let Some(h) = c["feed"].as_str().and_then(|f| Href::internal(f, 1)) {
         alternates.push((Mime::Json, h));
@@ -1036,8 +1042,12 @@ fn challenge_page(
                 (cfg.title.clone(), Href::internal("index.html", 1)),
                 (title_of(c).to_string(), None),
             ],
-            scripts: if research { &["assets/app.js"] } else { &[] },
-            data: research.then(|| json!({"generated_at": generated_at, "challenges": [c]})),
+            scripts: if research {
+                &["assets/research.js"]
+            } else {
+                &[]
+            },
+            data: research.then(|| challenge::research_data(c)),
             alternates,
             generated_at: generated_at.to_string(),
         },
@@ -1045,11 +1055,18 @@ fn challenge_page(
     )
 }
 
-/// A submission's page, until Tasks 10-11: its id (or short commit) as the heading.
-fn submission_page(c: &Value, key: &str, cfg: &config::SiteConfig, generated_at: &str) -> String {
-    use html::{el, untrusted, Href};
+/// A submission's page: `submission::submission_page` in the shell; None when `key` names no
+/// submission of `c`.
+fn submission_page(
+    c: &Value,
+    key: &str,
+    cfg: &config::SiteConfig,
+    generated_at: &str,
+) -> Option<String> {
+    use html::Href;
     let slug = str_of(&c["slug"]);
-    layout::page(
+    let main = submission::submission_page(c, key, cfg)?;
+    Some(layout::page(
         &layout::Shell {
             cfg,
             depth: 2,
@@ -1068,8 +1085,8 @@ fn submission_page(c: &Value, key: &str, cfg: &config::SiteConfig, generated_at:
             alternates: Vec::new(),
             generated_at: generated_at.to_string(),
         },
-        el("h1", &[], untrusted(key_label(key))),
-    )
+        main,
+    ))
 }
 
 #[cfg(test)]
@@ -1236,7 +1253,7 @@ mod tests {
 
     /// A research challenge under `<scratch>/challenges/t` with accepted rows:
     /// baseline, `a` (new) and `b` (builds on a, answer changed).
-    fn research_fixture(name: &str) -> std::path::PathBuf {
+    pub(crate) fn research_fixture(name: &str) -> std::path::PathBuf {
         let repo = crate::paths::scratch(name);
         let root = repo.join("challenges");
         std::fs::create_dir_all(&root).unwrap();
@@ -1707,5 +1724,91 @@ mod tests {
         for a in d["activity"].as_array().unwrap() {
             assert!(a["slug"] == "aiken-lms" || a.get("page").is_none(), "{a}");
         }
+    }
+
+    #[test]
+    fn the_research_page_mounts_the_map() {
+        let root = research_fixture("research-page");
+        let out = root.parent().unwrap().join("out");
+        crate::feed::build(&root, &out, "https://x", "t").unwrap();
+        let p = std::fs::read_to_string(out.join("t/index.html")).unwrap();
+        assert!(p.contains("id=\"research-app\"") && p.contains("assets/research.js"));
+        assert!(!out.join("assets/app.js").exists());
+        assert!(out.join("assets/research.js").exists());
+        assert_eq!(html::dropped_attrs(), 0);
+    }
+
+    /// Without script the page is complete: one heading, the state, every accepted submission,
+    /// how to enter and the data; `#research-app` says what the script draws and links the data.
+    #[test]
+    fn the_research_page_reads_without_script() {
+        let root = research_fixture("research-nojs");
+        std::fs::write(
+            root.join("t/THREAT_MODEL.md"),
+            "# Threat model\n\n## What is not checked\n\n- the wall clock\n",
+        )
+        .unwrap();
+        let out = root.parent().unwrap().join("out");
+        // A stale app.js from an older build goes.
+        std::fs::create_dir_all(out.join("assets")).unwrap();
+        std::fs::write(out.join("assets/app.js"), "old").unwrap();
+        crate::feed::build(&root, &out, "https://x", "2026-12-05T00:00:00Z").unwrap();
+        assert!(!out.join("assets/app.js").exists());
+        let p = std::fs::read_to_string(out.join("t/index.html")).unwrap();
+        assert_eq!(p.matches("<h1").count(), 1);
+        assert!(p.contains("Open for submissions · Research challenge"));
+        let app = p.find("id=\"research-app\"").unwrap();
+        assert!(p[app..]
+            .contains("drawn by a script. The same data is in <a href=\"../feeds/t.json\">"));
+        let subs = p.find("id=\"submissions\"").unwrap();
+        for cell in [
+            "<bdi>baseline</bdi>",
+            "<bdi>a</bdi>",
+            "<bdi>b</bdi>",
+            "<bdi>alpha</bdi>",
+            "builds on <bdi>a</bdi>",
+        ] {
+            assert!(p[subs..].contains(cell), "{cell}");
+        }
+        assert!(
+            p.contains("id=\"enter\"")
+                && p.contains("adds one directory under <code>challenges/t/submissions/</code>")
+        );
+        assert!(p.contains("id=\"data\""));
+        // The threat model is shown, as on any challenge page.
+        assert!(p.contains("id=\"not-checked\"") && p.contains("<li>the wall clock</li>"));
+        // The script's data is the research fields only, in the one data block.
+        assert_eq!(
+            p.matches("<script id=\"site-data\" type=\"application/json\">")
+                .count(),
+            1
+        );
+        assert!(p.contains("\"submissions\"") && !p.contains("\"submit_steps\""));
+        assert_eq!(layout::check_links(&out, "https://x"), Vec::<String>::new());
+        assert_eq!(html::dropped_attrs(), 0);
+    }
+
+    /// The page's own words never come from the script: no second heading, theme toggle or
+    /// document title; no simple-challenge code is shipped.
+    #[test]
+    fn research_js_draws_only_the_research_view() {
+        for gone in [
+            "document.title",
+            "\"h1\"",
+            "flipTheme",
+            "localStorage",
+            "drawChart",
+            "state.json",
+            "app-main",
+        ] {
+            assert!(!RESEARCH.contains(gone), "{gone}");
+        }
+        assert!(RESEARCH.contains("getElementById(\"research-app\")"));
+        assert!(RESEARCH.contains("getAttribute(\"data-root\")"));
+        assert!(
+            RESEARCH.len() <= 34 * 1024,
+            "research.js {}",
+            RESEARCH.len()
+        );
     }
 }

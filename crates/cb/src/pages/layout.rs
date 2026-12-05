@@ -34,7 +34,7 @@ pub(crate) struct Shell<'a> {
     /// From the hub down; the last is the current page and carries no href. Escaped by the
     /// layout as untrusted text.
     pub crumbs: Vec<(String, Option<Href>)>,
-    /// Scripts `cb` ships, by their path from the site root (`"assets/app.js"`), loaded with
+    /// Scripts `cb` ships, by their path from the site root (`"assets/research.js"`), loaded with
     /// `defer`.
     pub scripts: &'static [&'static str],
     /// Embedded as `<script id="site-data" type="application/json">`.
@@ -842,8 +842,12 @@ mod tests {
                 assert!(t.contains(need), "{name}: {need}");
             }
             assert!(!t.contains(" style="), "{name}");
-            // No event handler attribute: ` on<letters>=`.
+            // No event handler attribute: ` on<letters>=` inside a tag (escaped text such as a
+            // submission summary's `&lt;img src=x onerror=…&gt;` is not one).
             for (i, _) in t.match_indices(" on") {
+                if t[..i].rfind('<') < t[..i].rfind('>') {
+                    continue;
+                }
                 let rest = &t[i + 3..];
                 let n = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
                 assert!(
