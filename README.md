@@ -79,6 +79,7 @@ cargo run -- --help            # list subcommands
 | `cb work <slug> [--from <id>]` | patch mode: copy the baseline (or baseline + a landed patch) to `work/<slug>/` |
 | `cb patch <slug> --id <login>-<name> --summary "..."` | patch mode: turn the edits in `work/<slug>/` into `submissions/<id>.patch` |
 | `cb score <slug> --patch <file>` | patch mode: apply a patch to the baseline, verify and score it locally |
+| `cb submit <slug> --summary "..." [--id <login>-<name>] [--no-pr]` | patch mode: patch `work/<slug>/`, score it, commit only the patch, push and open the PR |
 | `cb pending <slug>` | patch mode: landed patches with no verdict yet, in landing order (JSON) |
 
 `gate`, `record`, `comment`, `feed` and `hs-policy` are mainly run by the

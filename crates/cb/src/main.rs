@@ -19,6 +19,7 @@ mod research;
 mod rubric;
 mod rustpolicy;
 mod site;
+mod submit;
 mod targets;
 mod workdir;
 
@@ -224,6 +225,26 @@ enum Command {
         /// The edited tree (default: work/<slug>/ beside the challenges root)
         #[arg(long)]
         work: Option<PathBuf>,
+    },
+    /// Patch mode: patch work/<slug>/, score it, commit only the patch, push and open the PR
+    Submit {
+        slug: String,
+        #[arg(long, default_value = "challenges")]
+        root: PathBuf,
+        /// One line, up to 120 characters
+        #[arg(long)]
+        summary: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        harness: Option<String>,
+        /// The submission id (default: the current branch). A new id starts a new branch
+        /// from upstream main
+        #[arg(long)]
+        id: Option<String>,
+        /// Stop after scoring: commit, push and open nothing
+        #[arg(long)]
+        no_pr: bool,
     },
     /// Render a PR comment from gate/score/record JSON (untrusted text neutralised)
     Comment {
@@ -634,6 +655,30 @@ fn main() -> ExitCode {
             }
             println!("{}", f.display());
         }),
+        Command::Submit {
+            slug,
+            root,
+            summary,
+            model,
+            harness,
+            id,
+            no_pr,
+        } => pipeline::git_str(Path::new("."), &["rev-parse", "--show-toplevel"])
+            .map_err(|_| "cb submit runs inside a git checkout of the challenges repo".to_string())
+            .and_then(|repo| {
+                submit::submit(
+                    Path::new(&repo),
+                    &root,
+                    &slug,
+                    &submit::SubmitArgs {
+                        summary: &summary,
+                        model: model.as_deref(),
+                        harness: harness.as_deref(),
+                        id: id.as_deref(),
+                        no_pr,
+                    },
+                )
+            }),
         Command::Comment { gate, score, entry } => {
             let load = |p: &PathBuf| pipeline::read_claim(p);
             let gate = load(&gate);

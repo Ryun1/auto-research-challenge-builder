@@ -151,6 +151,49 @@ prints `scored work/<slug>/: <status> <value>×` on stderr. It writes nothing
 into `submissions/` and does not run rules 7 and 8. Without `work/<slug>/` it
 says to run `cb work <slug>` first.
 
+### cb submit
+
+```sh
+cb submit <slug> --summary "..." [--model M] [--harness H] [--id <login>-<name>] [--no-pr] [--root challenges]
+```
+
+From the edits in `work/<slug>/` to an open PR, run from inside the clone.
+Each step prints `✓ <step>`; the steps, in order:
+
+1. **Branch and id.** It refuses on `main` or `master`. The id is `--id`, or
+   else the current branch. It must be a valid id and start with your GitHub
+   login, lower-cased (`gh api user --jq .login`; `CB_LOGIN`, when set,
+   replaces that call, and the tests use it). The wording is the gate's.
+2. **Clean tree.** Uncommitted changes to tracked files (`git status
+   --porcelain --untracked-files=no`) are refused, with the files listed.
+   `work/` is git-ignored and untracked files are ignored.
+3. **Upstream.** The remote is `upstream` if `git remote` lists it (as `gh repo
+   fork --clone` sets), otherwise `origin`, fetched with `git fetch <remote>
+   main` when needed.
+4. **A new attempt.** When `--id` differs from the current branch, it runs
+   `git switch -c <id> <remote>/main`. `work/` carries over.
+5. **Used id.** If `submissions/<id>.patch` is committed, the id is used: it
+   says to pass `--id <login>-<new-name>`. An uncommitted one, left by an
+   earlier run, is deleted.
+6. **Patch.** It writes the patch as `cb patch` does (same checks, Builds-on
+   from `work/<slug>.from`).
+7. **Score.** It scores the patch as `cb score --patch` does and writes
+   `score.json` at the top of the repo. Unless the status is `valid`, it stops
+   with the claim's `reason` and leaves the patch uncommitted.
+8. **`--no-pr`** stops here and prints `scored <value>×; not submitted
+   (--no-pr)`. Agents iterating use it.
+9. **One file.** `git diff --name-only <remote>/main...HEAD` plus the new
+   patch must be exactly that patch (the gate's rule 1); otherwise it lists
+   the other files.
+10. **Commit** only that file, as `<slug>: <id>`.
+11. **Push** with `git push -u origin <id>`.
+12. **PR** with `gh pr create --fill --base main`, plus `--repo <owner>/<name>`
+    of `upstream` when that remote exists.
+
+Before the commit, a refusal leaves the branch as it was. After it, the
+error names what is left to run: `git push -u origin <id>` and the
+`gh pr create` command, or only the latter.
+
 ### Gate rules
 
 `cb gate` reads the PR head only as git objects and runs nothing from it. The
