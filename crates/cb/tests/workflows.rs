@@ -137,3 +137,56 @@ fn no_workflow_mentions_a_test_only_variable() {
         }
     }
 }
+
+/// The `if:` of the cb action's save step: only trusted runs on main write the cache.
+/// `pull_request_target` runs also have `refs/heads/main` as their ref (and run
+/// submission code in Submission's score job), so the event is checked as well.
+const CB_SAVE_IF: &str = "if: inputs.save == 'true' && steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && contains(fromJSON('[\"push\", \"schedule\", \"workflow_dispatch\", \"workflow_run\"]'), github.event_name)";
+
+/// The cb binary cache is written only by trusted runs on main: never a PR, never
+/// pull_request_target. Its key covers everything the build reads (build.rs embeds kits/).
+#[test]
+fn the_cb_cache_is_saved_only_by_trusted_runs_on_main() {
+    let action = std::fs::read_to_string(workflows().join("../actions/cb/action.yml")).unwrap();
+    assert_eq!(action.matches("uses: actions/cache/save@").count(), 1);
+    assert!(action.contains(
+        "uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0"
+    ));
+    assert!(action.contains(CB_SAVE_IF));
+    assert!(action.contains(
+        "hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'crates/**', 'kits/**')"
+    ));
+}
+
+/// Submission's score job compiles and runs submission code in main's cache scope.
+#[test]
+fn submission_never_saves_a_cache() {
+    let s = read("submission.yml");
+    assert!(!s.contains("actions/cache/save"));
+    assert!(!s.contains("save: true") && !s.contains("save: 'true'"));
+}
+
+/// Every workflow but CI (which builds everything) and Release (which builds release
+/// binaries from source) gets cb from the cb action; only Site asks it to save.
+#[test]
+fn cb_is_built_through_the_cb_action_except_in_ci_and_release() {
+    for f in [
+        "site.yml",
+        "comment.yml",
+        "submission.yml",
+        "accept.yml",
+        "promote.yml",
+        "preflight.yml",
+    ] {
+        let y = read(f);
+        assert!(!y.contains("cargo build --locked --release"), "{f} still builds cb itself");
+        assert!(y.contains("uses: ./.github/actions/cb"), "{f} does not use the cb action");
+    }
+    assert!(!read("release.yml").contains("./.github/actions/cb"), "releases build from source");
+    let savers: Vec<&str> = ["comment.yml", "accept.yml", "promote.yml", "preflight.yml"]
+        .into_iter()
+        .filter(|f| read(f).contains("save: 'true'"))
+        .collect();
+    assert!(savers.is_empty(), "{savers:?}");
+    assert!(read("site.yml").contains("save: 'true'"));
+}

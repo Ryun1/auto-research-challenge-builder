@@ -41,7 +41,7 @@ jobs:
         if: runner.os == 'Linux'
         # update + retry + resolver fallback: Canonical's DNS stalls took CI, Warm and Preflight down
         run: .github/scripts/apt-install.sh valgrind
-      - run: cargo build --locked --release
+      - uses: ./.github/actions/cb
 
       # Haskell challenges only (Linux; macOS reports "no" at setup).
       - id: hs

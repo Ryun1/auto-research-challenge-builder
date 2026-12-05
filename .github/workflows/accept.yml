@@ -45,8 +45,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: rustup toolchain install
-      - run: cargo build --locked --release
+      - uses: ./.github/actions/cb
       - id: d
         run: |
           if [ "$EVENT" = workflow_dispatch ]; then
@@ -117,8 +116,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install
-      - run: cargo build --locked --release
+      - run: rustup toolchain install # cb measure builds the submission
+      - uses: ./.github/actions/cb
       # An infra_failed run is measured once more from scratch: the
       # infrastructure failing once shouldn't reject a submission (as Promote).
       # Only infra_failed is retried; a rejection or a second infra_failed stands.
@@ -159,8 +158,7 @@ jobs:
         with:
           pattern: measure-*
           path: measures
-      - run: rustup toolchain install
-      - run: cargo build --locked --release
+      - uses: ./.github/actions/cb
       - name: Decide, record, remove if rejected
         run: |
           # A run job that failed or timed out left no measure.json: record infra_failed.

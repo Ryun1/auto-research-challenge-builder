@@ -87,9 +87,7 @@ jobs:
           CAP: ${{ env.DAILY_CAP }}
           GH_TOKEN: ${{ github.token }}
       - if: steps.cap.outputs.capped != 'true'
-        run: rustup toolchain install
-      - if: steps.cap.outputs.capped != 'true'
-        run: cargo build --locked --release
+        uses: ./.github/actions/cb
       - id: gate
         if: steps.cap.outputs.capped != 'true'
         run: |
@@ -138,7 +136,7 @@ jobs:
       - uses: ./.github/actions/haskell
         with:
           slug: ${{ needs.gate.outputs.slug }}
-      - run: cargo build --locked --release
+      - uses: ./.github/actions/cb
       - name: Build, then verify + score sandboxed
         run: |
           if [ "$TYPE" = research ]; then

@@ -62,8 +62,7 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
           path: artifacts/score
-      - run: rustup toolchain install
-      - run: cargo build --locked --release
+      - uses: ./.github/actions/cb
       - name: Record the PR attempt and render the comment
         run: |
           # A head branch can have a second PR into another branch: the attempt
