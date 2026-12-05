@@ -50,6 +50,61 @@ fn clip(s: &str, max: usize) -> String {
     out
 }
 
+/// Drops Unicode bidi controls and zero-width characters, so header text a
+/// submission declared can't reorder or hide parts of a row it is shown in.
+fn strip_invisible(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+        })
+        .collect()
+}
+
+/// A free-text field of a results entry for the page, invisible characters
+/// dropped.
+fn text_of(v: &Value) -> String {
+    strip_invisible(str_of(v))
+}
+
+/// The patch-mode fields of a results entry that it has: its submission id
+/// and declared header fields as text, its PR as a number.
+fn submission_fields(r: &Value) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    for k in ["submission", "builds_on", "harness", "summary"] {
+        if let Some(s) = r[k].as_str() {
+            m.insert(k.into(), json!(strip_invisible(s)));
+        }
+    }
+    if r["pr"].is_number() {
+        m.insert("pr".into(), r["pr"].clone());
+    }
+    m
+}
+
+/// `json!` object `v` with `extra` added.
+fn with_fields(mut v: Value, extra: &serde_json::Map<String, Value>) -> Value {
+    if let Some(o) = v.as_object_mut() {
+        o.extend(extra.clone());
+    }
+    v
+}
+
+/// Patch mode: the landed patch `submissions/<id>.patch`, as text. None if
+/// `id` is not a submission id, or the file is missing, not a regular file
+/// (a symlink is not followed) or not UTF-8.
+fn landed_patch(dir: &Path, id: &str) -> Option<String> {
+    if !crate::patch::is_id(id) {
+        return None;
+    }
+    let path = dir.join("submissions").join(format!("{id}.patch"));
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    String::from_utf8(std::fs::read(&path).ok()?)
+        .ok()
+        .map(cap_patch)
+}
+
 /// Replaces anything shaped like an email address with `[email]`.
 fn redact_emails(s: &str) -> String {
     s.split(' ')
@@ -378,8 +433,11 @@ pub fn challenge(
                 .zip(base_value)
                 .filter(|(_, b)| *b != 0.0)
                 .map(|(v, b)| ((v - b) / b * 10_000.0).round() / 100.0);
-            json!({"rank": i + 1, "solver": str_of(&r["by"]), "model": str_of(&r["model"]), "value": v,
-                   "delta_pct": pct, "at": str_of(&r["at"]), "commit": str_of(&r["commit"])})
+            with_fields(
+                json!({"rank": i + 1, "solver": str_of(&r["by"]), "model": text_of(&r["model"]), "value": v,
+                       "delta_pct": pct, "at": str_of(&r["at"]), "commit": str_of(&r["commit"])}),
+                &submission_fields(r),
+            )
         })
         .collect();
     let repo = root.parent().unwrap_or(root);
@@ -389,21 +447,35 @@ pub fn challenge(
         .rev()
         .map(|r| {
             let commit = str_of(&r["commit"]);
-            let diff = matches!(str_of(&r["status"]), "promoted" | "valid_claim_better")
-                .then(|| patch(repo, slug, spec.editable(), str_of(&r["stage"]), commit))
-                .flatten()
-                .map(|text| {
-                    let path = format!("diffs/{slug}/{commit}.patch");
+            let scored = matches!(str_of(&r["status"]), "promoted" | "valid_claim_better");
+            // In-place: the commit's change to the editable paths. Patch: the
+            // landed patch file, one per submission id.
+            let diff = match spec.patch_mode() {
+                None => scored
+                    .then(|| patch(repo, slug, spec.editable(), str_of(&r["stage"]), commit))
+                    .flatten()
+                    .map(|text| (format!("diffs/{slug}/{commit}.patch"), text)),
+                Some(_) => r["submission"]
+                    .as_str()
+                    .filter(|_| scored)
+                    .and_then(|id| landed_patch(&dir, id).map(|text| (format!("diffs/{slug}/{id}.patch"), text))),
+            }
+            .map(|(path, text)| {
+                if !patches.iter().any(|(p, _)| *p == path) {
                     patches.push((path.clone(), text));
-                    path
-                });
-            json!({"diff": diff,"at": str_of(&r["at"]), "stage": str_of(&r["stage"]), "status": str_of(&r["status"]),
-                   "value": r["value"].as_f64(), "record_before": r["record_before"].as_f64(),
-                   "by": str_of(&r["by"]), "model": str_of(&r["model"]), "commit": str_of(&r["commit"]),
-                   "reason": public_reason(str_of(&r["reason"]))})
+                }
+                path
+            });
+            with_fields(
+                json!({"diff": diff,"at": str_of(&r["at"]), "stage": str_of(&r["stage"]), "status": str_of(&r["status"]),
+                       "value": r["value"].as_f64(), "record_before": r["record_before"].as_f64(),
+                       "by": str_of(&r["by"]), "model": text_of(&r["model"]), "commit": str_of(&r["commit"]),
+                       "reason": public_reason(str_of(&r["reason"]))}),
+                &submission_fields(r),
+            )
         })
         .collect();
-    Ok(json!({
+    let mut entry = json!({
         "slug": slug,
         "title": title,
         "summary": summary,
@@ -413,6 +485,7 @@ pub fn challenge(
         "direction": spec.challenge.direction,
         "metric": spec.objective.expr,
         "min_improvement_bips": spec.objective.min_improvement_bips,
+        "submission_mode": if spec.patch_mode().is_some() { "patch" } else { "inplace" },
         "editable": spec.editable(),
         "max_bytes": spec.max_tree_bytes(),
         "baseline": base_value.map(|v| json!({"value": v, "at": str_of(&baseline.unwrap()["at"])})),
@@ -425,7 +498,11 @@ pub fn challenge(
         "context": context(&dir, slug),
         "targets": spec.targets,
         "feed": has_feed.then(|| format!("feeds/{slug}.json")),
-    }))
+    });
+    if let Some(p) = spec.patch_mode() {
+        entry["max_patch_bytes"] = json!(p.max_patch_bytes);
+    }
+    Ok(entry)
 }
 
 /// A submission id or parent that is a single path component.
@@ -967,5 +1044,147 @@ mod tests {
         assert!(a.get("diff").is_none());
         assert_eq!(a["files"], json!(["README.md", "answer", "build.sh"]));
         assert_eq!(a["readme"], "A new approach.");
+    }
+
+    /// `challenge` for a challenge with a feed and no candidates directory.
+    fn challenge_for_test(root: &Path, slug: &str) -> Value {
+        challenge_and_patches(root, slug).0
+    }
+
+    fn challenge_and_patches(root: &Path, slug: &str) -> (Value, Vec<(String, String)>) {
+        let mut patches = Vec::new();
+        let c = challenge(root, &root.join("no-candidates"), slug, true, &mut patches).unwrap();
+        (c, patches)
+    }
+
+    fn append_result(root: &Path, entry: Value) {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(root.join("toy/results.jsonl"))
+            .and_then(|mut f| writeln!(f, "{entry}"))
+            .unwrap();
+    }
+
+    #[test]
+    fn patch_mode_challenge_json() {
+        let dir = crate::pipeline::tests::patch_repo_with_results(); // baseline + alice-first promoted (pr 7, summary "lower")
+        let c = challenge_for_test(&dir.join("challenges"), "toy");
+        assert_eq!(c["submission_mode"], "patch");
+        assert_eq!(c["max_patch_bytes"], 600);
+        let row = &c["attempts"].as_array().unwrap()[0];
+        assert_eq!(row["submission"], "alice-first");
+        assert_eq!(row["pr"], 7);
+        assert_eq!(row["diff"], "diffs/toy/alice-first.patch");
+    }
+
+    #[test]
+    fn patch_mode_rows_and_the_published_patch() {
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let root = dir.join("challenges");
+        let (c, patches) = challenge_and_patches(&root, "toy");
+        assert_eq!(c["editable"], json!(["answer"]));
+        assert_eq!(c["max_bytes"], 64);
+        let row = &c["attempts"][0];
+        assert_eq!(row["summary"], "lower");
+        assert_eq!(row["builds_on"], "baseline");
+        assert_eq!(row["harness"], "h");
+        let board = &c["board"][0];
+        assert_eq!(board["submission"], "alice-first");
+        assert_eq!(board["pr"], 7);
+        assert_eq!(board["summary"], "lower");
+        // The landed file's text, byte for byte.
+        let landed =
+            std::fs::read_to_string(root.join("toy/submissions/alice-first.patch")).unwrap();
+        assert_eq!(
+            patches,
+            vec![("diffs/toy/alice-first.patch".to_string(), landed)]
+        );
+        // The baseline row and the fixture's first entry (a patch no longer in the tree) get none.
+        let attempts = c["attempts"].as_array().unwrap();
+        let gone = attempts
+            .iter()
+            .find(|a| a["submission"] == "alice-gone")
+            .unwrap();
+        assert!(gone["diff"].is_null());
+        assert!(attempts.iter().find(|a| a["stage"] == "baseline").unwrap()["diff"].is_null());
+    }
+
+    #[test]
+    fn a_patch_diff_needs_a_valid_id_and_a_regular_file() {
+        use crate::patchgate::tests::P40;
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let root = dir.join("challenges");
+        let subs = root.join("toy/submissions");
+        // A promoted entry whose file was removed from the tree.
+        std::fs::remove_file(subs.join("alice-first.patch")).unwrap();
+        let (c, patches) = challenge_and_patches(&root, "toy");
+        assert!(c["attempts"][0]["diff"].is_null() && patches.is_empty());
+        // A symlink in its place is not followed.
+        std::fs::write(dir.join("secret.patch"), "secret\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("secret.patch"), subs.join("alice-first.patch"))
+            .unwrap();
+        let (c, patches) = challenge_and_patches(&root, "toy");
+        assert!(c["attempts"][0]["diff"].is_null() && patches.is_empty());
+        std::fs::remove_file(subs.join("alice-first.patch")).unwrap();
+        // A directory is not a patch.
+        std::fs::create_dir(subs.join("alice-first.patch")).unwrap();
+        let (c, patches) = challenge_and_patches(&root, "toy");
+        assert!(c["attempts"][0]["diff"].is_null() && patches.is_empty());
+        // An id that is not an id never becomes a path, even one that would reach a landed file.
+        std::fs::remove_dir(subs.join("alice-first.patch")).unwrap();
+        std::fs::write(subs.join("alice-first.patch"), P40).unwrap();
+        std::fs::create_dir(subs.join("x")).unwrap();
+        for bad in [
+            "x/../alice-first",
+            "../submissions/alice-first",
+            "Alice-First",
+            "ab",
+        ] {
+            append_result(
+                &root,
+                json!({"stage": "promotion", "status": "promoted", "submission": bad, "value": 1.0}),
+            );
+            let (c, patches) = challenge_and_patches(&root, "toy");
+            assert!(c["attempts"][0]["diff"].is_null(), "{bad}");
+            let paths: Vec<&str> = patches.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(paths, ["diffs/toy/alice-first.patch"], "{bad}");
+        }
+    }
+
+    #[test]
+    fn bidi_and_zero_width_characters_are_stripped_from_header_fields() {
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let root = dir.join("challenges");
+        let sneaky = "a\u{202E}b\u{200B}c\u{2066}d\u{FEFF}e\u{200F}f\u{2069}g\u{202A}h\u{2060}i";
+        append_result(
+            &root,
+            json!({"stage": "promotion", "status": "promoted", "submission": "bob-lower", "value": 44.0,
+                                    "summary": sneaky, "harness": sneaky, "model": sneaky, "builds_on": sneaky}),
+        );
+        let c = challenge_for_test(&root, "toy");
+        for row in [&c["attempts"][0], &c["board"][0]] {
+            assert_eq!(row["submission"], "bob-lower");
+            for k in ["summary", "harness", "model", "builds_on"] {
+                assert_eq!(row[k], "abcdefghi", "{k}");
+            }
+        }
+        // Visible text around them is kept.
+        assert_eq!(strip_invisible("é \u{200A}x"), "é \u{200A}x");
+    }
+
+    #[test]
+    fn inplace_challenge_json_names_its_mode_only() {
+        let dir = crate::pipeline::tests::repo();
+        let root = dir.join("challenges");
+        crate::pipeline::tests::record_baseline(&root);
+        let c = challenge_for_test(&root, "toy");
+        assert_eq!(c["submission_mode"], "inplace");
+        assert!(c.get("max_patch_bytes").is_none());
+        assert_eq!(c["editable"], json!(["candidate/"]));
+        assert_eq!(c["max_bytes"], 64);
+        for k in ["submission", "builds_on", "harness", "summary", "pr"] {
+            assert!(c["attempts"][0].get(k).is_none(), "{k}");
+        }
     }
 }

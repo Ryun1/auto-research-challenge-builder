@@ -954,6 +954,16 @@ pub fn comment(gate: &Value, claim: Option<&Value>, entry: Option<&Value>) -> St
     }
     let slug = md(gate["slug"].as_str().unwrap_or("?"));
     out += &format!("Challenge: `{slug}`\n\n");
+    let patch = gate["mode"] == "patch";
+    if patch {
+        let id = md(gate["submission"].as_str().unwrap_or("?"));
+        match gate["declaration"]["summary"].as_str().map(md) {
+            Some(summary) if !summary.trim().is_empty() => {
+                out += &format!("Submission: `{id}` — {}\n\n", summary.trim())
+            }
+            _ => out += &format!("Submission: `{id}`\n\n"),
+        }
+    }
     match claim {
         None => out += "No score was produced (the score job failed before writing one).\n",
         Some(c) => {
@@ -987,7 +997,11 @@ pub fn comment(gate: &Value, claim: Option<&Value>, entry: Option<&Value>) -> St
             md(e["reason"].as_str().unwrap_or(""))
         );
     }
-    out += "_This score is a claim from the PR run. On merge, two clean runs on `main` with fresh seeds decide the record._\n";
+    out += if patch {
+        "_This score is a claim from the PR run. A patch that verifies is landed on main and scored twice with fresh seeds; that decides the record._\n"
+    } else {
+        "_This score is a claim from the PR run. On merge, two clean runs on `main` with fresh seeds decide the record._\n"
+    };
     out
 }
 
@@ -1067,6 +1081,25 @@ pub(crate) mod tests {
             .open(results_path(root, "toy"))
             .and_then(|mut f| writeln!(f, "{entry}"))
             .unwrap();
+    }
+
+    /// `patch_repo()` with a recorded baseline and `alice-first` promoted from PR 7, its
+    /// header fields recorded as `record` writes them.
+    pub(crate) fn patch_repo_with_results() -> PathBuf {
+        use std::io::Write;
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let entry = json!({"schema": RESULTS_SCHEMA, "slug": "toy", "stage": "promotion", "at": "t2",
+                           "status": "promoted", "submission": "alice-first", "commit": "c1", "value": 45.0,
+                           "by": "alice", "model": "m1", "builds_on": "baseline", "summary": "lower",
+                           "harness": "h", "pr": 7});
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(results_path(&root, "toy"))
+            .and_then(|mut f| writeln!(f, "{entry}"))
+            .unwrap();
+        dir
     }
 
     #[test]
@@ -1414,6 +1447,62 @@ pub(crate) mod tests {
         );
         let refused = comment(&json!({"ok": false, "errors": ["x: outside"]}), None, None);
         assert!(refused.contains("Refused"));
+    }
+
+    #[test]
+    fn comment_for_a_patch_submission() {
+        let gate = json!({"ok": true, "type": "simple", "mode": "patch", "slug": "toy", "submission": "bob-lower",
+                          "declaration": {"summary": "lower <script>@everyone"}});
+        let c = comment(
+            &gate,
+            Some(&json!({"status": "valid", "value": 40.0, "expr": "value"})),
+            None,
+        );
+        assert!(c.contains("Submission: `bob-lower`"));
+        assert!(!c.contains("<script>") && !c.contains("@everyone"));
+        assert!(c.contains("landed on main and scored twice"));
+        assert!(!c.contains("On merge"));
+    }
+
+    #[test]
+    fn patch_comment_neutralises_the_id_and_survives_missing_fields() {
+        // An id from the gate goes through `md` too, and a gate without one still comments.
+        let gate = json!({"ok": true, "mode": "patch", "slug": "toy", "submission": "x`<b>[y](z)@a",
+                          "declaration": {"summary": null}});
+        let c = comment(&gate, None, None);
+        assert!(
+            !c.contains("<b>") && !c.contains("](") && !c.contains("@a"),
+            "{c}"
+        );
+        let c = comment(
+            &json!({"ok": true, "mode": "patch", "slug": "toy", "submission": null}),
+            None,
+            None,
+        );
+        assert!(c.contains("Submission: `?`") && !c.contains(" — "), "{c}");
+        let refused = comment(
+            &json!({"ok": false, "mode": "patch", "submission": null, "errors": ["e"]}),
+            None,
+            None,
+        );
+        assert!(
+            refused.contains("Refused") && !refused.contains("Submission:"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn inplace_comment_is_unchanged() {
+        let gate = json!({"ok": true, "mode": "inplace", "slug": "toy"});
+        let c = comment(
+            &gate,
+            Some(&json!({"status": "valid", "value": 1.0, "expr": "v"})),
+            None,
+        );
+        assert_eq!(
+            c,
+            "<!-- cb:score -->\n### Challenge builder\n\nChallenge: `toy`\n\n| status | valid | value | 1 (v) |\n|---|---|---|---|\n\n_This score is a claim from the PR run. On merge, two clean runs on `main` with fresh seeds decide the record._\n"
+        );
     }
 
     #[test]

@@ -89,10 +89,16 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
         .iter()
         .map(|e| e.trim_end_matches('/').to_string())
         .collect();
-    let allowed: Vec<String> = editable
-        .iter()
-        .map(|e| format!("{prefix}/{e}/**"))
-        .collect();
+    // Patch mode: a submission is one file under submissions/; its editable
+    // paths are inside baseline/, which only a patch changes.
+    let patch_mode = spec.patch_mode();
+    let allowed: Vec<String> = match patch_mode {
+        Some(_) => vec![format!("{prefix}/submissions/*.patch")],
+        None => editable
+            .iter()
+            .map(|e| format!("{prefix}/{e}/**"))
+            .collect(),
+    };
     let mut forbidden = Vec::new();
     let mut judge = |dir: &str| {
         for e in std::fs::read_dir(root.join(slug).join(dir))
@@ -106,6 +112,9 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
             } else {
                 format!("{dir}/{name}")
             };
+            if patch_mode.is_some() && rel == "submissions" {
+                continue;
+            }
             if editable.contains(&rel) || name == "target" || name == "results.jsonl" {
                 continue;
             }
@@ -122,7 +131,7 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
         }
     };
     judge("");
-    for ed in &editable {
+    for ed in editable.iter().filter(|_| patch_mode.is_none()) {
         if let Some((parent, _)) = ed.rsplit_once('/') {
             judge(parent);
         }
@@ -157,10 +166,13 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
         "policy": {
             "allowed_paths": allowed,
             "forbidden_paths": forbidden,
-            "selection_basis": "PR gate: only editable paths change; no symlinks or gitlinks; size cap",
+            "selection_basis": match patch_mode {
+                Some(_) => "PR gate: one patch file under submissions/, applied to baseline/; only editable paths change; size caps",
+                None => "PR gate: only editable paths change; no symlinks or gitlinks; size cap",
+            },
             "measurement_policy": {
                 "runner": spec.challenge.runner,
-                "max_submission_bytes": spec.max_tree_bytes(),
+                "max_submission_bytes": patch_mode.map_or(spec.max_tree_bytes(), |p| p.max_patch_bytes),
                 "perf": spec.perf.as_ref().map(|p| json!({"blocks": p.blocks, "max_dispersion": p.max_dispersion})),
                 "salted_inputs": spec.inputs.salted,
                 "rust_allow": spec.rust.as_ref().map(|r| r.allow.clone()),
@@ -332,5 +344,39 @@ mod tests {
         assert_eq!(fresh["state"], "pending");
         assert!(fresh["feed"].is_null() && fresh["baseline"].is_null());
         assert!(!out.join("feeds/fresh.json").exists());
+    }
+
+    #[test]
+    fn patch_mode_feed_allows_only_patch_files() {
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let f = feed(
+            &dir.join("challenges"),
+            "toy",
+            "https://x/feeds/toy.json",
+            "t",
+        )
+        .unwrap();
+        let text = f.to_string();
+        assert!(text.contains("challenges/toy/submissions/*.patch"));
+        assert!(!text.contains("candidate"));
+        assert_eq!(
+            f["policy"]["allowed_paths"],
+            json!(["challenges/toy/submissions/*.patch"])
+        );
+        assert_eq!(
+            f["policy"]["measurement_policy"]["max_submission_bytes"],
+            600
+        );
+        let forbidden = f["policy"]["forbidden_paths"].as_array().unwrap();
+        assert!(
+            forbidden.contains(&json!("challenges/toy/baseline/**")),
+            "{forbidden:?}"
+        );
+        assert!(
+            !forbidden
+                .iter()
+                .any(|p| p.as_str().unwrap().contains("submissions")),
+            "{forbidden:?}"
+        );
     }
 }
