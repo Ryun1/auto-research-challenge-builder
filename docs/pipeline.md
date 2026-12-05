@@ -61,6 +61,150 @@ Concurrency, and what is left:
   the job fails with nothing recorded; if it touched other files, the revert
   lands and leaves a mix. Merging one at a time avoids both.
 
+## Patch submissions
+
+A challenge with a `[submissions]` section instead of `[paths]` takes each
+submission as one file, `challenges/<slug>/submissions/<id>.patch`. The
+patch always applies to the challenge's frozen `baseline/` (`base` accepts
+only `"baseline"`), never to another patch's result: a submission that builds
+on another carries the whole change from the baseline. The patched tree is
+always written to `candidate/`, which verifier and bench scripts read as in
+the in-place mode; `main` has no `candidate/` directory for such a challenge.
+
+```toml
+[submissions]
+mode = "patch"
+base = "baseline"
+editable = ["answer"]        # paths relative to baseline/
+max_patch_bytes = 262144
+max_tree_bytes = 8388608
+```
+
+Patch mode cannot be combined with `[rust]`, `[haskell]` or `kit = "rust"`:
+the patch gate does not run the Rust or Haskell source policy on the patched
+tree, so such a challenge would build stranger-supplied code with no policy.
+`Spec` validation refuses the combination. No `cb new` option scaffolds a
+patch-mode challenge yet.
+
+### The file
+
+Header lines (`Key: value`), one blank line, free notes, then the diff from
+the first line starting `diff --git `. The file is UTF-8 with no NUL byte.
+
+| Field | Required | Value |
+|---|---|---|
+| `Challenge` | yes | the challenge's slug |
+| `Summary` | yes | 1–120 characters |
+| `Builds-on` | no (default `baseline`) | `baseline` or the id of a landed submission |
+| `Model` | no | 1–200 characters |
+| `Harness` | no | 1–200 characters |
+
+Each key at most once; any other key, a control character in a value, or a
+missing blank line refuses the file.
+
+The id is 3–63 characters of `[a-z0-9-]` and starts with the PR author's
+lower-cased GitHub login and `-` (`ryun1-unrolled-chains`). An id is used
+once: one with a `promotion` entry in `results.jsonl` cannot be submitted
+again, even after its patch was removed.
+
+The diff adds, modifies or deletes regular files (mode `100644`) at canonical
+paths inside `editable`. It may not contain renames, copies, binary patches,
+mode changes, symlinks, submodules (gitlinks), a path with a `.git`
+component, or an added or deleted empty file (diff gives such a file no hunk,
+so give it content or leave it out). Hunks apply exactly: no fuzz, no
+offsets. `materialise` in `crates/cb/src/patch.rs` is the one parser and
+applier: the gate, `cb score`, `cb work --from` and `cb patch` all use it.
+
+Participants:
+
+```sh
+cb work <slug> [--from <id>]       # baseline (or baseline + a landed patch) → work/<slug>/
+# edit work/<slug>/, keep work/ out of git
+cb patch <slug> --id <login>-<name> --summary "..."   # → challenges/<slug>/submissions/<id>.patch
+cb score <slug> --patch challenges/<slug>/submissions/<id>.patch
+```
+
+`cb patch` lists the files the patch carries on stderr (check for stray
+`*~` or `.orig` files), then checks the written file with `materialise` and
+deletes it if that refuses it. With
+`--work <dir>` it needs `--builds-on`. `cb score` on a patch-mode challenge
+needs one of `--patch`, `--id`, `--baseline` or `--submission`.
+
+### Gate rules
+
+`cb gate` reads the PR head only as git objects and runs nothing from it. In
+patch mode it passes `base..head` only if:
+
+1. The diff is exactly one added file, `challenges/<slug>/submissions/<id>.patch`.
+   Any other added, changed or deleted path refuses the PR, so a landed patch
+   can never be modified.
+2. The challenge's status is `open`.
+3. The id is well-formed and starts with `<actor>-`, where `--actor` is the PR
+   author's login. Without `--actor` the ownership check is skipped, so the
+   workflows must pass it on every PR-time gate.
+4. The id has no `promotion` entry in `results.jsonl`.
+5. The file is a regular file (`100644`) of at most `max_patch_bytes`,
+   checked before its contents are read.
+6. The header is well-formed and names this challenge, every path is inside
+   `editable`, the diff applies to `baseline/`, the patched tree is at most
+   `max_tree_bytes`, and it differs from the baseline.
+7. `Builds-on` is `baseline` or a patch landed at the merge-base.
+8. The patched tree differs from every landed patch's tree (compared by tree
+   hash), so a copy of someone else's patch cannot land as a new entry.
+
+On success the gate exports the patched tree to
+`<out>/challenges/<slug>/candidate/` and writes `gate.json` with
+`"mode": "patch"`, the id, the header, `patch_sha` (the file's blob id) and
+`tree`. `cb score --submission <out>` scores it.
+
+### Flow
+
+The patch-mode workflows belong to the public challenges repo and are not in
+this one yet. They run:
+
+```
+fork PR ─▶ Submission: gate --actor <login>, score → score.json (a claim)
+        ─▶ Comment: record --stage pr --gate gate.json --pr <n> --by <login>
+                    if verify passed: land the patch file on main, close the PR
+main    ─▶ Accept (the drain): cb pending; for each id in order:
+                    score --id <id> --against-record twice
+                    record --stage promotion --id <id>
+                    rejected → delete the file named by "remove"
+```
+
+- **Land on verify.** Every submission whose PR-stage verify passes lands on
+  `main`, whether or not it beats the record. A failed verify is recorded
+  (`stage: "pr"`) and the PR stays open for another push. Nothing in the tree
+  changes on promotion: the record is the latest `promoted` entry, which
+  names the id, and `--against-record` rebuilds its tree from the baseline
+  and the patch. There is no revert and no "merge one at a time" rule.
+- **The drain.** `cb pending <slug>` prints `{"pending": [...], "stuck": [...]}`:
+  the landed patches with no `promoted`, `valid_not_promoted` or `rejected`
+  entry at stage `promotion`, in landing order (the commit that first added
+  each file, from `git log`). A patch with three `infra_failed` entries is
+  `stuck`, left for the maintainer. Accept decides `pending` one at a time
+  against the record as it then stands, whatever push triggered it. It must
+  check out full history (`fetch-depth: 0`): on a shallow clone every patch
+  looks added by one commit and the order falls back to the id.
+- **`cb record` in patch mode** prints `{"entry": ..., "remove": ...}`.
+  `remove` is the patch's path when a `promotion` attempt is `rejected`, and
+  `null` otherwise; the workflow deletes that file from `main`. At stage
+  `promotion`, `--by`, `--by-id` and `--pr` default to the latest `pr` entry
+  with the same id and `patch_sha`.
+- **Large jumps** are promoted automatically. A result that clears the bar in
+  both runs is the record, whatever its size; there is no held-for-review
+  status.
+- **Fork PRs.** Comment cannot read the PR from `workflow_run.pull_requests`:
+  GitHub leaves it empty for PRs from forks. It resolves the PR through the
+  API from the run's head repository, branch and SHA (exactly one open PR
+  into `main`), checks it against `gate.json`, and never takes the PR number
+  from an artifact.
+- **Untrusted text.** The header (`Summary`, `Model`, `Harness`,
+  `Builds-on`), the notes and the id are written by strangers, wherever they
+  are shown. `cb comment` passes them through `pipeline::md`, `cb record`
+  cuts them to 200 characters and drops control characters, error messages
+  escape them, and nothing passes them to a shell.
+
 ## Launching a challenge
 
 1. Set `status = "open"` in `challenge.toml`, and get `cb preflight <slug>` to

@@ -1,0 +1,372 @@
+//! Patch mode end to end, through the `cb` binary, in a repo laid out like the public
+//! challenges repo: only `challenges/toy/` (no Cargo workspace, no `kits/`, no `candidates/`).
+
+use serde_json::Value;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const SPEC: &str = r#"[challenge]
+slug = "toy"
+family = "resource"
+direction = "minimise"
+status = "open"
+runner = "ubuntu-24.04"
+
+[submissions]
+mode = "patch"
+base = "baseline"
+editable = ["answer"]
+max_patch_bytes = 4096
+max_tree_bytes = 64
+
+[commands]
+setup = "./setup.sh"
+verify = "./verifier/run"
+score = "./bench/run"
+
+[objective]
+expr = "value"
+min_improvement_bips = 0
+"#;
+
+/// Accepts an answer of at most 100.
+const VERIFY: &str = "#!/usr/bin/env bash\nif [ \"$(cat candidate/answer)\" -le 100 ]; then echo '{\"ok\": true}'; else echo '{\"ok\": false}'; exit 1; fi\n";
+
+/// The answer is the metric (lower is better).
+const BENCH: &str =
+    "#!/usr/bin/env bash\necho \"{\\\"metrics\\\": {\\\"value\\\": $(cat candidate/answer)}}\"\n";
+
+/// The test's temp dir: the repo, outputs, and `TMPDIR` for every child process.
+/// Removed on drop, pass or fail.
+struct Flow {
+    tmp: PathBuf,
+    repo: PathBuf,
+}
+
+impl Drop for Flow {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.tmp);
+    }
+}
+
+impl Flow {
+    fn new() -> Flow {
+        let tmp = std::env::temp_dir().join(format!("cb-it-patch-flow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(tmp.join("tmp")).unwrap();
+        std::fs::write(tmp.join("gitconfig"), "").unwrap();
+        let ch = repo.join("challenges/toy");
+        for (path, body, mode) in [
+            ("challenge.toml", SPEC, 0o644),
+            ("baseline/answer", "50\n", 0o644),
+            ("setup.sh", "#!/usr/bin/env bash\ntrue\n", 0o755),
+            ("verifier/run", VERIFY, 0o755),
+            ("bench/run", BENCH, 0o755),
+        ] {
+            let p = ch.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        // `cb work` writes work/ beside challenges/; participants keep it out of git.
+        std::fs::write(repo.join(".gitignore"), "work/\n").unwrap();
+        let f = Flow { tmp, repo };
+        f.git(&["init", "-q", "-b", "main"]);
+        f.commit("base");
+        f
+    }
+
+    fn out(&self, name: &str) -> PathBuf {
+        self.tmp.join(name)
+    }
+
+    fn env(&self, c: &mut Command) {
+        c.current_dir(&self.repo)
+            .env("TMPDIR", self.tmp.join("tmp"))
+            .env("GIT_CONFIG_GLOBAL", self.tmp.join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t");
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let mut c = Command::new("git");
+        c.args(args);
+        self.env(&mut c);
+        let o = c.output().unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    }
+
+    /// Commits everything on the current branch; returns the commit.
+    fn commit(&self, msg: &str) -> String {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", msg]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_cb"));
+        c.args(args);
+        self.env(&mut c);
+        c.output().unwrap()
+    }
+
+    /// Runs cb, asserts it succeeded, returns its stdout.
+    fn ok(&self, args: &[&str]) -> String {
+        let o = self.run(args);
+        assert!(
+            o.status.success(),
+            "cb {args:?} failed:\n{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8(o.stdout).unwrap()
+    }
+
+    /// Runs cb, asserts it failed cleanly (no panic), returns its stderr.
+    fn refused(&self, args: &[&str]) -> String {
+        let o = self.run(args);
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(!o.status.success(), "cb {args:?} succeeded");
+        assert!(!err.contains("panicked"), "cb {args:?} panicked: {err}");
+        err
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let text = self.ok(args);
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("cb {args:?}: {e}: {text}"))
+    }
+
+    fn file_json(&self, path: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn p(&self, name: &str) -> String {
+        self.out(name).display().to_string()
+    }
+
+    /// `cb work` from the baseline, set the answer, `cb patch`; returns the patch path.
+    fn make_patch(&self, id: &str, answer: &str, summary: &str) -> String {
+        let work = self.ok(&["work", "toy", "--force"]);
+        let work = PathBuf::from(work.trim());
+        std::fs::write(work.join("answer"), answer).unwrap();
+        let path = self.ok(&["patch", "toy", "--id", id, "--summary", summary]);
+        let path = path.trim().to_string();
+        assert!(
+            path.ends_with(&format!("challenges/toy/submissions/{id}.patch")),
+            "{path}"
+        );
+        path
+    }
+
+    /// Commits the patch (already written in the working tree) on branch `name` off main,
+    /// returns to main and returns the PR head.
+    fn pr_branch(&self, name: &str) -> String {
+        self.git(&["checkout", "-q", "-b", name]);
+        let head = self.commit(name);
+        self.git(&["checkout", "-q", "main"]);
+        head
+    }
+
+    fn gate(&self, head: &str, actor: Option<&str>, tag: &str) -> (bool, Value) {
+        let json = self.p(&format!("gate-{tag}.json"));
+        let sub = self.p(&format!("sub-{tag}"));
+        let mut args = vec!["gate", "--base", "main", "--head", head];
+        if let Some(a) = actor {
+            args.extend(["--actor", a]);
+        }
+        args.extend(["--out", &sub, "--json", &json]);
+        let ok = self.run(&args).status.success();
+        (ok, self.file_json(Path::new(&json)))
+    }
+
+    /// Gate (as bob), score and record a PR; returns the record output.
+    fn pr_stage(&self, head: &str, tag: &str, pr: &str) -> Value {
+        let (ok, g) = self.gate(head, Some("bob"), tag);
+        assert!(ok, "{g}");
+        assert_eq!(g["ok"], true, "{g}");
+        assert_eq!(g["mode"], "patch", "{g}");
+        let score = self.p(&format!("score-{tag}.json"));
+        self.ok(&[
+            "score",
+            "toy",
+            "--submission",
+            &self.p(&format!("sub-{tag}")),
+            "--out",
+            &score,
+        ]);
+        self.json(&[
+            "record",
+            "toy",
+            "--stage",
+            "pr",
+            "--gate",
+            &self.p(&format!("gate-{tag}.json")),
+            "--run",
+            &score,
+            "--commit",
+            head,
+            "--by",
+            "bob",
+            "--pr",
+            pr,
+            "--at",
+            "t",
+        ])
+    }
+
+    /// Lands the PR branch's patch on main; returns the landing commit.
+    fn land(&self, branch: &str, id: &str) -> String {
+        let path = format!("challenges/toy/submissions/{id}.patch");
+        self.git(&["checkout", "-q", branch, "--", &path]);
+        self.commit(&format!("land {id}"))
+    }
+
+    fn pending(&self) -> Value {
+        self.json(&["pending", "toy"])
+    }
+
+    /// Scores the landed patch twice against the record and records the promotion.
+    fn promotion(&self, id: &str, commit: &str) -> Value {
+        let (a, b) = (
+            self.p(&format!("{id}-a.json")),
+            self.p(&format!("{id}-b.json")),
+        );
+        for out in [&a, &b] {
+            self.ok(&["score", "toy", "--id", id, "--against-record", "--out", out]);
+        }
+        self.json(&[
+            "record",
+            "toy",
+            "--stage",
+            "promotion",
+            "--id",
+            id,
+            "--run",
+            &a,
+            "--run",
+            &b,
+            "--commit",
+            commit,
+            "--at",
+            "t",
+        ])
+    }
+}
+
+#[test]
+fn patch_flow_from_work_to_record() {
+    let f = Flow::new();
+
+    // 1. The baseline record.
+    let (b1, b2) = (f.p("b1.json"), f.p("b2.json"));
+    for out in [&b1, &b2] {
+        f.ok(&["score", "toy", "--baseline", "--out", out]);
+    }
+    let r = f.json(&[
+        "record", "toy", "--stage", "baseline", "--run", &b1, "--run", &b2, "--commit", "c0",
+        "--by", "baseline", "--at", "t",
+    ]);
+    assert_eq!(r["entry"]["status"], "baseline", "{r}");
+    assert_eq!(r["entry"]["submission"], "baseline", "{r}");
+    f.commit("record baseline");
+
+    // (c) Patch mode has no "score the checkout as it is".
+    let err = f.refused(&["score", "toy", "--out", &f.p("x.json")]);
+    assert!(
+        err.contains("patch mode: give --patch, --id, --baseline or --submission"),
+        "{err}"
+    );
+
+    // 2. Work, edit, patch.
+    f.make_patch("bob-forty", "40\n", "forty");
+
+    // 3. The PR, gated as its author, as nobody and as somebody else.
+    let head = f.pr_branch("pr-1");
+    let (ok, g) = f.gate(&head, None, "no-actor");
+    assert!(ok, "{g}");
+    assert_eq!(g["ok"], true, "{g}");
+    assert_eq!(g["submission"], "bob-forty", "{g}");
+    let (ok, g) = f.gate(&head, Some("mallory"), "mallory");
+    assert!(!ok, "{g}");
+    assert_eq!(g["ok"], false, "{g}");
+    let errors = g["errors"].to_string();
+    assert!(errors.contains("must start with `mallory-`"), "{g}");
+
+    // 4. Score and record the PR.
+    let r = f.pr_stage(&head, "1", "1");
+    assert_eq!(r["entry"]["status"], "valid_claim_better", "{r}");
+    assert_eq!(r["remove"], Value::Null, "{r}");
+    f.commit("record pr 1");
+
+    // 5. Land it: the drain sees it.
+    let landing = f.land("pr-1", "bob-forty");
+    assert_eq!(f.pending()["pending"], serde_json::json!(["bob-forty"]));
+
+    // 6. The drain decides it, crediting the PR's author.
+    let r = f.promotion("bob-forty", &landing);
+    assert_eq!(r["entry"]["status"], "promoted", "{r}");
+    assert_eq!(r["entry"]["by"], "bob", "{r}");
+    assert_eq!(r["entry"]["pr"], 1, "{r}");
+    assert_eq!(r["remove"], Value::Null, "{r}");
+    f.commit("promote bob-forty");
+
+    // 7. Nothing left.
+    assert_eq!(f.pending()["pending"], serde_json::json!([]));
+
+    // 8. A patch the verifier rejects, landed and decided the same way.
+    f.make_patch("bob-bad", "200\n", "too big");
+    let head = f.pr_branch("pr-2");
+    let r = f.pr_stage(&head, "2", "2");
+    assert_eq!(r["entry"]["status"], "rejected", "{r}");
+    assert_eq!(r["remove"], Value::Null, "{r}");
+    f.commit("record pr 2");
+    let landing = f.land("pr-2", "bob-bad");
+    assert_eq!(f.pending()["pending"], serde_json::json!(["bob-bad"]));
+    let r = f.promotion("bob-bad", &landing);
+    assert_eq!(r["entry"]["status"], "rejected", "{r}");
+    assert_eq!(
+        r["remove"], "challenges/toy/submissions/bob-bad.patch",
+        "{r}"
+    );
+    f.git(&["rm", "-q", "challenges/toy/submissions/bob-bad.patch"]);
+    f.commit("reject bob-bad");
+    assert_eq!(f.pending()["pending"], serde_json::json!([]));
+
+    // (b) The decided id cannot come back in a new PR.
+    f.make_patch("bob-bad", "30\n", "again");
+    let head = f.pr_branch("pr-3");
+    let (ok, g) = f.gate(&head, Some("bob"), "3");
+    assert!(!ok, "{g}");
+    assert!(g["errors"].to_string().contains("already used"), "{g}");
+
+    // 9. The feed.
+    let site = f.p("site");
+    f.ok(&[
+        "feed",
+        "--root",
+        "challenges",
+        "--out",
+        &site,
+        "--base-url",
+        "http://x",
+        "--at",
+        "t",
+    ]);
+    assert!(f.out("site/feeds/toy.json").is_file());
+
+    // 10. The builder's internal commands say what is missing.
+    let err = f.refused(&["rank"]);
+    assert!(err.contains("candidates"), "{err}");
+    let err = f.refused(&["site", "--out", &f.p("internal")]);
+    assert!(err.contains("candidates"), "{err}");
+}

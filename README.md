@@ -75,6 +75,10 @@ cargo run -- --help            # list subcommands
 | `cb preflight <slug>` | launch checks: baseline passes, broken variants fail, noise, determinism, peaks |
 | `cb score <slug> --baseline` | build, verify and score the baseline locally |
 | `cb score <slug>` | same for the checkout's editable files |
+| `cb work <slug> [--from <id>]` | patch mode: copy the baseline (or baseline + a landed patch) to `work/<slug>/` |
+| `cb patch <slug> --id <login>-<name> --summary "..."` | patch mode: turn the edits in `work/<slug>/` into `submissions/<id>.patch` |
+| `cb score <slug> --patch <file>` | patch mode: apply a patch to the baseline, verify and score it locally |
+| `cb pending <slug>` | patch mode: landed patches with no verdict yet, in landing order (JSON) |
 
 `gate`, `record`, `comment`, `feed` and `hs-policy` are mainly run by the
 workflows. See `cb <command> --help`.
