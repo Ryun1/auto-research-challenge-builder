@@ -27,6 +27,8 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 mod brief;
+mod challenge;
+mod chart;
 mod config;
 mod data;
 #[cfg(test)]
@@ -903,7 +905,7 @@ pub fn write(
         let Some(page) = c["page"].as_str() else {
             continue;
         };
-        w(page, &challenge_page(c, &cfg, generated_at))?;
+        w(page, &challenge_page(c, &data, &cfg, generated_at))?;
         let pages = submission_pages(c);
         if !pages.is_empty() {
             let dir = out.join(str_of(&c["slug"])).join("s");
@@ -987,19 +989,22 @@ fn hub_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> Strin
     )
 }
 
-/// A challenge's page, until Tasks 8-10: its title and summary; for a research challenge,
-/// today's app on its data; otherwise a link to each submission page.
-fn challenge_page(c: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
+/// A challenge's page: `challenge::challenge_page`; for a research challenge (until Task 10),
+/// its title and summary and today's app on its data. Until Task 9, a link to each
+/// submission page follows.
+fn challenge_page(c: &Value, data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
     use html::{a, el, text, untrusted, Href, Html, Mime};
     let summary = c["summary"].as_str().filter(|s| !s.trim().is_empty());
-    let mut main = el("h1", &[], text(title_of(c)));
-    if let Some(s) = summary {
-        main.push(el("p", &[], text(s)));
-    }
     let research = c["type"] == "research";
+    let mut main;
     if research {
+        main = el("h1", &[], text(title_of(c)));
+        if let Some(s) = summary {
+            main.push(el("p", &[], text(s)));
+        }
         main.push(el("div", &[("id", "app")], Html::default()));
     } else {
+        main = challenge::challenge_page(c, data, cfg);
         let items = submission_pages(c).into_iter().map(|(page, key)| {
             let href = Href::internal(&page, 1);
             el("li", &[], a(href.as_ref(), untrusted(key_label(&key))))

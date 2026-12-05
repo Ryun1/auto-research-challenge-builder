@@ -205,6 +205,74 @@ pub(crate) fn target_text(c: &Value) -> Option<String> {
     Some(format!("{op} {b}{x}"))
 }
 
+/// "+34.18%" / "−2.00%" / "±0.00%" (better-signed: positive means better in the challenge's direction).
+pub(crate) fn gain_text(c: &Value, v: f64, base: f64) -> String {
+    change_text(v, base, c["direction"] == "maximise")
+}
+
+/// The change from `base` to `v` in percent of `|base|`, signed so that `+` is better: up when
+/// `higher_better`, else down. Two decimals, U+2212 for minus, `±0.00%` when it rounds to zero;
+/// `–` when either value is not finite or `base` is 0.
+pub(crate) fn change_text(v: f64, base: f64, higher_better: bool) -> String {
+    if !v.is_finite() || !base.is_finite() || base == 0.0 {
+        return "–".into();
+    }
+    let diff = if higher_better { v - base } else { base - v };
+    let p = diff / base.abs() * 100.0;
+    if !p.is_finite() {
+        return "–".into();
+    }
+    let digits = if p.abs() < 1e6 {
+        fixed(p.abs(), 2)
+    } else {
+        format!("{:.2e}", p.abs())
+    };
+    let sign = if digits.bytes().all(|b| matches!(b, b'0' | b'.')) {
+        "±"
+    } else if p > 0.0 {
+        "+"
+    } else {
+        "−"
+    };
+    format!("{sign}{digits}%")
+}
+
+/// A measured value (`runs[].metrics`): whole numbers as they are (`1852`), fractions at up to
+/// 4 decimals (5 significant digits below 1) with trailing zeros dropped, U+202F between
+/// thousands from 1e6 (`3 383 000 000`), scientific below 1e-9 and from 1e15; `–` when not
+/// finite.
+pub(crate) fn measure_text(v: f64) -> String {
+    if !v.is_finite() {
+        return "–".into();
+    }
+    let a = v.abs();
+    if a != 0.0 && !(SCI_LOW..SCI_HIGH).contains(&a) {
+        return format!("{v:.3e}");
+    }
+    if a >= 1e6 {
+        return grouped(v).replace(',', "\u{202F}");
+    }
+    // At least 4 decimals; below 1, enough for 5 significant digits.
+    let d = if a > 0.0 && a < 1.0 {
+        (4 - a.log10().floor() as i64).clamp(4, 13) as usize
+    } else {
+        4
+    };
+    render(v, Layout::Sig(d))
+}
+
+/// Seconds since 1970-01-01T00:00:00Z of an ISO time [`utc`] understands (in UTC, years
+/// 0000–9999), or None.
+pub(crate) fn epoch(s: &str) -> Option<i64> {
+    utc_parts(s)?;
+    epoch_seconds(s)
+}
+
+/// The UTC (year, month, day) of `t` seconds since 1970-01-01.
+pub(crate) fn ymd(t: i64) -> (i64, i64, i64) {
+    civil_from_days(t.div_euclid(86_400))
+}
+
 /// How an attempt's (stage, status) reads everywhere on the site: (glyph, word, class), the
 /// class naming its colour (`out-<class>`). Lenient on purpose: a status at a stage where the
 /// pipeline does not write it still gets that status's word (`rejected` reads `Rejected on
@@ -485,6 +553,67 @@ mod tests {
         );
         assert_eq!(outcome("", ""), ("?", "Unrecognised", "plain"));
         assert_eq!(outcome("pr", "<b>x</b>"), ("?", "Unrecognised", "plain"));
+    }
+
+    #[test]
+    fn number_formatting_matches_the_old_page() {
+        let speed = json!({"direction": "maximise", "metric": "speedup", "to_beat": 1.6229650533555537,
+                           "min_improvement_bips": 100, "record": {"value": 1.6068960924312412}});
+        assert_eq!(decimals(&speed), 3);
+        assert_eq!(value_text(&speed, Some(1.6068960924312412)), "1.607×");
+        assert_eq!(target_text(&speed).as_deref(), Some("≥ 1.623×"));
+        let mini = json!({"direction": "minimise", "metric": "length", "to_beat": 40.0, "min_improvement_bips": 0,
+                          "baseline": {"value": 41.0}});
+        assert_eq!(target_text(&mini).as_deref(), Some("< 40"));
+        assert_eq!(gain_text(&mini, 40.0, 41.0), "+2.44%");
+        assert_eq!(value_text(&mini, None), "–");
+    }
+
+    #[test]
+    fn changes_and_measures_print_as_the_rules_say() {
+        let maxi = json!({"direction": "maximise"});
+        assert_eq!(gain_text(&maxi, 1.3418, 1.0), "+34.18%");
+        assert_eq!(gain_text(&maxi, 0.98, 1.0), "−2.00%");
+        assert_eq!(gain_text(&maxi, 1.0, 1.0), "±0.00%");
+        assert_eq!(gain_text(&maxi, 1.00001, 1.0), "±0.00%");
+        assert_eq!(gain_text(&maxi, -1.0, -2.0), "+50.00%");
+        assert_eq!(gain_text(&maxi, 1.0, 0.0), "–");
+        assert_eq!(gain_text(&maxi, f64::NAN, 1.0), "–");
+        assert_eq!(gain_text(&maxi, f64::MAX, -f64::MAX), "–");
+        assert_eq!(gain_text(&maxi, 1e300, 1.0), "+1.00e302%");
+        assert_eq!(change_text(1672.0, 1852.0, false), "+9.72%");
+        assert_eq!(change_text(1672.0, 1852.0, true), "−9.72%");
+        for (v, t) in [
+            (1852.0, "1852"),
+            (1.3418, "1.3418"),
+            (1.20005, "1.2001"),
+            (0.5, "0.5"),
+            (0.000123456, "0.00012346"),
+            (999_999.0, "999999"),
+            (3_383_000_000.0, "3\u{202F}383\u{202F}000\u{202F}000"),
+            (-2_500_000.4, "-2\u{202F}500\u{202F}000"),
+            (0.0, "0"),
+            (-0.0, "0"),
+            (1e15, "1.000e15"),
+            (1e-12, "1.000e-12"),
+            (f64::NAN, "–"),
+            (f64::INFINITY, "–"),
+        ] {
+            assert_eq!(measure_text(v), t, "{v}");
+        }
+    }
+
+    #[test]
+    fn epochs_and_dates() {
+        assert_eq!(epoch("1970-01-02T00:00:00Z"), Some(86_400));
+        assert_eq!(
+            epoch("2026-12-04T14:00:00+01:00"),
+            epoch("2026-12-04T13:00:00Z")
+        );
+        assert_eq!(epoch("garbage"), None);
+        assert_eq!(epoch("0000-01-01T00:00:00+01:00"), None);
+        assert_eq!(ymd(epoch("2026-12-05T00:00:00Z").unwrap()), (2026, 12, 5));
+        assert_eq!(ymd(-1), (1969, 12, 31));
     }
 
     #[test]
