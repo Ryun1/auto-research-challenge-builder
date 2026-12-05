@@ -33,9 +33,10 @@ struct Pt {
 struct Series {
     /// The baseline first, then each record (`promoted`), in time order.
     records: Vec<Pt>,
-    /// The newest scored entry of each submission that never became the record.
+    /// Patch mode: the newest scored entry of each submission (id, else commit) that never
+    /// became the record. In place: each scored promotion-stage entry that is not a record.
     tries: Vec<Pt>,
-    /// PR-stage `rejected` entries: (time, title).
+    /// `rejected` entries, PR-stage (patch mode) or promotion-stage (in place): (time, title).
     fails: Vec<(i64, String)>,
     to_beat: Option<f64>,
     /// End of the time axis: `generated_at` (open), else the newest point.
@@ -101,11 +102,18 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
     let mut tries: Vec<(&str, Pt)> = Vec::new();
     let mut fails = Vec::new();
     let patch = is_patch(c);
-    // Patch mode: a claim and its decision share the submission id.
+    // Patch mode: a claim and its decision share the submission id (else, for an entry
+    // without one, its commit).
+    fn key_of(a: &Value) -> &str {
+        match str_of(&a["submission"]) {
+            "" => str_of(&a["commit"]),
+            id => id,
+        }
+    }
     let promoted: Vec<&str> = attempts
         .iter()
         .filter(|a| a["status"] == "promoted")
-        .map(|a| str_of(&a["submission"]))
+        .map(key_of)
         .filter(|k| !k.is_empty())
         .collect();
     // Attempts are newest first: the first scored entry of an id is its newest.
@@ -126,9 +134,10 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
                 }
             }
             "valid_claim_better" | "valid_not_promoted" if patch => {
-                let key = str_of(&a["submission"]);
+                let key = key_of(a);
                 let Some(v) = v else { continue };
-                if key.is_empty() || promoted.contains(&key) || tries.iter().any(|(k, _)| *k == key)
+                if promoted.contains(&key)
+                    || (!key.is_empty() && tries.iter().any(|(k, _)| *k == key))
                 {
                     continue;
                 }
@@ -136,7 +145,7 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
                 let later = attempts
                     .iter()
                     .take_while(|b| !std::ptr::eq(*b, a))
-                    .find(|b| b["submission"] == key && b["stage"] == "promotion");
+                    .find(|b| !key.is_empty() && key_of(b) == key && b["stage"] == "promotion");
                 let word =
                     later.map_or(word, |b| num::outcome("promotion", str_of(&b["status"])).1);
                 tries.push((
@@ -151,6 +160,15 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
             // Patch mode: failed PR checks; in place: rejections on main.
             "rejected" if (stage == "promotion") != patch => {
                 fails.push((t, point_title(c, word, None, a)));
+            }
+            "rejected" | "infra_failed" => {}
+            // In place: every other scored decision on main (e.g. a merge that did not clear
+            // the bar and was reverted), one dot per entry: its main commit is its own.
+            _ if !patch && stage == "promotion" => {
+                if let Some(v) = v {
+                    let title = point_title(c, word, Some(v), a);
+                    tries.push(("", Pt { t, v, title }));
+                }
             }
             _ => {}
         }
@@ -1146,12 +1164,43 @@ mod tests {
                     Value::Null,
                     6,
                 ),
+                // merged, scored, not a record (then reverted): decisions on main, one dot each
+                row(
+                    "2026-12-04T02:00:00Z",
+                    "promotion",
+                    "valid_not_promoted",
+                    json!(1.15),
+                    7,
+                ),
+                row(
+                    "2026-12-04T03:00:00Z",
+                    "promotion",
+                    "valid_not_promoted",
+                    json!(1.15),
+                    8,
+                ),
+                row(
+                    "2026-12-04T04:00:00Z",
+                    "promotion",
+                    "infra_failed",
+                    json!(1.5),
+                    9,
+                ),
             ],
         );
         c["submission_mode"] = json!("inplace");
+        let decisions = c["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["stage"] == "promotion" && a["status"] == "valid_not_promoted")
+            .count();
         let s = check(&c);
         let w = &s[0];
-        assert_eq!(count(w, "pt pt-try"), 0, "{w}");
+        assert_eq!(count(w, "pt pt-try"), decisions, "{w}");
+        assert!(w.contains("Valid, not a record: 1.1500, 7aaaaaa, 2026-12-04 02:00 UTC"));
+        assert!(w.contains("Valid, not a record: 1.1500, 8aaaaaa,"));
+        assert!(!w.contains("1.2100") && !w.contains("1.1000") && !w.contains("1.5000"));
         assert_eq!(count(w, "pt pt-rec"), 1);
         assert!(w.contains("rejected on main") && !w.contains("failed checks"));
         assert!(
@@ -1196,6 +1245,57 @@ mod tests {
         assert_eq!(count(&s[0], "pt pt-try"), 1);
         assert!(s[0].contains("Claims a record: 1.2500, b,") && !s[0].contains("1.2100"));
         assert!(!summary(&p).unwrap().contains("PR checks"));
+        // a claim without a submission id falls back to its commit: drawn once, not dropped
+        let mut p = p;
+        let mut orphan = att(
+            "2026-12-03T05:00:00Z",
+            "pr",
+            "valid_claim_better",
+            json!(1.27),
+            "",
+        );
+        orphan["commit"] = json!(commit(0xc));
+        let mut twice = orphan.clone();
+        twice["at"] = json!("2026-12-03T04:00:00Z");
+        let rows = p["attempts"].as_array_mut().unwrap();
+        rows.insert(0, twice);
+        rows.insert(0, orphan);
+        let s = check(&p);
+        assert_eq!(count(&s[0], "pt pt-try"), 2, "{}", s[0]);
+        assert!(s[0].contains("Claims a record: 1.2700, caaaaaa, 2026-12-03 05:00 UTC"));
+    }
+
+    /// A missing or unknown `submission_mode` reads as in place.
+    #[test]
+    fn an_unknown_mode_is_in_place() {
+        for mode in [None, Some(json!("weird")), Some(json!(7))] {
+            let mut c = ch(
+                "maximise",
+                json!(1.0),
+                json!(1.3),
+                vec![
+                    base_entry(json!(1.0)),
+                    att(
+                        "2026-12-02T00:00:00Z",
+                        "pr",
+                        "valid_claim_better",
+                        json!(1.2),
+                        "a",
+                    ),
+                    att("2026-12-02T01:00:00Z", "pr", "rejected", Value::Null, "b"),
+                ],
+            );
+            match mode {
+                None => {
+                    c.as_object_mut().unwrap().remove("submission_mode");
+                }
+                Some(m) => c["submission_mode"] = m,
+            }
+            let s = check(&c);
+            assert_eq!(count(&s[0], "pt pt-try"), 0);
+            assert!(!s[0].contains("failed checks") && !s[0].contains("<g class=\"fails\""));
+            assert!(summary(&c).unwrap().ends_with("only decisions on main."));
+        }
     }
 
     #[test]
