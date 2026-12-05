@@ -1219,6 +1219,28 @@ mod tests {
         );
     }
 
+    /// A fresh UPLC scaffold lists every file the kit marks as toy text.
+    #[test]
+    fn a_fresh_uplc_scaffold_lists_its_toy_files() {
+        let root = crate::paths::scratch("ph-uplc");
+        let dir = scaffold(&root, "toy-uplc", "resource", Some("uplc")).unwrap();
+        let p = kit_placeholders(&dir);
+        for f in [
+            "README.md",
+            "THREAT_MODEL.md",
+            "PROMPT.md",
+            "SUBMITTING.md",
+            "context.toml",
+            "judge/wrapper/wrapper.uplc",
+            "judge/differential/run-ci.sh",
+            "judge/differential/sample/base-case-a.uplc",
+            "judge/differential/sample/base-case-e.uplc",
+        ] {
+            assert!(p.iter().any(|x| x == f), "{f} not listed: {p:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Toy text left in an `open` challenge fails preflight; while it is a draft it warns.
     #[test]
     fn kit_placeholders_fail_an_open_challenge() {

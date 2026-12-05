@@ -20,7 +20,11 @@ marker KIT-TOY in square brackets; so do the toy's wrapper
 `judge/differential/sample/`. `cb preflight` (from `cb` 0.2.0) goes by that
 marker alone: it lists every one of those files that still carries it, as a
 warning while the challenge's `status` is `draft` and as a failure once it
-is `open`.
+is `open`. The kit's own tests do not use the marker: `judge/harness/tests/toy.rs`
+pins the toy program by its bytes (`baseline/` and `reference/` must hold
+BASE), and is replaced with the adapter; the differential's test checks
+`programs/` and `toy-cases.json` against the toy only while they keep the
+toy's six program names and case ids `a` to `e`.
 [KIT-TOY]
 
 ## Layout
@@ -245,7 +249,9 @@ So `fee_ratio` is 1.2727253149616768 and `exec_fee_ratio`
 `fits_tx` reports whether the costliest case fits one transaction (at most
 10,000,000,000 cpu and 16,500,000 mem); it does not rank. When the
 reference's costliest case fits and the candidate's does not, `bench`
-rejects the candidate (`exceeds-tx-limits`, exit 1): a script no transaction
+rejects the candidate (exit 1, `exceeds-tx-limits: the candidate's largest
+workload case (cpu C, mem M) does not fit in one mainnet transaction (cpu
+10000000000, mem 16500000); the reference's does`): a script no transaction
 can run is not a record. If the reference does not fit either, `fits_tx` is
 only reported.
 
@@ -254,12 +260,15 @@ only reported.
 Every entry point prints exactly one JSON object on stdout; diagnostics go to
 stderr. `verifier/run` and `bench/run` run from the challenge directory, read
 `candidate/program.flat.hex` (and `bench` `reference/program.flat.hex`) and
-`CB_SEED`. They run the judge and wait for it: if it is killed by a signal
-(a stack overflow aborts it; the kernel can kill it), they print the
-candidate's failure with code `judge-died` and exit 1. Every judge binary
-also caps its live heap at 4 GiB; past the cap it prints the candidate's
-failure with code `memory-limit` and exits 1. See `THREAT_MODEL.md`,
-"Memory and death".
+`CB_SEED`. They run the judge and wait for it: if it is killed by any
+signal, they print the candidate's failure, `judge-died: the judge was
+killed by signal N while running the program`, and exit 1. `verify`, `bench`
+and `uplc-judge` also cap their live heap at 4 GiB
+(`uplc_kit::memory::MEMORY_CAP`; `wrapper-cases` evaluates nothing and has
+none); past the cap they print `memory-limit: the judge went over its memory
+cap (4 GiB of live heap) running the program` (as verify's `detail`,
+bench's `error`, or `uplc-judge`'s `"refusal": "memory-limit"`) and exit 1.
+See `THREAT_MODEL.md`, "Memory and death".
 
 Verify and bench name a case `<class>[i]`: the i-th case of that class in
 the adapter's order, counted from 0 (`salted[3]` is the fourth salted
@@ -276,8 +285,8 @@ drain retries.
 | Entry point | Output |
 |---|---|
 | `setup.sh` | `{"ok": true, "judge": "<16-hex key>", "cached": bool, "secs": n}`, or `{"ok": false, "detail": …}` with exit 1 |
-| `verifier/run` | Exit 0: `{"ok": true, "detail": "N cases passed: <class> n, …", "cases": N}` (the toy: `"38 cases passed: edge 5, salted 32, malformed 1"`, 38 [KIT-TOY]). Exit 1, the candidate failed: `{"ok": false, "detail": "<class>[i]: expected …, got …", "cases": N}`, `{"ok": false, "detail": "program refused (<code>): …"}`, `{"ok": false, "detail": "cannot read candidate/program.flat.hex"}` or `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`. Exit 2, the judge or its environment: `{"ok": false, "infra": true, "detail": …}` (a missing or bad `CB_SEED`, the cost model, a case argument past a node limit, a time limit before the first case, a judge fault) |
-| `bench/run` | Exit 0: `{"metrics": {"fee_ratio", "exec_fee_ratio", "ref_script_fee_lovelace", "cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "fits_tx", "fidelity_wrapper_fee", "fidelity_wrapper_exec_fee"[, "fidelity_wrapper_error"]}, "n", "reference": {"cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "ref_script_fee_lovelace"}}`. Exit 1: `{"error": "workload[i]: …" \| "program refused (<code>): …" \| "time limit exceeded at workload[i]" \| …}`. Exit 2: `{"error": …, "infra": true}` (a missing or bad `CB_SEED`, the cost model, or a reference that is missing, refused, wrong or over its time limit). A missing candidate is exit 1, `cannot read candidate/program.flat.hex` |
+| `verifier/run` | Exit 0: `{"ok": true, "detail": "N cases passed: <class> n, …", "cases": N}` (the toy: `"38 cases passed: edge 5, salted 32, malformed 1"`, 38 [KIT-TOY]). Exit 1, the candidate failed: `{"ok": false, "detail": "<class>[i]: expected …, got …", "cases": N}`, `{"ok": false, "detail": "program refused (<code>): …"}`, `{"ok": false, "detail": "cannot read candidate/program.flat.hex"}` `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`, `{"ok": false, "detail": "memory-limit: …"}` or `{"ok": false, "detail": "judge-died: …"}`. Exit 2, the judge or its environment: `{"ok": false, "infra": true, "detail": …}` (a missing or bad `CB_SEED`, the cost model, a case argument past a node limit, a time limit before the first case, a judge fault) |
+| `bench/run` | Exit 0: `{"metrics": {"fee_ratio", "exec_fee_ratio", "ref_script_fee_lovelace", "cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "fits_tx", "fidelity_wrapper_fee", "fidelity_wrapper_exec_fee"[, "fidelity_wrapper_error"]}, "n", "reference": {"cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "ref_script_fee_lovelace"}}`. Exit 1: `{"error": "workload[i]: …" \| "program refused (<code>): …" \| "time limit exceeded at workload[i]" \| "exceeds-tx-limits: …" \| "memory-limit: …" \| "judge-died: …" \| …}`. Exit 2: `{"error": …, "infra": true}` (a missing or bad `CB_SEED`, the cost model, or a reference that is missing, refused, wrong or over its time limit). A missing candidate is exit 1, `cannot read candidate/program.flat.hex` |
 | `judge/bin/uplc-judge version` | `{"kit": "uplc", "uplc_crate": "1.1.24", "protocol_major": 11, "plutus_v3_params": 350, "plutus_v3_sha256": …}` |
 | `judge/bin/uplc-judge check F` | `{"ok": true, "script_bytes", "version"}`, or `{"ok": false, "refusal": <code>, "detail"}` with exit 1 |
 | `judge/bin/uplc-judge eval --program F --cases C [--wrapper W]` | `{"ok", "script_bytes", "version", "cap", "cases": [{"id", "result", "cpu", "mem", "fee_lovelace"}], "summary": {"n", "errors", "cpu_mean", "cpu_max", "mem_mean", "mem_max", "fee_mean_lovelace", "ref_script_fee_lovelace", "total_fee_mean_lovelace", "fits_tx"}}`. Past a time limit: `{"ok": false, "refusal": "time-limit", "detail": "time limit exceeded at case <id>"}`, exit 1 |
