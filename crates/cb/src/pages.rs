@@ -36,7 +36,7 @@ mod art;
 mod brief;
 mod challenge;
 mod chart;
-mod config;
+pub(crate) mod config;
 mod data;
 #[cfg(test)]
 pub(crate) mod fixture;
@@ -51,6 +51,7 @@ mod people;
 mod prompt;
 #[cfg(test)]
 mod script_check;
+mod submission;
 
 pub const SITE_SCHEMA_VERSION: u32 = 2;
 const STYLE: &str = include_str!("../assets/site/style.css");
@@ -1157,6 +1158,7 @@ pub fn write(
     // The accent colours from site.toml, as a style sheet: the pages carry no <style>.
     let (light, dark) = cfg.accents();
     w(layout::ACCENT, &html::accent_css(light, dark))?;
+    w(layout::FAVICON, &html::favicon_svg(light))?;
     // Shipped until the site was split into pages; an old copy must not linger.
     let _ = std::fs::remove_file(out.join("assets/app.js"));
     // Rewritten whole each build: a diff whose row left the page goes too.
@@ -1196,6 +1198,33 @@ pub fn write(
             continue;
         };
         w(page, &challenge_page(c, &data, &cfg, generated_at, &base))?;
+        // A page per record's diff (`<slug>/s/<key>.html`), which the records table links:
+        // from the newest promoted attempt naming it.
+        let slug = str_of(&c["slug"]);
+        let mut done: Vec<&str> = Vec::new();
+        for a in c["attempts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|a| a["status"] == "promoted")
+        {
+            let Some(diff) = a["diff"].as_str() else {
+                continue;
+            };
+            if done.contains(&diff) {
+                continue;
+            }
+            done.push(diff);
+            let (Some(rel), Some((_, text))) = (
+                submission::page_path(slug, diff),
+                patches.iter().find(|(p, _)| p == diff),
+            ) else {
+                continue;
+            };
+            let dir = out.join(slug).join("s");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            w(&rel, &submission_doc(c, a, text, &data, &cfg, generated_at))?;
+        }
     }
     std::fs::create_dir_all(out.join("join")).map_err(|e| format!("join: {e}"))?;
     w("join/index.html", &join_doc(&data, &cfg, generated_at))?;
@@ -1221,6 +1250,37 @@ pub fn write(
         ));
     }
     Ok(())
+}
+
+fn submission_doc(
+    c: &Value,
+    a: &Value,
+    patch: &str,
+    data: &Value,
+    cfg: &config::SiteConfig,
+    generated_at: &str,
+) -> String {
+    let menu = layout::menu_items(data, cfg, submission::DEPTH);
+    let id = a["submission"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("submission");
+    // The summary is the submitter's: shown in the page, never put in an attribute.
+    let description = None;
+    layout::page(
+        &layout::Shell {
+            cfg,
+            menu: &menu,
+            depth: submission::DEPTH,
+            title: format!("{id} · {}", data::display_name(c)),
+            description,
+            scripts: &[],
+            data: None,
+            alternates: Vec::new(),
+            generated_at: generated_at.to_string(),
+        },
+        submission::submission_page(c, a, patch, cfg),
+    )
 }
 
 /// A challenge's title: its candidate or README title, else its slug.
@@ -1388,8 +1448,9 @@ mod tests {
 
     #[test]
     fn assets_stay_within_their_byte_budget() {
-        // 32 KiB: the redesign's cards, menu, art and terminal on top of every page's rules.
-        assert!(STYLE.len() <= 32 * 1024, "style.css {}", STYLE.len());
+        // 36 KiB: the redesign's cards, menu, art and terminal, the hero board, avatars and
+        // the submission page on top of every page's rules.
+        assert!(STYLE.len() <= 36 * 1024, "style.css {}", STYLE.len());
         // The one web font, Instrument Sans (wght 400–700, wdth 75–100): 57 236 bytes.
         assert!(
             FONT.len() <= 60 * 1024,
@@ -2373,7 +2434,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["plutus-slh-dsa", "zkposp-guest-cycles"]
         );
-        assert_eq!(d["activity"].as_array().unwrap().len(), 15);
+        // One row per submission that was not refused: the fixture has eight.
+        assert_eq!(d["activity"].as_array().unwrap().len(), 8);
+        assert!(d["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] != "rejected" && r["status"] != "infra_failed"));
         assert_eq!(d["activity"][0]["submission"], "heidi-flat-chains"); // entry 22, newest
         assert!(d["activity"][0].get("page").is_none());
         let c = &d["challenges"][0];

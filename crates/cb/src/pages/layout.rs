@@ -25,6 +25,8 @@ const STYLESHEET: &str = "assets/style.css";
 /// The site's accent colours, written by `pages::write` from `site.toml`; after `style.css`.
 pub(crate) const ACCENT: &str = "assets/accent.css";
 const FONT: &str = "assets/instrument-sans.woff2";
+/// The site's icon, written by `pages::write` in the site's accent (`html::favicon_svg`).
+pub(crate) const FAVICON: &str = "assets/favicon.svg";
 /// The scripts every page (but `404.html`) loads, in this order.
 const LIB_JS: &str = "assets/lib.js";
 const ENHANCE_JS: &str = "assets/enhance.js";
@@ -79,7 +81,6 @@ fn head(cfg: &SiteConfig, title: &str, description: &str, extra: Html) -> Html {
             meta(&[("name", "color-scheme"), ("content", "light dark")]),
             meta(&[("name", "description"), ("content", description)]),
             el("title", &[], t),
-            blank_icon(),
             extra,
         ]),
     )
@@ -352,6 +353,7 @@ fn document(head: Html, body_attrs: &[(&'static str, &str)], body: Html) -> Stri
 pub(crate) fn page(shell: &Shell, main: Html) -> String {
     let d = shell.depth;
     let mut extra = Html::concat([
+        link(LinkRel::Icon, &Href::asset(FAVICON, d)),
         link(LinkRel::FontPreload, &Href::asset(FONT, d)),
         link(LinkRel::Stylesheet, &Href::asset(STYLESHEET, d)),
         link(LinkRel::Stylesheet, &Href::asset(ACCENT, d)),
@@ -390,7 +392,10 @@ pub(crate) fn page(shell: &Shell, main: Html) -> String {
 pub(crate) fn not_found(cfg: &SiteConfig, base_url: &str, generated_at: &str) -> String {
     let nav = Nav::absolute(base_url);
     let data = Href::absolute(base_url, "challenges.json");
-    let mut extra = Html::default();
+    let mut extra = match Href::absolute_asset(base_url, FAVICON) {
+        Some(icon) => link(LinkRel::Icon, &icon),
+        None => blank_icon(),
+    };
     // Served at any depth: the style sheet is linked absolutely (its font is relative to it).
     for sheet in [STYLESHEET, ACCENT] {
         if let Some(css) = Href::absolute_asset(base_url, sheet) {
@@ -579,6 +584,25 @@ pub(crate) fn check_links(out: &Path, base_url: &str) -> Vec<String> {
         Ok(b) => b,
         Err(e) => return vec![e],
     };
+    // The `[[links]]` URLs challenges.json lists: the only other https links a page may make.
+    let external: Vec<String> = std::fs::read_to_string(out.join("challenges.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .map(|d| {
+            d["challenges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|c| {
+                    c["display"]["links"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .filter_map(|l| l["url"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     let rel_of = |f: &Path| {
         f.strip_prefix(out)
             .unwrap()
@@ -628,6 +652,24 @@ pub(crate) fn check_links(out: &Path, base_url: &str) -> Vec<String> {
                 }
                 None
             } else if url == "data:," {
+                None
+            } else if let Some(rest) = url.strip_prefix(super::html::AVATARS) {
+                // An avatar: a login by `Href::user`'s rule, then `?s=<digits>`, as `src`
+                // (an `<img>`) or `href` (an SVG `<image>`).
+                let ok = rest.split_once("?s=").is_some_and(|(login, px)| {
+                    super::html::Href::user(login).is_some()
+                        && !px.is_empty()
+                        && px.bytes().all(|b| b.is_ascii_digit())
+                });
+                if !ok {
+                    say(bad("not an avatar Href::avatar makes"));
+                }
+                None
+            } else if attr == "href" && external.iter().any(|e| e == url) {
+                // A `[[links]]` link from context.toml, as challenges.json lists it.
+                if !super::config::is_external(url) {
+                    say(bad("not a link config::is_external accepts"));
+                }
                 None
             } else if url.starts_with("https://github.com/") {
                 // The rule `site.toml` links are loaded with.
@@ -1493,7 +1535,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_has_every_landmark_and_no_third_party_request() {
+    fn the_shell_has_every_landmark_and_only_github_avatars_from_elsewhere() {
         let (out, _) = fixture_site("shell");
         assert_eq!(policy_problems(&out), Vec::<String>::new());
         for f in walk_html(&out) {
@@ -1529,8 +1571,16 @@ mod tests {
                     );
                     continue;
                 }
+                // The policy itself names the avatar host.
+                if url.starts_with("default-src 'none';") {
+                    continue;
+                }
                 assert!(
-                    url.starts_with("https://github.com/") || url.starts_with(PQ_BASE),
+                    // GitHub links, the site itself, and GitHub's avatars (the one other
+                    // origin a page loads from).
+                    url.starts_with("https://github.com/")
+                        || url.starts_with(PQ_BASE)
+                        || url.starts_with(super::super::html::AVATARS),
                     "{name}: {}",
                     &url[..url.find('"').unwrap()]
                 );
@@ -1791,18 +1841,31 @@ mod tests {
     }
 
     #[test]
-    fn no_submission_pages_are_written() {
-        let (out, d) = fixture_site("no-submission-pages");
-        let subs: Vec<PathBuf> = walk_html(&out)
-            .into_iter()
-            .filter(|p| p.parent().is_some_and(|d| d.ends_with("s")))
+    fn a_page_per_diff_is_written() {
+        let (out, d) = fixture_site("submission-pages");
+        // One page per diff the build wrote, beside its raw patch.
+        // One page per record's diff, beside its raw patch: the pages the records table links.
+        let diffs: Vec<String> = d["challenges"][0]["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["status"] == "promoted")
+            .filter_map(|a| a["diff"].as_str())
+            .filter_map(|p| p.strip_prefix("diffs/aiken-lms/")?.strip_suffix(".patch"))
+            .map(str::to_string)
             .collect();
-        assert_eq!(subs, Vec::<PathBuf>::new());
-        assert!(!out.join("aiken-lms/s").exists());
+        assert!(!diffs.is_empty());
+        for key in &diffs {
+            let page = out.join(format!("aiken-lms/s/{key}.html"));
+            let t = std::fs::read_to_string(&page).unwrap_or_else(|_| panic!("{key}"));
+            assert!(t.contains("id=\"patch\""), "{key}");
+            assert!(
+                t.contains(&format!("href=\"../../diffs/aiken-lms/{key}.patch\"")),
+                "{key}"
+            );
+        }
         assert_eq!(check_links(&out, PQ_BASE), Vec::<String>::new());
         assert_eq!(d["site_schema_version"], 2);
-        // The raw patches stay.
-        assert!(out.join("diffs/aiken-lms/heidi-flat-chains.patch").exists());
     }
 
     #[test]
