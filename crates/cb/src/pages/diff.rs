@@ -14,8 +14,13 @@
 //! `MAX_LINE_CHARS` characters (at a character boundary). The HTML is capped too:
 //! `NOTES_BYTES`, `LIST_BYTES` and `BODY_BYTES` (rendering stops at the first line, file or
 //! list entry past its budget, so each overshoots by at most one item). Since `visible` makes at
-//! most 46 bytes per character, the notes and diff of one page stay under about 1.85 MB
+//! most 46 bytes per character, the notes and diff of one page stay under about 1.81 MB
 //! whatever the input. A cut is always said in the page text.
+//!
+//! A `\r` is never dropped from a changed or context line: it is file content, and `visible`
+//! marks it, so `-y` and `+y\r` read differently. A file with any such line says
+//! `CRLF line endings in this change` in its summary. Only header and `@@` lines lose a
+//! trailing `\r` (for parsing).
 //!
 //! The +n/−n counts are of the whole file, lines not rendered included: every `+` and `-`
 //! line inside a hunk, never a `+++`/`---` file header. A hunk's lines are told apart by
@@ -47,11 +52,34 @@ const BODY_BYTES: usize = 1_200_000;
 
 const DIFF_GIT: &str = "diff --git ";
 
-/// Lines split on `\n`, without one trailing `\r` each (a CRLF ending; a `\r` anywhere else is
-/// kept and shown as a mark). A final newline ends the last line rather than starting one.
+/// Lines split on `\n`, every other character kept (a `\r` is shown as a mark). A final
+/// newline ends the last line rather than starting one.
 fn lines(s: &str) -> impl Iterator<Item = &str> {
     s.split_terminator('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+}
+
+/// The marker `pages::cap_patch` appends to a text it cut: the whole text then ends with
+/// `\n[diff cut at <MAX_PATCH KiB> KiB of <n> KiB]\n`, `n` ≥ that size, after at most
+/// `MAX_PATCH` bytes that end a line (or are one line of nearly `MAX_PATCH` bytes). Only that
+/// exact final line counts; the same words anywhere else are content.
+fn was_cut(text: &str) -> bool {
+    let cap = super::MAX_PATCH / 1024;
+    let Some(rest) = text.strip_suffix(" KiB]\n") else {
+        return false;
+    };
+    let Some((head, total)) = rest.rsplit_once(" KiB of ") else {
+        return false;
+    };
+    let Some(kept) = head.strip_suffix(&format!("\n[diff cut at {cap}")) else {
+        return false;
+    };
+    !total.is_empty()
+        && total.bytes().all(|b| b.is_ascii_digit())
+        && total.parse::<usize>().is_ok_and(|n| n >= cap)
+        && kept.len() <= super::MAX_PATCH
+        // `cap_patch` cuts after a whole line, or (no newline at all) at a character boundary
+        // within 4 bytes of the cap.
+        && (kept.ends_with('\n') || (!kept.contains('\n') && kept.len() + 4 > super::MAX_PATCH))
 }
 
 /// `n` and a noun, singular for one.
@@ -173,6 +201,8 @@ struct File<'a> {
     add: usize,
     del: usize,
     binary: bool,
+    /// A changed or context line of it ends in `\r`.
+    crlf: bool,
     /// Its section is on the page (it started before a cap was reached).
     shown: bool,
 }
@@ -225,6 +255,7 @@ impl<'a> Scan<'a> {
                 add: 0,
                 del: 0,
                 binary: false,
+                crlf: false,
                 shown: false,
             });
             return Kind::Meta;
@@ -235,6 +266,7 @@ impl<'a> Scan<'a> {
                 add: 0,
                 del: 0,
                 binary: false,
+                crlf: false,
                 shown: false,
             });
         }
@@ -364,6 +396,9 @@ fn section(i: usize, f: &File, pre: Html) -> Html {
     let mut summary = path_html(f);
     summary.push(text(" "));
     summary.push(stat_html(f));
+    if f.crlf {
+        summary.push(text(" (CRLF line endings in this change)"));
+    }
     let mut body = el("summary", &[], summary);
     body.push(el("pre", &[("class", "diff")], pre));
     el(
@@ -384,9 +419,21 @@ pub(crate) fn render_diff(diff: &str) -> Html {
     let (mut rendered, mut cut) = (0, false);
     for l in lines(diff) {
         let before = scan.files.len();
-        let kind = scan.line(l);
+        // Headers parse without a trailing `\r`; a changed or context line keeps it (content).
+        let kind = scan.line(l.strip_suffix('\r').unwrap_or(l));
         if kind == Kind::Skip {
             continue;
+        }
+        let content = matches!(kind, Kind::Add | Kind::Del | Kind::Ctx);
+        let l = if content {
+            l
+        } else {
+            l.strip_suffix('\r').unwrap_or(l)
+        };
+        if content && l.ends_with('\r') {
+            if let Some(f) = scan.files.last_mut() {
+                f.crlf = true;
+            }
         }
         if scan.files.len() != before {
             if let Some(i) = open.take() {
@@ -434,8 +481,16 @@ pub(crate) fn render_diff(diff: &str) -> Html {
         "p",
         &[("class", "diff-total")],
         text(&format!(
-            "{}: +{add} \u{2212}{del} lines, counted over the whole patch.",
-            count(files.len(), "file", "files")
+            "{}: +{add} \u{2212}{del} lines, counted over {}.",
+            count(files.len(), "file", "files"),
+            if was_cut(diff) {
+                format!(
+                    "the first {} KiB; the patch was cut",
+                    super::MAX_PATCH / 1024
+                )
+            } else {
+                "the whole patch".to_string()
+            }
         )),
     );
     let mut list = Html::default();
@@ -724,15 +779,21 @@ mod tests {
             listed(h.as_str()),
             [("(lines before the first file header)".to_string(), 1, 1)]
         );
-        // CRLF endings are line endings; a lone \r is shown.
+        // A header or `@@` line loses a trailing \r; a changed line keeps every \r, marked.
         let h = render_diff("diff --git a/x b/x\r\n@@ -1 +1 @@\r\n-a\r\n+b\rc\r\n");
-        assert!(h.as_str().contains("<span class=\"dl dl-del\">-a</span>"));
-        assert!(h.as_str().contains(
-            "<span class=\"dl dl-add\">+b<span class=\"inv\" title=\"U+000D\">U+000D</span>c</span>"
-        ));
+        let cr = "<span class=\"inv\" title=\"U+000D\">U+000D</span>";
+        assert!(h
+            .as_str()
+            .contains(&format!("<span class=\"dl dl-del\">-a{cr}</span>")));
+        assert!(h
+            .as_str()
+            .contains(&format!("<span class=\"dl dl-add\">+b{cr}c{cr}</span>")));
+        assert!(h
+            .as_str()
+            .contains("<span class=\"dl dl-hunk\">@@ -1 +1 @@</span>"));
         assert_eq!(listed(h.as_str()), [("x".to_string(), 1, 1)]);
-        assert_eq!(h.as_str().matches("U+000D").count(), 2);
-        // `\ No newline at end of file`, inside and after a hunk.
+        assert_eq!(h.as_str().matches("U+000D").count(), 6); // 3 marks, title and text each
+                                                             // `\ No newline at end of file`, inside and after a hunk.
         let h = render_diff("diff --git a/x b/x\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n");
         assert_eq!(
             h.as_str()
@@ -1005,5 +1066,100 @@ mod tests {
             "<section id=\"diff\"><h2>The change</h2><p class=\"empty\">No patch file on main.</p></section>"
         );
         assert_eq!(html::dropped_attrs(), 0);
+    }
+
+    #[test]
+    fn a_carriage_return_in_a_changed_line_is_shown_and_the_file_is_tagged() {
+        let tag = "(CRLF line endings in this change)";
+        let cr = "<span class=\"inv\" title=\"U+000D\">U+000D</span>";
+        let h = render_diff(
+            "diff --git a/x b/x\n@@ -1 +1 @@\n-y\n+y\r\ndiff --git a/z b/z\n@@ -1 +1 @@\n-a\n+b\n",
+        );
+        let h = h.as_str();
+        assert!(h.contains("<span class=\"dl dl-del\">-y</span>"));
+        assert!(h.contains(&format!("<span class=\"dl dl-add\">+y{cr}</span>")));
+        assert_eq!(h.matches(tag).count(), 1);
+        let x = h.find("id=\"f0\"").unwrap();
+        let z = h.find("id=\"f1\"").unwrap();
+        assert!(h[x..z].contains(tag) && !h[z..].contains(tag));
+        // A context line's \r is content too; a whole CRLF file is marked line by line.
+        let h = render_diff(
+            "diff --git a/w b/w\r\n--- a/w\r\n+++ b/w\r\n@@ -1,2 +1,2 @@\r\n k\r\n-a\r\n+b\r\n",
+        );
+        let h = h.as_str();
+        assert!(h.contains(&format!("<span class=\"dl dl-ctx\"> k{cr}</span>")));
+        assert!(h.contains("<span class=\"dl dl-meta\">+++ b/w</span>") && h.contains(tag));
+        assert_eq!(listed(h), [("w".to_string(), 1, 1)]);
+        assert!(!render_diff("diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n")
+            .as_str()
+            .contains(tag));
+        assert_eq!(html::dropped_attrs(), 0);
+    }
+
+    #[test]
+    fn absurd_hunk_counts_stay_in_their_own_file() {
+        let d = format!(
+            "diff --git a/a b/a\n@@ -1,99999999999999999999 +1 @@\n-x\n+y\n+z\n\
+             diff --git a/b b/b\n@@ -1,{max} +1,{max} @@\n-p\n ctx\n\
+             diff --git a/c b/c\n@@ -1,500 +1,500 @@\n+only\n\
+             diff --git a/d b/d\n@@ -1 +1 @@\n-1\n+2\n",
+            max = usize::MAX
+        );
+        let h = render_diff(&d);
+        assert_eq!(
+            listed(h.as_str()),
+            [
+                ("a".to_string(), 2, 1),
+                ("b".to_string(), 0, 1),
+                ("c".to_string(), 1, 0),
+                ("d".to_string(), 1, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn counts_say_when_the_patch_was_cut() {
+        let cap = super::super::MAX_PATCH / 1024;
+        let body = "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n";
+        let cut = format!("{body}\n[diff cut at {cap} KiB of 900 KiB]\n");
+        let said = format!("counted over the first {cap} KiB; the patch was cut.");
+        assert!(render_diff(&cut).as_str().contains(&said));
+        // The same words anywhere but the exact final line are content.
+        for text in [
+            format!("{body}\n[diff cut at {cap} KiB of 900 KiB]\n+more\n"),
+            format!("{body}\n[diff cut at {cap} KiB of 900 KiB]"),
+            format!("{body}\n[diff cut at {cap} KiB of 3 KiB]\n"),
+            format!("{body}\n[diff cut at 1 KiB of 900 KiB]\n"),
+            format!("{body}\n[diff cut at {cap} KiB of 9x KiB]\n"),
+            format!("{body}[diff cut at {cap} KiB of 900 KiB]\n"),
+        ] {
+            let h = render_diff(&text);
+            assert!(!h.as_str().contains("the patch was cut"), "{text:?}");
+            assert!(
+                h.as_str().contains("counted over the whole patch."),
+                "{text:?}"
+            );
+        }
+        // A single line longer than the cap is cut mid-line, and that counts too.
+        let one = format!(
+            "{}\n[diff cut at {cap} KiB of 900 KiB]\n",
+            "+".repeat(super::super::MAX_PATCH - 2)
+        );
+        assert!(render_diff(&one).as_str().contains(&said));
+        // What `cap_patch` really produces, for many lines and for one long line.
+        let many: String = std::iter::once("diff --git a/x b/x\n@@ -0,0 +1,90000 @@\n".to_string())
+            .chain((0..90_000).map(|i| format!("+line {i}\n")))
+            .collect();
+        let huge = format!(
+            "diff --git a/x b/x\n@@ -0,0 +1 @@\n+{}\n",
+            "é".repeat(400_000)
+        );
+        for text in [many, huge] {
+            let capped = super::super::cap_patch(text);
+            assert!(render_diff(&capped).as_str().contains(&said));
+        }
+        // A patch file whose diff was cut says so too (the marker ends the whole text).
+        let file = format!("Challenge: t\nSummary: s\n\nNotes.\n\n{cut}");
+        assert!(render_patch_file(&file).1.as_str().contains(&said));
     }
 }

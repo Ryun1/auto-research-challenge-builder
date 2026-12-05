@@ -842,7 +842,16 @@ mod tests {
         let item = json!({"id": "a-x", "landed": false, "verdict": "deciding", "attempts": [0], "summary": "s",
                           "model": "secret-model", "harness": "h", "builds_on": "zz-q", "diff": "diffs/t/a-x.patch",
                           "by": "<b>a</b>", "pr": 3});
-        let h = render(&patch_challenge(item, entries), "a-x");
+        // Its patch text is at hand, notes and all: the page still shows none of it.
+        let patches = [(
+            "diffs/t/a-x.patch".to_string(),
+            "Challenge: t\nSummary: s\n\nSecret notes.\n\ndiff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n"
+                .to_string(),
+        )];
+        let c = patch_challenge(item, entries);
+        let h = super::submission_page(&c, "a-x", &cfg(), &patches).expect("a page");
+        assert_eq!(html::dropped_attrs(), 0);
+        let h = h.as_str();
         assert!(h.contains("<p>Not on main: only the summary is public.</p>"));
         for hidden in [
             "<table",
@@ -850,6 +859,9 @@ mod tests {
             "secret-model",
             "zz-q",
             "id=\"diff\"",
+            "id=\"notes\"",
+            "Secret notes.",
+            "dl-add",
             "9.0000",
             ">9<",
         ] {
