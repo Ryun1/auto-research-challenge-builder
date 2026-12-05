@@ -22,7 +22,11 @@ fail() {
     printf '{"ok": false, "detail": %s}\n' "$(json_str "setup.sh: $1")" >&3
     exit 1
 }
-cleanup() { if [ -n "$tmp" ]; then rm -rf "$tmp"; fi; }
+lock=""
+cleanup() {
+    if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
+    if [ -n "$lock" ]; then rmdir "$lock" 2>/dev/null; fi
+}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -76,15 +80,32 @@ fi
 mkdir -p "$cache" || fail "cannot create cache directory $cache"
 final=$cache/$key
 
+# Cache protocol. Runs may race on one key (preflight runs workspaces
+# concurrently), so:
+# - <key>/ is published only by an atomic rename(2) of a complete directory,
+#   and a complete <key>/ is never deleted, moved or replaced by any run;
+#   a run that finds one (before or after building) installs from it.
+# - rename(2) refuses to replace a non-empty directory, so the first run to
+#   publish wins and later ones use its entry.
+# - A non-empty <key>/ without the binaries can only come from outside
+#   interference (never from this script). One run at a time, holding the
+#   <key>.repair lock, moves it aside and publishes over it; a run that
+#   cannot take the lock installs from its own build instead.
+rename() { perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$1" "$2" 2>/dev/null; }
+
 cached=true
+src=$final
 if ! has_bins "$final"; then
     cached=false
-    # A <key>/ without binaries is only ever left by tampering: start over.
-    if [ -e "$final" ]; then rm -rf "$final" || fail "cannot remove broken $final"; fi
-    tmp=$cache/$key.tmp.$$
-    rm -rf "$tmp"
-    mkdir -p "$tmp/bin" || fail "cannot create $tmp"
+    tmp=$cache/$key.tmp.$$.$RANDOM
+    mkdir "$tmp" && mkdir "$tmp/bin" || fail "cannot create $tmp"
     cargo fetch --locked || fail "cargo fetch --locked failed (see stderr)"
+fi
+if [ "$cached" = false ] && has_bins "$final"; then
+    echo "setup.sh: $key was published by another run while fetching; using it"
+    cached=true
+fi
+if [ "$cached" = false ]; then
     cargo build --locked --offline --release --target-dir "$tmp/target" ||
         fail "cargo build --locked --offline --release failed (see stderr)"
     for b in $BINS; do
@@ -92,18 +113,36 @@ if ! has_bins "$final"; then
             fail "cannot copy $b into the cache"
     done
     rm -rf "$tmp/target" # only the binaries are kept
-    # rename(2) is atomic and refuses to replace a non-empty directory, so a
-    # concurrent run that got there first keeps its (complete) <key>/.
-    if ! perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$tmp" "$final"; then
-        has_bins "$final" || fail "cannot move the build into $final"
+    if rename "$tmp" "$final"; then
+        echo "setup.sh: published $key"
+        tmp=""
+    elif has_bins "$final"; then
+        echo "setup.sh: $key was published by another run; using it"
+    elif mkdir "$final.repair" 2>/dev/null; then
+        lock=$final.repair
+        # Under the lock an incomplete <key>/ stays incomplete (no plain
+        # rename can replace a non-empty directory), so what is moved aside
+        # here is never a published entry.
+        trash=$cache/$key.trash.$$.$RANDOM
+        if ! has_bins "$final" && rename "$final" "$trash"; then
+            if rename "$tmp" "$final"; then
+                echo "setup.sh: replaced an incomplete $key"
+                tmp=""
+            fi
+            rm -rf "$trash"
+        fi
+        rmdir "$lock"
+        lock=""
     fi
-    rm -rf "$tmp"
-    tmp=""
+    if [ -n "$tmp" ] && ! has_bins "$final"; then
+        echo "setup.sh: $key is incomplete and being repaired elsewhere; using this run's build"
+        src=$tmp
+    fi
 fi
 
 mkdir -p bin && chmod 755 bin || fail "cannot create judge/bin"
 for b in $BINS; do
-    cp "$final/bin/$b" "bin/$b.tmp.$$" && chmod 755 "bin/$b.tmp.$$" &&
+    cp "$src/bin/$b" "bin/$b.tmp.$$" && chmod 755 "bin/$b.tmp.$$" &&
         mv -f "bin/$b.tmp.$$" "bin/$b" || fail "cannot install $b into judge/bin"
 done
 
