@@ -521,19 +521,23 @@ pub fn tree_bytes(dir: &Path) -> u64 {
         .sum()
 }
 
-/// Copies the challenge to a scratch dir whose editable surface is the
-/// baseline with each of `overlays` copied on top, in order. Broken variants
-/// ship only the files they change.
-/// The required broken variants, then any other directory under
-/// `preflight/broken/` (sorted): a challenge-specific cheat its verifier must catch.
-fn broken_variants(dir: &Path) -> Vec<String> {
+/// The required broken variants, then any other one under `preflight/broken/`
+/// (sorted): a challenge-specific cheat its verifier must catch. In place a
+/// variant is a directory; in patch mode it is a `<name>.patch` file.
+fn broken_variants(dir: &Path, patch_mode: bool) -> Vec<String> {
     let mut names: Vec<String> = BROKEN.iter().map(|n| n.to_string()).collect();
     let mut extra: Vec<String> = std::fs::read_dir(dir.join("preflight/broken"))
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            if !patch_mode {
+                return e.path().is_dir().then_some(name);
+            }
+            let stem = name.strip_suffix(".patch")?;
+            (e.path().is_file() && !stem.is_empty()).then(|| stem.to_string())
+        })
         .filter(|n| !names.contains(n))
         .collect();
     extra.sort();
@@ -541,12 +545,44 @@ fn broken_variants(dir: &Path) -> Vec<String> {
     names
 }
 
-fn workspace(
+/// The layers a broken variant's workspace is built from, and a scratch tree
+/// to remove once it is copied. In place: the baseline, then the variant's
+/// directory (it ships only the files it changes). Patch mode: the tree
+/// `materialise` makes from `baseline/` and `<name>.patch`, as scoring would.
+/// Err is the failing check's detail.
+fn broken_layers(
     dir: &Path,
-    editable: &str,
-    overlays: &[PathBuf],
-    tag: &str,
-) -> Result<PathBuf, String> {
+    spec: &Spec,
+    name: &str,
+) -> Result<(Vec<PathBuf>, Option<PathBuf>), String> {
+    let broken = dir.join("preflight/broken");
+    if spec.patch_mode().is_none() {
+        let src = broken.join(name);
+        if !src.is_dir() {
+            return Err(format!("missing {}", src.display()));
+        }
+        return Ok((vec![dir.join("baseline"), src], None));
+    }
+    let file = broken.join(format!("{name}.patch"));
+    let esc = |s: String| crate::pipeline::esc(&s);
+    if !file.is_file() {
+        return Err(esc(format!("missing {}", file.display())));
+    }
+    let bytes = std::fs::read(&file).map_err(|e| esc(format!("{}: {e}", file.display())))?;
+    let out = crate::paths::scratch(&format!("preflight-tree-{name}"));
+    crate::patch::materialise(dir, spec, &bytes, &out).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&out);
+        esc(format!(
+            "broken/{name}.patch is not a valid submission: {}",
+            e.join("; ")
+        ))
+    })?;
+    Ok((vec![out.clone()], Some(out)))
+}
+
+/// Copies the challenge to a scratch dir whose editable surface is `layers`
+/// copied on top of each other, in order.
+fn workspace(dir: &Path, editable: &str, layers: &[PathBuf], tag: &str) -> Result<PathBuf, String> {
     let ws = crate::paths::scratch(&format!("preflight-{tag}"));
     let cp = |from: &Path, to: &Path| -> Result<(), String> {
         let ok = Command::new("cp")
@@ -566,7 +602,7 @@ fn workspace(
     let target = ws.join(editable);
     let _ = std::fs::remove_dir_all(&target);
     std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-    for layer in std::iter::once(&dir.join("baseline")).chain(overlays) {
+    for layer in layers {
         cp(&layer.join("."), &target)?;
     }
     Ok(ws)
@@ -632,9 +668,11 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
         facts: None,
         peaks: None,
     };
+    // Patch mode: "candidate", where scoring puts the patched tree.
     let editable = spec
         .candidate_dir()
         .map_err(|_| "preflight supports exactly one editable path for now".to_string())?;
+    let patch_mode = spec.patch_mode().is_some();
 
     // Threat model: required and answered.
     match std::fs::read_to_string(dir.join("THREAT_MODEL.md")) {
@@ -683,11 +721,17 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
         let mut errs: Vec<String> = crate::haskellpolicy::check(&base, &base, &hs.src)
             .err()
             .unwrap_or_default();
-        for name in broken_variants(dir) {
+        // Patch mode: the gate does not run this policy on submissions.
+        let variants = if patch_mode {
+            Vec::new()
+        } else {
+            broken_variants(dir, false)
+        };
+        for name in variants {
             let ws = workspace(
                 dir,
                 editable,
-                &[dir.join("preflight/broken").join(&name)],
+                &[base.clone(), dir.join("preflight/broken").join(&name)],
                 &format!("hs-{name}"),
             )?;
             if let Err(e) = crate::haskellpolicy::check(&base, &ws.join(editable), &hs.src) {
@@ -711,14 +755,19 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
             "size cap",
             Status::Fail,
             format!(
-                "baseline is {size} bytes > max_bytes {}",
+                "baseline is {size} bytes > {} {}",
+                if patch_mode {
+                    "max_tree_bytes"
+                } else {
+                    "max_bytes"
+                },
                 spec.max_tree_bytes()
             ),
         );
     }
 
     // Baseline: setup, build, verify, score. Measured for laptop facts and peaks.
-    let base = workspace(dir, editable, &[], "baseline")?;
+    let base = workspace(dir, editable, &[dir.join("baseline")], "baseline")?;
     let setup = run(&env, &base, &spec.commands.setup, seed);
     if !setup.ok {
         r.push("setup", Status::Fail, setup.detail);
@@ -877,17 +926,20 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
     }
 
     // Deliberately broken candidates must build and then fail verify.
-    for name in &broken_variants(dir) {
-        let src = dir.join("preflight/broken").join(name);
-        if !src.is_dir() {
-            r.push(
-                &format!("broken: {name}"),
-                Status::Fail,
-                format!("missing {}", src.display()),
-            );
-            continue;
+    // Patch mode: each must also be a valid submission, else it tests the gate.
+    for name in &broken_variants(dir, patch_mode) {
+        let (layers, tree) = match broken_layers(dir, &spec, name) {
+            Ok(l) => l,
+            Err(e) => {
+                r.push(&format!("broken: {name}"), Status::Fail, e);
+                continue;
+            }
+        };
+        let ws = workspace(dir, editable, &layers, name);
+        if let Some(t) = tree {
+            let _ = std::fs::remove_dir_all(t);
         }
-        let ws = workspace(dir, editable, std::slice::from_ref(&src), name)?;
+        let ws = ws?;
         // Same setup as the baseline, so a variant fails for its own reason.
         let setup = run(&env, &ws, &spec.commands.setup, seed);
         let b = spec
@@ -1142,6 +1194,113 @@ mod tests {
         let r = run_all(&dir).unwrap();
         assert_eq!(status(&r, "broken: lazy"), Status::Fail);
         assert!(r.blocked());
+    }
+
+    /// The toy as a patch-mode challenge: `[submissions]` over `baseline/`, no
+    /// `candidate/`, and broken patches setting the answer to 41, 4 and 0.
+    fn patch_toy() -> PathBuf {
+        let tag = crate::paths::scratch("x");
+        let tag = tag.file_name().unwrap().to_string_lossy();
+        let dir = toy_in(&format!("-patch{tag}"), "resource", false);
+        let toml = std::fs::read_to_string(dir.join("challenge.toml")).unwrap();
+        let (head, rest) = toml.split_once("[paths]").unwrap();
+        let (_, tail) = rest.split_once("[commands]").unwrap();
+        let submissions = "[submissions]\nmode = \"patch\"\nbase = \"baseline\"\neditable = [\"answer\"]\nmax_patch_bytes = 262144\nmax_tree_bytes = 8388608\n\n";
+        std::fs::write(
+            dir.join("challenge.toml"),
+            format!("{head}{submissions}[commands]{tail}"),
+        )
+        .unwrap();
+        std::fs::remove_dir_all(dir.join("candidate")).unwrap();
+        std::fs::remove_dir_all(dir.join("preflight/broken")).unwrap();
+        for (name, answer) in [("off-by-one", 41), ("partial", 4), ("constant", 0)] {
+            write_broken(&dir, name, answer);
+        }
+        dir
+    }
+
+    /// `preflight/broken/<name>.patch` turning the baseline's 42 into `answer`.
+    /// 42 itself would change nothing (a patch `materialise` refuses), so it
+    /// adds a trailing blank line instead, which `$(cat …)` drops.
+    fn write_broken(dir: &Path, name: &str, answer: u32) {
+        let hunk = if answer == 42 {
+            "@@ -1 +1,2 @@\n 42\n+\n".to_string()
+        } else {
+            format!("@@ -1 +1 @@\n-42\n+{answer}\n")
+        };
+        let body = format!(
+            "Challenge: toy\nSummary: broken {name}\n\ndiff --git a/answer b/answer\n--- a/answer\n+++ b/answer\n{hunk}"
+        );
+        std::fs::create_dir_all(dir.join("preflight/broken")).unwrap();
+        std::fs::write(dir.join(format!("preflight/broken/{name}.patch")), body).unwrap();
+    }
+
+    fn detail(r: &Report, name: &str) -> String {
+        r.checks
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("{name}: {r:?}"))
+            .detail
+            .clone()
+    }
+
+    #[test]
+    fn preflight_runs_broken_patches() {
+        let dir = patch_toy();
+        let r = run_all(&dir).unwrap();
+        for name in BROKEN {
+            assert_eq!(
+                status(&r, &format!("broken: {name}")),
+                Status::Pass,
+                "{}",
+                render(&r)
+            );
+        }
+        // The baseline checks pass too: nothing fails.
+        assert!(
+            r.checks.iter().all(|c| c.status != Status::Fail),
+            "{}",
+            render(&r)
+        );
+        assert_eq!(status(&r, "baseline passes"), Status::Pass);
+    }
+
+    #[test]
+    fn a_broken_patch_that_passes_verify_or_is_not_a_valid_patch_fails_preflight() {
+        let dir = patch_toy();
+        write_broken(&dir, "constant", 42); // verifier accepts it
+        let r = run_all(&dir).unwrap();
+        assert_eq!(status(&r, "broken: constant"), Status::Fail);
+        assert!(detail(&r, "broken: constant").contains("ACCEPTED"));
+        std::fs::write(dir.join("preflight/broken/partial.patch"), "not a patch").unwrap();
+        let r = run_all(&dir).unwrap();
+        assert_eq!(status(&r, "broken: partial"), Status::Fail);
+        assert!(detail(&r, "broken: partial").contains("not a valid submission"));
+    }
+
+    #[test]
+    fn a_missing_broken_patch_fails_preflight() {
+        let dir = patch_toy();
+        std::fs::remove_file(dir.join("preflight/broken/partial.patch")).unwrap();
+        let r = run_all(&dir).unwrap();
+        assert_eq!(status(&r, "broken: partial"), Status::Fail);
+        let d = detail(&r, "broken: partial");
+        assert!(
+            d.starts_with("missing ") && d.ends_with("preflight/broken/partial.patch"),
+            "{d}"
+        );
+        assert_eq!(status(&r, "broken: off-by-one"), Status::Pass);
+    }
+
+    /// Extra variants in patch mode are `*.patch` files; other files are not variants.
+    #[test]
+    fn extra_broken_patches_are_run() {
+        let dir = patch_toy();
+        write_broken(&dir, "lazy", 40);
+        std::fs::write(dir.join("preflight/broken/README.md"), "notes\n").unwrap();
+        let r = run_all(&dir).unwrap();
+        assert_eq!(status(&r, "broken: lazy"), Status::Pass, "{}", render(&r));
+        assert!(!r.checks.iter().any(|c| c.name.contains("README")));
     }
 
     #[test]
