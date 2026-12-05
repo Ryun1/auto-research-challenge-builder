@@ -1062,7 +1062,10 @@ mod tests {
     }
 
     #[test]
-    fn the_toy_costs_what_the_spike_evaluator_measured() {
+    // The toy's budget as a separate evaluator on uplc 1.1.24 (protocol 11,
+    // the same 350 parameters) measured it before the kit was written: this
+    // judge counts the same steps.
+    fn the_toy_costs_what_a_separate_uplc_1_1_24_evaluator_measured() {
         let e = run(BASE, "2", "3");
         assert_eq!(
             (e.outcome.clone(), e.used),
@@ -1333,7 +1336,7 @@ mod tests {
         )
     }
 
-    #[test] // Review fix 1: results are bounded
+    #[test] // A huge result is reported as a digest, so the output stays bounded
     fn large_results_come_back_as_digests() {
         use sha2::{Digest, Sha256};
         let prog = |t: &str| format!("(program 1.1.0 {t})");
@@ -1413,7 +1416,7 @@ mod tests {
         assert!(e.outcome == Outcome::Data(data::bytes(&[0xab; 3000])));
     }
 
-    #[test] // Review fix 1(c): the two depth counters agree
+    #[test] // The result printer's and the argument reader's depth limits agree
     fn a_data_result_at_the_depth_limit_round_trips_as_an_argument() {
         let nested = |n: usize| {
             format!(
@@ -1451,7 +1454,7 @@ mod tests {
         ));
     }
 
-    #[test] // Review fix 2: no evaluator error text is ever built
+    #[test] // An evaluator error is fixed text: the crate's message is never built
     fn error_messages_are_fixed_text() {
         // Applying an integer to an 8 MiB bytestring: the crate's Display
         // would format the whole bytestring.
@@ -2284,7 +2287,7 @@ mod tests {
         }
     }
 
-    #[test] // Review minor 1: a guarded builtin returned unsaturated is a value
+    #[test] // A guarded builtin returned unsaturated is a value, as on the node
     fn a_partially_applied_out_of_range_slice_returned_as_the_result_is_a_value() {
         // The node, too, returns the partial application: its arguments are
         // only converted when the call is saturated.
@@ -2304,7 +2307,7 @@ mod tests {
         }
     }
 
-    #[test] // Review minor 7: the substitution on a term nested near the reader's limit
+    #[test] // The guard's substitution holds on a term nested near the reader's limit
     fn the_guard_holds_on_a_deeply_nested_term() {
         let c = mainnet().unwrap();
         let build = |start: &'static str| {
@@ -2353,7 +2356,7 @@ mod tests {
         assert_eq!(inside.used, outside.used);
     }
 
-    #[test] // Review minor 8: the twin's budget can never be what stops it
+    #[test] // The twin's budget can never be what stops it
     fn the_twins_budget_covers_the_guards_worst_overhead() {
         // Derivation. A twin costs what the unguarded run cost (at most
         // eval_cap, or the twin would not run) plus the guard's own steps,

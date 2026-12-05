@@ -103,7 +103,8 @@ toy's six program names and case ids `a` to `e`.
    "broken: …"` (see `SUBMITTING.md`), which write its `Challenge:` line, then
    move it from `submissions/<id>.patch` to `preflight/broken/<name>.patch`.
 7. `judge/differential/programs/`, `toy-cases.json` and `sample/`, and the
-   toy's expected results in `run-ci.sh` (all marked `[KIT-TOY]`): the
+   toy's expected results in `run-ci.sh` (all carry the KIT-TOY marker,
+   in square brackets): the
    programs and cases the Haskell differential runs. The differential runs
    on the kit's fixed programs and probes in the builder's CI
    (`Ryun1/auto-research-challenge-builder`) and, in a challenge, only if
@@ -116,7 +117,8 @@ toy's six program names and case ids `a` to `e`.
    would, and the mock ScriptContexts it reads. Or delete `judge/wrapper/`:
    `bench` then still scores, and reports `fidelity_wrapper_fee: null` with
    `fidelity_wrapper_error` naming the missing file. `cb preflight` warns
-   while `judge/wrapper/wrapper.uplc` still carries the toy's `[KIT-TOY]`.
+   while `judge/wrapper/wrapper.uplc` still carries the toy's KIT-TOY
+   marker (in square brackets).
 
 ### The wrapper
 
@@ -276,11 +278,12 @@ case). Where a case needs an id outside these messages, for example in a
 challenge's own tests or notes, the same case may be written `<class>.i`
 (`salted.3`); the two spellings name the same case.
 
-`cb` reads exit 1 as the candidate's failure: a verify that fails is
-`rejected`, and so is a bench that prints `{"error": …}` without
-`"infra": true` (with the error as the reason). Exit 2 with `"infra": true`,
-or a run that prints no JSON object, is `infra_failed`, which the promotion
-drain retries.
+`cb` reads the JSON. A verify passes only on exit 0 with `"ok": true`; a
+failed verify with `"infra": true` is `infra_failed`, any other `rejected`.
+For bench, an object with `error` and without `"infra": true` is `rejected`
+(with the error as the reason); `"infra": true` or no parsable object is
+`infra_failed`, which the promotion drain retries; the exit status is not
+read.
 
 | Entry point | Output |
 |---|---|

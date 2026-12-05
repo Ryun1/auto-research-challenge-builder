@@ -1690,13 +1690,16 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
     }
 
     #[test]
-    fn the_probes_cost_what_the_spike_recorded() {
-        // results.tsv, rows "1.1.24 with_protocol(11)", except p05 and p11,
+    fn the_probes_cost_what_uplc_1_1_24_measured_at_protocol_11() {
+        // The budgets a separate evaluator on uplc 1.1.24 measured before the
+        // kit was written (its results.tsv, rows "1.1.24 with_protocol(11)"),
+        // so the differential's own runs are checked against an independent
+        // count, except p05 and p11,
         // which Fix round 1 changed so their results compare in full (string
         // and list results render with a `?` and are never compared): p05
         // appends two 40-character strings and encodes the result to a
         // bytestring; p11 takes headList of the dropList result, an integer.
-        // Their budgets were measured with this judge, not by the spike.
+        // Their budgets were measured with this judge, not by that evaluator.
         let expected = [
             ("p01_divideInteger_small_by_big", 604_529, 601),
             ("p03_quotientInteger_small_by_big", 165_948, 601),

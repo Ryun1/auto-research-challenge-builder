@@ -30,12 +30,13 @@
 //! [`emit_and_exit`] or the memory cap's line, and both first take one
 //! guard, [`claim_verdict`]. Whoever takes it first prints and ends the
 //! process; [`emit_and_exit`] coming second waits until the process is gone,
-//! and the memory cap coming second lets the allocation through (the printer
+//! and so does the memory cap coming second on any thread but the printer's
+//! (on the printer's own thread it lets the allocation through: the printer
 //! is about to exit).
 
 use serde_json::Value;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -169,14 +170,35 @@ pub struct Trip {
 
 /// Set once, by whoever writes the process's one JSON object.
 static VERDICT: AtomicBool = AtomicBool::new(false);
+/// The `pthread_self()` of the thread that took [`VERDICT`] (0 before).
+static CLAIMANT: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" {
+    // `pthread_t` is an unsigned long on Linux and a pointer on macOS: one
+    // machine word either way.
+    fn pthread_self() -> usize;
+}
 
 /// Takes the guard "the verdict line is being written": true for the first
-/// caller in the process, false for every later one. Allocates nothing (the
-/// memory cap calls it from inside the allocator).
+/// caller in the process, false for every later one. Allocates nothing and
+/// takes no lock (the memory cap calls it from inside the allocator).
 pub fn claim_verdict() -> bool {
-    VERDICT
+    let won = VERDICT
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
+        .is_ok();
+    if won {
+        // SAFETY: `pthread_self` has no preconditions and cannot fail.
+        CLAIMANT.store(unsafe { pthread_self() }, Ordering::SeqCst);
+    }
+    won
+}
+
+/// Whether the calling thread is the one that took the guard. Allocates
+/// nothing and takes no lock. The claimant stores its id right after taking
+/// the guard, before it can allocate again, so it always sees itself here.
+pub fn verdict_claimed_by_this_thread() -> bool {
+    // SAFETY: as in `claim_verdict`.
+    VERDICT.load(Ordering::SeqCst) && CLAIMANT.load(Ordering::SeqCst) == unsafe { pthread_self() }
 }
 
 /// Prints `v` on one line of stdout and exits the process with `code`.

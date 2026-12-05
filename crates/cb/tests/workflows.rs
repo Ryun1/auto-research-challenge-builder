@@ -69,7 +69,9 @@ fn a_release_needs_green_ci_and_a_clean_kits_tree() {
     for want in [
         "  ci-passed:\n",
         "      checks: read\n",
-        "commits/$GITHUB_SHA/check-runs?filter=latest&per_page=100",
+        // One query per job name: a commit's other check runs cannot push a CI job's
+        // run off the page read.
+        "commits/$GITHUB_SHA/check-runs?check_name=$job&filter=latest&per_page=100",
         r#".app.slug == "github-actions""#,
         r#"[ "$got" = "completed/success" ] || {"#,
         "  build:\n    needs: ci-passed\n",

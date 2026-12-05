@@ -33,8 +33,12 @@ Changes from the original plan, with the reasons:
   prints a JSON object with `error` and without `"infra": true` blames the
   candidate: `rejected`, with the error (one line, at most 2,000 characters)
   as the reason. A score with `"infra": true`, or with no JSON object or no
-  metrics, stays `infra_failed`. So a participant cannot turn a failing
-  submission into infrastructure failures that are retried.
+  metrics, stays `infra_failed`. So, with a judge that reports every
+  candidate failure as an `error` object (the UPLC kit's does, even when it
+  is killed), a participant cannot turn a failing submission into
+  infrastructure failures that are retried; a bench that runs candidate
+  code in its own process and dies without printing JSON is still
+  `infra_failed`.
 - **PR-stage attempts are recorded** (`stage: "pr"`), so `results.jsonl` keeps
   the denominator even for PRs that are never merged.
 

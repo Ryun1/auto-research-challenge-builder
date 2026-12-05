@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 /// What `build.rs` embeds from a clean tree: every file of `kits/<kit>/` except directories
 /// named `target`, `judge/bin`, `.DS_Store` files and the paths in the kit's `.gitignore`.
 /// These skip rules must stay those of `build.rs`'s non-git walk. In a git checkout,
-/// `build.rs` embeds only tracked files and refuses to build while any other file (outside
-/// a `target` directory) is under `kits/`, so a build that got this far had none, and the
-/// two agree. This comparison with the disk is also what catches a file added next to build
+/// `build.rs` embeds only tracked files, skips what git ignores and refuses to build while
+/// any other untracked file (outside a `target` directory) is under `kits/`, so on a tree
+/// with nothing ignored under `kits/` but build output the two agree. This comparison with the disk is also what catches a file added next to build
 /// output after the last build, which does not rerun `build.rs`.
 fn kit_on_disk(kit: &str) -> (PathBuf, Vec<String>) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

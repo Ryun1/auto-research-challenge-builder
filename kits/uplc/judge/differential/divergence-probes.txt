@@ -38,13 +38,14 @@
 # an observed outcome that differs fails the run (exit 1; exit 2 when it was
 # not-compared).
 #
-# Every expectation but two is recorded from what a run observed: run
-# 47491754405 of PR #125 of Ryun1/auto-research-challenge-builder (commit
-# 48689f3, Haskell uplc 1.65.0.0) observed "agree" on all 122 probes it
-# ran, the guard in place for row 3's controls and row 7. The two
+# Every expectation is recorded from what a run observed, all 124 "agree":
+# run 47491754405 of PR #125 of Ryun1/auto-research-challenge-builder
+# (commit 48689f3, Haskell uplc 1.65.0.0) observed "agree" on all 122 probes
+# it ran, the guard in place for row 3's controls and row 7. The two
 # scale-empty probes of row 16 (scaleValue by 2^127 and by 2^127 - 1 on an
 # empty value, where the pinned crate returns the empty value without
-# checking the scalar) came later: "unknown" until a run observes them.
+# checking the scalar) came later; run 47496212959 of the same PR observed
+# "agree" on both (each side returns the empty value).
 #
 # Not probed: valueContains with a negative quantity in either value (what
 # the node and the pinned crate each do there is not compared), and the
@@ -147,8 +148,8 @@
 16 16-scale-1-by-minus-2p127-control             agree
 16 16-scale-1-by-minus-2p127-minus-1             agree
 16 16-scale-5-by-0-control                       agree
-16 16-scale-empty-by-2p127                       unknown
-16 16-scale-empty-by-2p127-minus-1-control       unknown
+16 16-scale-empty-by-2p127                       agree
+16 16-scale-empty-by-2p127-minus-1-control       agree
 17 17-union-2p127-minus-2-plus-1-control         agree
 17 17-union-2p127-minus-1-plus-1                 agree
 17 17-union-minus-2p127-plus-1-minus-1-control   agree

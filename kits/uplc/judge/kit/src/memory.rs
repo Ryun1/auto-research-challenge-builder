@@ -15,8 +15,10 @@
 //! The process prints exactly one JSON object: the cap's line and
 //! [`crate::watchdog::emit_and_exit`] share one guard,
 //! [`crate::watchdog::claim_verdict`]. When the guard is already taken (the
-//! watchdog or `main` is printing and about to exit), an allocation past the
-//! cap is let through instead: the process ends in a moment either way.
+//! watchdog or `main` is printing and about to exit), a thread that goes past
+//! the cap sleeps in a loop of raw `usleep(3)` calls until the printer ends
+//! the process, so it never gets the memory; only the printer's own thread
+//! is let through (it must finish printing, and exits right after).
 //!
 //! What is counted: every allocation through the global allocator, on every
 //! thread. Thread stacks (the guarded evaluation thread has 1 GiB) are
@@ -65,6 +67,7 @@ pub fn prepared_line() -> &'static [u8] {
 extern "C" {
     fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
     fn _exit(status: c_int) -> !;
+    fn usleep(usec: u32) -> c_int;
 }
 
 /// Writes `bytes` to file descriptor `fd` with `write(2)`, retrying a short
@@ -83,9 +86,11 @@ fn write_raw(fd: c_int, mut bytes: &[u8]) {
 
 /// What the global allocator does past the cap: unless another path is
 /// already printing the process's one object, print the prepared line and
-/// `_exit(1)`.
+/// `_exit(1)`. When another thread is printing it, wait for that thread to
+/// end the process ([`park_unless_claimant`]).
 fn print_and_exit() {
     if !crate::watchdog::claim_verdict() {
+        park_unless_claimant();
         return;
     }
     write_raw(
@@ -95,6 +100,20 @@ fn print_and_exit() {
     write_raw(1, prepared_line());
     // SAFETY: `_exit` ends the process; nothing runs after it.
     unsafe { _exit(1) }
+}
+
+/// The guard is taken. On the thread that took it (the printer allocating
+/// while it prints), returns: the allocation goes ahead and the process
+/// exits right after. On any other thread, never returns: it sleeps until
+/// the printer ends the process. Allocates nothing and takes no lock.
+fn park_unless_claimant() {
+    if crate::watchdog::verdict_claimed_by_this_thread() {
+        return;
+    }
+    loop {
+        // SAFETY: `usleep` has no preconditions; an early wake just loops.
+        unsafe { usleep(10_000) };
+    }
 }
 
 /// The system allocator, counting live bytes against a cap. Past the cap it
@@ -227,6 +246,26 @@ mod tests {
             a.dealloc(big, l(5_000));
             assert_eq!(a.live(), 0);
         }
+    }
+
+    #[test]
+    fn past_the_cap_only_the_printers_own_thread_goes_on() {
+        // Nothing else in this test binary takes the guard. The claimant
+        // runs on its own thread so that a wrong park fails the test (the
+        // channel times out) instead of hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            assert!(crate::watchdog::claim_verdict());
+            print_and_exit();
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the printer's own thread must be let through");
+        // Any other thread waits for the printer to end the process: it
+        // never comes back to the allocation.
+        let other = std::thread::spawn(print_and_exit);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!other.is_finished());
     }
 
     #[test]

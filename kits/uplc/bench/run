@@ -10,8 +10,10 @@
 # the candidate's failure, code judge-died, and exits 1, whichever phase
 # it died in (the wrapper's included). Otherwise it prints what the judge
 # printed and exits with the judge's status. It prints an object of the
-# same shape when it cannot start the judge: one JSON object on stdout on
-# every path.
+# same shape, "infra": true, when it cannot start the judge or the judge
+# exits 0 having printed nothing: one JSON object on stdout on every path
+# but its own death (a kill sent to it is passed on to the judge; then it
+# exits 143 and prints nothing).
 set -euo pipefail
 infra() {
     printf '{"error": "bench/run: %s", "infra": true}\n' "$1"
@@ -23,11 +25,16 @@ CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null || infra "cannot enter the c
 out=$(mktemp "${TMPDIR:-/tmp}/uplc-bench.XXXXXX" 2>/dev/null) ||
     infra "cannot create a temporary file"
 trap 'rm -f -- "$out"' EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# A kill sent to this script (cb's timeout) is passed on to the judge, which
+# must not run on: the judge runs in the background so that the trap runs at
+# once, and the script waits for the judge before it exits. The trap exits,
+# so a `wait` it interrupted never reaches the judge-died path below.
+pid=""
+trap 'kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; exit 143' TERM INT HUP
 set +e
-./judge/bin/bench >"$out"
+./judge/bin/bench >"$out" &
+pid=$!
+wait "$pid"
 status=$?
 set -e
 if [ "$status" -ge 128 ]; then
@@ -38,5 +45,10 @@ fi
 case $status in
 126 | 127) infra "judge/bin/bench could not be started" ;;
 esac
+# Exit 0 with nothing printed is no verdict (a full disk, a judge cut
+# short): the judge's environment failed.
+if [ "$status" -eq 0 ] && [ ! -s "$out" ]; then
+    infra "the judge printed nothing"
+fi
 cat -- "$out" || infra "cannot read the judge's output"
 exit "$status"

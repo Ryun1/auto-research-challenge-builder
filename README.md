@@ -110,9 +110,10 @@ and are judged with the research rubric.
 
 `cb` carries its kits inside the binary (`crates/cb/build.rs` embeds `kits/`
 at build time, minus build output), so a released `cb` scaffolds without this
-repository. In a git checkout it embeds only files git tracks and refuses to
-build while an untracked or ignored file sits under `kits/` (build output in
-a `target/` directory aside): `git add` a new kit file before building. Each kit scaffold records the `cb` version in `KIT_VERSION`.
+repository. In a git checkout it embeds only files git tracks, skips files
+git ignores and build output in a `target/` directory, and refuses to build
+while any other untracked file sits under `kits/`: `git add` a new kit file
+before building. Each kit scaffold records the `cb` version in `KIT_VERSION`.
 
 ### Building a UPLC challenge
 
@@ -152,7 +153,9 @@ Calibrate) only run on demand.
 `cb` is released as prebuilt binaries so other repositories can run it
 without building it. To cut a release, merge a PR to `main` that bumps
 `version` in `crates/cb/Cargo.toml` (and `Cargo.lock`), then push the tag
-`cb-v<version>` on that merged commit. The Release workflow
+`cb-v<version>` on that merged commit: the squash-merge commit on `main`
+whose push CI run is green, never a later `[skip actions]` results commit.
+The Release workflow
 ([.github/workflows/release.yml](.github/workflows/release.yml)) refuses a
 tag that is not `cb-vX.Y.Z`, does not match the crate version, or is not on
 `main`. It also refuses unless every job of the CI workflow (`check` and

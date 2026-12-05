@@ -487,7 +487,7 @@ fn eval_stops_an_infinite_loop_at_the_cap() {
     assert!(started.elapsed().as_secs() < 60);
 }
 
-#[test] // Review fix 1: large results are digests, and the output stays small
+#[test] // Large results are digests, and the output stays small
 fn large_results_are_digests_and_the_output_stays_small() {
     let d = Dir::new("big");
     let dbl = "(lam x [[(builtin appendByteString) x] x])";
@@ -516,7 +516,7 @@ fn large_results_are_digests_and_the_output_stays_small() {
     assert_eq!(r["sha256"].as_str().unwrap().len(), 64);
 }
 
-#[test] // Review fix 2: fixed error text, the same budget in every build
+#[test] // Evaluator errors are fixed text, with the same budget in every build
 fn evaluator_errors_are_fixed_text_through_the_binary() {
     let d = Dir::new("errors");
     let src = d.file(

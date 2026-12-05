@@ -35,11 +35,14 @@ jobs:
     steps:
       - name: CI passed on the tagged commit
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?filter=latest&per_page=100" > runs.json
-          total=$(jq '.total_count' runs.json)
-          [ "$total" -le 100 ] || { echo "$total check runs on $GITHUB_SHA; this check reads one page of 100"; exit 1; }
+          # One query per job name (job names are URL-safe): however many other check
+          # runs the commit has, each CI job's runs fit in the one page read.
           # Only GitHub Actions' runs count: another app could name a run "check".
+          # Exactly one such run per job, completed and successful.
           for job in check uplc-kit; do
+            gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$job&filter=latest&per_page=100" > runs.json
+            total=$(jq '.total_count' runs.json)
+            [ "$total" -le 100 ] || { echo "$total check runs named $job on $GITHUB_SHA; this check reads one page of 100"; exit 1; }
             got=$(jq -r --arg j "$job" '[.check_runs[] | select(.app.slug == "github-actions" and .name == $j) | "\(.status)/\(.conclusion)"] | join(" ")' runs.json)
             [ "$got" = "completed/success" ] || { echo "CI job $job on $GITHUB_SHA: ${got:-no check run}; a release needs it to have passed"; exit 1; }
           done

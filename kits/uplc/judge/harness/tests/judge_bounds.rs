@@ -10,7 +10,7 @@ use harness::{bench, bench_watched, Case, Expect, Failure};
 use num_bigint::BigInt;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use uplc_kit::costs::mainnet;
@@ -151,6 +151,91 @@ fn otherwise_the_scripts_pass_the_judges_output_and_status_through() {
     assert_eq!((code, v["infra"].clone()), (2, json!(true)), "{v}");
     let (code, v) = run(&d, "bench/run");
     assert_eq!((code, v["infra"].clone()), (2, json!(true)), "{v}");
+}
+
+#[test]
+fn a_judge_that_exits_0_and_prints_nothing_is_infra() {
+    let _serial = serial();
+    let d = challenge("silent");
+    for bin in ["verify", "bench"] {
+        stub(&d, bin, "exit 0");
+    }
+    for (script, want) in [
+        (
+            "verifier/run",
+            json!({"ok": false, "infra": true, "detail": "verifier/run: the judge printed nothing"}),
+        ),
+        (
+            "bench/run",
+            json!({"error": "bench/run: the judge printed nothing", "infra": true}),
+        ),
+    ] {
+        assert_eq!(run(&d, script), (2, want), "{script}");
+    }
+}
+
+/// `cb`'s timeout kills the run script: the kill reaches the judge, which
+/// must not run on, and the script waits for it and leaves no temporary
+/// file.
+#[test]
+fn a_kill_sent_to_the_script_reaches_the_judge() {
+    let _serial = serial();
+    let alive = |pid: &str| {
+        Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    for script in ["verifier/run", "bench/run"] {
+        let d = challenge("term");
+        let pidfile = d.join("judge.pid");
+        for bin in ["verify", "bench"] {
+            // `exec`: the judge's pid is the shell's, and nothing is left
+            // behind it.
+            stub(
+                &d,
+                bin,
+                &format!("echo $$ > '{}'\nexec sleep 5", pidfile.display()),
+            );
+        }
+        let mut child = Command::new(d.join(script))
+            .env("CB_SEED", "1")
+            .env("TMPDIR", d.join("tmp"))
+            .current_dir(&d)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        let judge = loop {
+            match std::fs::read_to_string(&pidfile) {
+                Ok(s) if s.ends_with('\n') => break s.trim().to_string(),
+                _ => {}
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{script}: the judge never started"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // The script records the judge's pid right after starting it.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(alive(&judge), "{script}");
+        let sent = Instant::now();
+        let kill = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(kill.success());
+        let status = child.wait().unwrap();
+        let took = sent.elapsed();
+        assert_eq!(status.code(), Some(143), "{script}");
+        assert!(!alive(&judge), "{script}: the judge outlived the script");
+        assert!(took < Duration::from_secs(1), "{script}: took {took:?}");
+        let left: Vec<_> = std::fs::read_dir(d.join("tmp")).unwrap().collect();
+        assert!(left.is_empty(), "{script} left {left:?}");
+    }
 }
 
 /// `(program 1.1.0 (lam a (lam b <body>)))` as a flat hex file, through

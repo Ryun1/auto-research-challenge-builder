@@ -45,6 +45,9 @@ unset RUSTUP_TOOLCHAIN CARGO_TARGET_DIR CARGO_BUILD_TARGET RUSTFLAGS \
     CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET_DIR \
     RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC \
     CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER
+# Nor may it point git (the source hash below) at another repository: a
+# calling git hook or `git -C` exports these.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX
 for var in $(compgen -v CARGO_PROFILE_); do unset "$var"; done
 
 # Toolchain: rustup installs what rust-toolchain.toml names. Either way (with

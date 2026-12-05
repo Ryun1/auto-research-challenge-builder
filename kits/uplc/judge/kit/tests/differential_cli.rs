@@ -228,12 +228,12 @@ fn never_reports_success(script: &Path, platform: &str) {
     assert_eq!(out.status.code(), Some(want), "{summary}");
     assert_eq!(summary["exit"], want);
     assert_eq!(summary["agreed"], 0);
-    // 124 probes: 122 with a recorded expectation that cannot be checked
+    // 124 probes, all with a recorded expectation that cannot be checked
     // here (uncheckable; off Linux the judge's exit 3 keeps the run's exit at
-    // 3), the two scale-empty probes still "unknown".
+    // 3); none "unknown".
     assert_eq!(summary["divergence"]["probes"], 124);
-    assert_eq!(summary["divergence"]["unknown"], 2);
-    assert_eq!(summary["divergence"]["uncheckable"], 122);
+    assert_eq!(summary["divergence"]["unknown"], 0);
+    assert_eq!(summary["divergence"]["uncheckable"], 124);
     // /bin/sh is never run directly: it is not the pinned executable.
     let log = String::from_utf8(out.stdout.clone()).unwrap();
     assert!(
@@ -347,7 +347,7 @@ fn exit_status_follows(script: &Path, judge: &Path) {
     let (code, summary, n) = run("1", "true");
     assert_eq!((code, n), (1, runs + 1), "{summary}");
     // The first agreement run that exits 2 ends the agreement section (the
-    // 122 divergence probes before it all ran).
+    // 124 divergence probes before it all ran).
     let (code, summary, n) = run("2", "true");
     assert_eq!(
         (code, n, &summary["stopped_early"]),

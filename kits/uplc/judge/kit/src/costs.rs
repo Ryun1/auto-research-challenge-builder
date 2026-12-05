@@ -558,8 +558,10 @@ mod tests {
         (used.cpu, used.mem, shown)
     }
 
-    // Review Focus 3. Budgets from the spike's probes/results.tsv, rows
-    // "1.1.24 with_protocol(11)". What proves protocol 11 is in effect are the
+    // Proves the pinned cost model is protocol 11's, all 350 parameters.
+    // Budgets measured before the kit was written, by a separate evaluator on
+    // uplc 1.1.24 (`eval_as_with_protocol(PlutusV3, 11, …)`, its
+    // probes/results.tsv rows "1.1.24 with_protocol(11)"). What proves protocol 11 is in effect are the
     // probes whose budget differs at protocol 10: divideInteger small by big
     // (PV10: 165,948 cpu), appendString (PV10: 24,063,900 / 1,004) and `case`
     // on a bool (PV10: an error). quotientInteger is the control: it costs the

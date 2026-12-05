@@ -2,13 +2,15 @@
 //! source tree. Writes `$OUT_DIR/kits.rs`: one `KitFile` per file, sorted by path.
 //!
 //! In a git checkout of this repository, a kit is the files git tracks (`git ls-files`,
-//! so a `git add`ed file counts): any other file under `kits/` (untracked or ignored, a
-//! `.DS_Store`, an editor's swap file, a notes file) fails the build with its path,
-//! except inside a directory named `target` (build output, never embedded). Outside a
-//! git checkout (a crates.io-style tarball), the files on disk are embedded, skipping
-//! directories named `target`, `judge/bin`, files named `.DS_Store`, and whatever the
-//! kit's own `.gitignore` lists. Either way, a symlink anywhere in a kit, a kit directory
-//! missing from or not listed in `KITS`, or an empty kit fails the build.
+//! so a `git add`ed file counts). An untracked file that git ignores (a `.gitignore`
+//! anywhere, `.git/info/exclude`, the user's global excludes) is skipped, as is a
+//! directory named `target` (build output): neither is embedded. Any other untracked file
+//! under `kits/` (a notes file, a new kit file not yet added) fails the build with its
+//! path. Outside a git checkout (a crates.io-style tarball), the files on disk are
+//! embedded, skipping directories named `target`, `judge/bin`, files named `.DS_Store`,
+//! and whatever the kit's own `.gitignore` lists. Either way, a symlink anywhere in a
+//! kit, a kit directory missing from or not listed in `KITS`, or an empty kit fails the
+//! build.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -87,9 +89,21 @@ fn read_gitignore(kit_dir: &Path, kit: &str) -> Vec<Ignore> {
     out
 }
 
-/// The files git tracks under `kits/` (paths relative to `kits/`), when `root` is the top
-/// of a git checkout; `None` outside one, or without git.
-fn tracked(root: &Path) -> Option<HashSet<String>> {
+/// Paths under `kits/` that git lists, relative to `kits/`.
+fn under_kits(list: &[u8]) -> HashSet<String> {
+    list.split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let p = String::from_utf8_lossy(p);
+            p.strip_prefix("kits/").unwrap_or(&p).to_string()
+        })
+        .collect()
+}
+
+/// When `root` is the top of a git checkout: the files git tracks under `kits/`, and the
+/// untracked paths there that git ignores (a wholly ignored directory as one entry ending
+/// in `/`), both relative to `kits/`. `None` outside a checkout, or without git.
+fn tracked(root: &Path) -> Option<(HashSet<String>, HashSet<String>)> {
     let git = |args: &[&str]| -> Option<Vec<u8>> {
         let out = Command::new("git")
             .arg("-C")
@@ -107,22 +121,26 @@ fn tracked(root: &Path) -> Option<HashSet<String>> {
     }
     let list = git(&["ls-files", "-z", "--", "kits"])
         .unwrap_or_else(|| fail(format!("git ls-files in {}", root.display())));
-    Some(
-        list.split(|&b| b == 0)
-            .filter(|p| !p.is_empty())
-            .map(|p| {
-                let p = String::from_utf8_lossy(p);
-                p.strip_prefix("kits/").unwrap_or(&p).to_string()
-            })
-            .collect(),
-    )
+    let ignored = git(&[
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "--",
+        "kits",
+    ])
+    .unwrap_or_else(|| fail(format!("git ls-files --ignored in {}", root.display())));
+    Some((under_kits(&list), under_kits(&ignored)))
 }
 
 struct Walk<'a> {
     kit: &'a str,
     ignore: Vec<Ignore>,
-    /// In a git checkout: the tracked files under `kits/`, relative to `kits/`.
-    tracked: Option<&'a HashSet<String>>,
+    /// In a git checkout: the tracked files under `kits/`, and the untracked paths there
+    /// that git ignores, relative to `kits/`.
+    tracked: Option<&'a (HashSet<String>, HashSet<String>)>,
     /// (relative path, absolute path, executable)
     files: Vec<(String, PathBuf, bool)>,
     /// Paths for `cargo:rerun-if-changed`.
@@ -131,9 +149,11 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     fn skipped(&self, rel: &str, name: &str, is_dir: bool) -> bool {
-        if self.tracked.is_some() {
-            // Git decides; build output is the only thing allowed to sit untracked.
-            return is_dir && name == "target";
+        if let Some((_, ignored)) = self.tracked {
+            // Git decides: build output and what git ignores are skipped, never embedded.
+            let slash = if is_dir { "/" } else { "" };
+            return (is_dir && name == "target")
+                || ignored.contains(&format!("{}/{rel}{slash}", self.kit));
         }
         (is_dir && (name == "target" || rel == "judge/bin"))
             || (!is_dir && name == ".DS_Store")
@@ -187,12 +207,12 @@ impl Walk<'_> {
                 }
             } else if kind.is_file() {
                 use std::os::unix::fs::PermissionsExt;
-                if let Some(tracked) = self.tracked {
+                if let Some((tracked, _)) = self.tracked {
                     if !tracked.contains(&format!("{}/{child_rel}", self.kit)) {
                         fail(format!(
-                            "kits/{}/{child_rel} is not tracked by git (untracked or ignored): \
-                             `git add` it or remove it; only build output in a `target` \
-                             directory may sit untracked under kits/",
+                            "kits/{}/{child_rel} is not tracked by git: `git add` it or \
+                             remove it; only build output in a `target` directory and files \
+                             git ignores may sit untracked under kits/",
                             self.kit
                         ));
                     }
