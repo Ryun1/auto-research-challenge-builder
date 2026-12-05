@@ -1,5 +1,6 @@
-//! A challenge's page (`<slug>/index.html`), first half: the bar to beat, the progress
-//! chart, the leaderboard and the measured values. Task 9 adds the rest.
+//! A challenge's page (`<slug>/index.html`): the bar to beat, the progress chart, the
+//! leaderboard and the measured values; then how to enter, every attempt, the lineage, how it
+//! is judged and what that does not check, the context, reference points and data links.
 //!
 //! Every string from a submission (login, id, model, harness, metric keys and string values
 //! from runs) goes in through `untrusted`; links only through `Href::internal` of a `page`
@@ -445,11 +446,13 @@ fn measured_section(c: &Value) -> Option<Html> {
 }
 
 /// The `<main>` of a challenge's page; the progress chart's time axis ends at `generated_at`.
+/// `base_url` (where the site is served) is printed in the agent line of `#enter`.
 pub(crate) fn challenge_page(
     c: &Value,
     _data: &Value,
-    _cfg: &SiteConfig,
+    cfg: &SiteConfig,
     generated_at: &str,
+    base_url: &str,
 ) -> Html {
     let title = c["title"]
         .as_str()
@@ -470,7 +473,695 @@ pub(crate) fn challenge_page(
     {
         main.push(part);
     }
+    main.push(second_half(c, cfg, base_url));
     main
+}
+
+// ---- Task 9: the second half of the page: enter, attempts, lineage, judging, context. ----
+//
+// Repository text (PROMPT.md, SUBMITTING.md steps, context.toml, targets, THREAT_MODEL.md)
+// goes in through `text`/`untrusted_plain`; submission text (login, id, reason, a declared
+// parent) through `untrusted`. The only data-derived attribute value is `data-by`, a login
+// that passes `ident`.
+
+use super::brief;
+use super::html::{ident, Repo};
+use super::lineage;
+use crate::patch::strip_invisible;
+
+/// A number as the page prints it: `value_text`, with U+2212 for minus.
+fn value_html(c: &Value, v: Option<f64>) -> Html {
+    text(&num::minus(&num::value_text(c, v)))
+}
+
+/// Text with `code` spans between backticks, as `brief::limit_rows` writes them.
+fn code_text(s: &str) -> Html {
+    Html::concat(s.split('`').enumerate().map(|(i, part)| {
+        if i % 2 == 1 {
+            el("code", &[], text(part))
+        } else {
+            text(part)
+        }
+    }))
+}
+
+/// The repository, when the site may link to it.
+fn public_repo(cfg: &SiteConfig) -> Option<(Repo, &str)> {
+    let r = cfg.repo.as_deref().filter(|_| cfg.public_repo)?;
+    Some((Repo::parse(r)?, r))
+}
+
+/// `<button class="copy" data-copy="…" hidden>`: Task 12's script shows it and copies `target`.
+fn copy_button(target: &'static str, label: &str) -> Html {
+    el(
+        "button",
+        &[
+            ("type", "button"),
+            ("class", "copy"),
+            ("data-copy", target),
+            ("hidden", ""),
+        ],
+        text(label),
+    )
+}
+
+/// The lead sentence of `#enter`, as the old page's `enter()` wrote it.
+fn enter_lead(c: &Value) -> Html {
+    let slug = str_of(&c["slug"]);
+    let mut lead;
+    if c["submission_mode"] == "patch" {
+        lead = text("Open a pull request from your fork that adds one file, ");
+        lead.push(el(
+            "code",
+            &[],
+            text(&format!(
+                "challenges/{slug}/submissions/<your-login>-<name>.patch"
+            )),
+        ));
+    } else {
+        lead = text("Open a pull request that changes only ");
+        for (i, e) in arr(&c["editable"])
+            .iter()
+            .filter_map(Value::as_str)
+            .enumerate()
+        {
+            if i > 0 {
+                lead.push(text(", "));
+            }
+            lead.push(el("code", &[], text(&format!("challenges/{slug}/{e}"))));
+        }
+    }
+    lead.push(text(". CI scores it and comments the result on the PR."));
+    el("p", &[("class", "enter-lead")], lead)
+}
+
+/// The `SUBMITTING.md` steps, each split into a head and a body at its first `. ` as before.
+fn steps_list(c: &Value) -> Option<Html> {
+    let steps: Vec<&str> = arr(&c["submit_steps"])
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    if steps.is_empty() {
+        return None;
+    }
+    let items = steps.iter().map(|t| {
+        let body = match t.find(". ").filter(|&i| i > 0 && i < 80) {
+            Some(i) => {
+                let mut b = el("span", &[("class", "step-head")], text(&t[..=i]));
+                b.push(text(" "));
+                b.push(el("span", &[("class", "step-body")], text(&t[i + 2..])));
+                b
+            }
+            None => el("span", &[("class", "step-head")], text(t)),
+        };
+        el("li", &[], body)
+    });
+    Some(el("ol", &[("class", "steps")], Html::concat(items)))
+}
+
+/// `#limits`: what a submission must stay within, as a `<dl>`.
+fn limits_html(c: &Value) -> Option<Html> {
+    let rows = brief::limit_rows(c);
+    if rows.is_empty() {
+        return None;
+    }
+    let dl = Html::concat(rows.into_iter().map(|(term, value)| {
+        let value = if term == "Builds-on" {
+            brief::BUILDS_ON_PAGE.to_string()
+        } else {
+            value
+        };
+        dl_row(term, code_text(&value))
+    }));
+    let mut h = el("h3", &[("id", "limits")], text("Limits"));
+    h.push(el("dl", &[("class", "limits")], dl));
+    Some(h)
+}
+
+/// `#enter`: the lead, the commands (patch mode), the steps, the agent prompt and line, the
+/// limits. A closed challenge says so and nothing else. A pending one (no baseline yet) is
+/// open to entries: it reads as an open one, with a note that the bar is not set yet.
+fn enter_section(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
+    if c["state"] == "closed" {
+        let p = el(
+            "p",
+            &[("class", "enter-lead")],
+            text("This challenge is closed to new submissions."),
+        );
+        return section("enter", "Enter", p);
+    }
+    let slug = str_of(&c["slug"]);
+    let mut body = enter_lead(c);
+    if c["state"] == "pending" {
+        body.push(el(
+            "p",
+            &[("class", "enter-note")],
+            text("No baseline has been scored yet: the bar is set by the first run on main."),
+        ));
+    }
+    let commands = brief::enter_commands(c, cfg);
+    if !commands.is_empty() {
+        let code = el("code", &[("id", "enter-cmds")], text(&commands.join("\n")));
+        body.push(el("pre", &[("class", "cmds"), ("tabindex", "0")], code));
+        body.push(copy_button("enter-cmds", "Copy commands"));
+    }
+    if let Some(steps) = steps_list(c) {
+        body.push(steps);
+    }
+    let prompt = c["prompt"].as_str().filter(|p| !p.trim().is_empty());
+    // Shown when the challenge has a brief; the base is checked again by `pages::base_url`.
+    let agent = super::base_url(base_url)
+        .ok()
+        .filter(|_| c["agent"].is_string())
+        .map(|base| format!("Read {base}/{slug}/agent.md and follow it."));
+    if prompt.is_some() || agent.is_some() {
+        body.push(el("h3", &[], text("With a coding agent")));
+    }
+    if let Some(p) = prompt {
+        body.push(el("pre", &[("id", "agent-prompt")], text(p)));
+        body.push(copy_button("agent-prompt", "Copy agent prompt"));
+    }
+    if let Some(line) = agent {
+        let lead = if prompt.is_some() {
+            "Or give your agent one line:"
+        } else {
+            "Give your agent one line:"
+        };
+        body.push(el("p", &[("class", "agent-lead")], text(lead)));
+        body.push(el(
+            "p",
+            &[("class", "agent-line")],
+            el("code", &[], text(&line)),
+        ));
+    }
+    if let Some(l) = limits_html(c) {
+        body.push(l);
+    }
+    section("enter", "Enter", body)
+}
+
+/// A reason as the old page showed it: a long measured float (`1.0963363298988489`) reads as
+/// `1.0963` (digits, `.`, five or more digits; as `tidy()` in the old `app.js`).
+fn tidy(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        let start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        let int_end = i;
+        if int_end > start && i < b.len() && b[i] == b'.' {
+            let mut j = i + 1;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j - i > 5 {
+                if let Ok(v) = s[start..j].parse::<f64>() {
+                    out.push_str(&format!("{v:.4}"));
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        if int_end > start {
+            out.push_str(&s[start..int_end]);
+            continue;
+        }
+        // One character (never splits one: digits and '.' are ASCII).
+        let ch = s[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// The stage of an attempt in words.
+fn stage_html(stage: &str) -> Html {
+    match stage {
+        "pr" => text("PR check"),
+        "promotion" => text("Decision on main"),
+        "" => text("–"),
+        other => untrusted(other),
+    }
+}
+
+/// `#attempts`: every attempt but the baseline, newest first, failures included. In place, a
+/// PR check and the decision on main are separate rows (they share no key to pair them on).
+fn attempts_section(c: &Value, cfg: &SiteConfig) -> Html {
+    let mut body = Html::default();
+    let pulls = public_repo(cfg)
+        .and_then(|(_, r)| Href::github(&format!("https://github.com/{r}/pulls")))
+        .map(|h| el("p", &[], a(Some(&h), text("Open pull requests on GitHub"))))
+        .unwrap_or_default();
+    body.push(el("div", &[("id", "open-prs")], pulls));
+    let rows: Vec<&Value> = arr(&c["attempts"])
+        .iter()
+        .filter(|a| a["stage"] != "baseline" && a["status"] != "baseline")
+        .collect();
+    if rows.is_empty() {
+        body.push(el("p", &[("class", "empty")], text("No attempts yet.")));
+        return section("attempts", "Attempts", body);
+    }
+    body.push(el(
+        "form",
+        &[("class", "filters"), ("hidden", "")],
+        Html::default(),
+    ));
+    let trs = Html::concat(rows.iter().map(|r| {
+        let (stage, status) = (str_of(&r["stage"]), str_of(&r["status"]));
+        let (_, _, class) = num::outcome(stage, status);
+        let by = strip_invisible(str_of(&r["by"]));
+        let mut attrs: Vec<(&'static str, &str)> = vec![("data-status", class)];
+        if let Some(b) = ident(by.trim()) {
+            attrs.push(("data-by", b));
+        }
+        let sub = match key_label(r) {
+            Some(label) => {
+                let href = r["page"].as_str().and_then(|p| Href::internal(p, DEPTH));
+                a(href.as_ref(), untrusted(&label))
+            }
+            None => text("–"),
+        };
+        let value = finite(&r["value"]);
+        let mut tr = td(time_html(str_of(&r["at"])));
+        tr.push(td(opt_text(&r["by"])));
+        tr.push(td(sub));
+        tr.push(td(stage_html(stage)));
+        tr.push(td(super::hub::outcome_badge(stage, status)));
+        tr.push(el("td", &[("class", "num")], value_html(c, value)));
+        tr.push(td(opt_text(&Value::String(tidy(str_of(&r["reason"]))))));
+        el("tr", &attrs, tr)
+    }));
+    let mut table = thead(&[
+        "When",
+        "Who",
+        "Submission",
+        "Stage",
+        "Outcome",
+        "Value",
+        "Why",
+    ]);
+    table.push(el("tbody", &[], trs));
+    body.push(el("table", &[("class", "attempts")], table));
+    section("attempts", "Attempts", body)
+}
+
+/// `#lineage`: who built on whom. Patch mode only.
+fn lineage_section(c: &Value) -> Option<Html> {
+    let tree = lineage::lineage(c, DEPTH)?;
+    let mut body = el(
+        "p",
+        &[("class", "lineage-note")],
+        text("Each submission names the one it builds on. Every patch still applies to the frozen baseline."),
+    );
+    body.push(tree);
+    Some(section("lineage", "Lineage", body))
+}
+
+const PATCH_JUDGING: [&str; 6] = [
+    "The gate checks the pull request adds one patch file and nothing else.",
+    "CI applies it to the frozen baseline and scores it once: a claim.",
+    "A patch that verifies is landed on main; one that fails stays open for another push.",
+    "On main, two independent runs with fresh seeds score it against the current record.",
+    "It becomes the record only if both runs clear the bar.",
+    "A patch rejected on main is removed.",
+];
+
+const INPLACE_JUDGING: [&str; 6] = [
+    "The gate checks the pull request changes only the challenge's editable files.",
+    "CI scores it once: a claim.",
+    "A maintainer merges it.",
+    "On main, two independent runs with fresh seeds score it against the current record.",
+    "It becomes the record only if both runs clear the bar.",
+    "A change that does not become the record is reverted.",
+];
+
+/// The gate's rules, one line each: patch mode from `docs/pipeline.md` "Gate rules", in
+/// place from the in-place gate (editable paths, file kinds, size cap). Code in backticks.
+fn gate_rules(c: &Value) -> Vec<String> {
+    let slug = str_of(&c["slug"]);
+    let bytes = |k: &str| {
+        c[k].as_u64()
+            .map_or("the cap".to_string(), |n| format!("{n} bytes"))
+    };
+    if c["submission_mode"] == "patch" {
+        vec![
+            format!("The pull request adds exactly one file, `challenges/{slug}/submissions/<id>.patch`, and changes nothing else."),
+            "The challenge is open.".into(),
+            "The id is well-formed and starts with the pull request author's login and a hyphen.".into(),
+            "The id has not landed on main before and has no decision on main.".into(),
+            format!("The file is a regular file of at most {}.", bytes("max_patch_bytes")),
+            format!("The header names this challenge, every path is editable, the diff applies to the baseline, and the patched tree is at most {} and differs from the baseline.", bytes("max_bytes")),
+            "Builds-on is `baseline` or a landed patch.".into(),
+            "The patched tree differs from every landed patch's tree, so a copy cannot land as a new entry.".into(),
+        ]
+    } else {
+        vec![
+            "The pull request changes only the challenge's editable files.".into(),
+            "No symlinks or submodules: regular files only.".into(),
+            format!("The challenge's tree is at most {}.", bytes("max_bytes")),
+        ]
+    }
+}
+
+/// `#judging`: the steps from a pull request to a record, the gate's rules and the facts of
+/// the measurement (`judging`, the feed's `bar` and the runner).
+fn judging_section(c: &Value) -> Html {
+    let patch = c["submission_mode"] == "patch";
+    let steps = if patch {
+        PATCH_JUDGING
+    } else {
+        INPLACE_JUDGING
+    };
+    let mut body = el(
+        "ol",
+        &[("class", "judging-steps")],
+        Html::concat(steps.iter().map(|s| el("li", &[], text(s)))),
+    );
+    body.push(el(
+        "h3",
+        &[("id", "gate-rules")],
+        text("What the gate checks"),
+    ));
+    body.push(el(
+        "ol",
+        &[("class", "gate-rules")],
+        Html::concat(gate_rules(c).iter().map(|r| el("li", &[], code_text(r)))),
+    ));
+    let j = &c["judging"];
+    let mut facts = Html::default();
+    for (term, key) in [
+        ("Statistic", "statistic"),
+        ("Pairing", "pairing"),
+        ("Runner", "runner"),
+    ] {
+        if let Some(v) = j[key].as_str().filter(|v| !v.trim().is_empty()) {
+            facts.push(dl_row(term, untrusted_plain(v)));
+        }
+    }
+    if let Some(salted) = j["salted_inputs"].as_bool() {
+        facts.push(dl_row(
+            "Inputs",
+            text(if salted { "Salted per run" } else { "Fixed" }),
+        ));
+    }
+    if patch {
+        facts.push(dl_row(
+            "Large jumps",
+            text("Promoted automatically; the verifier's checks are the only guard."),
+        ));
+    }
+    body.push(el("dl", &[("class", "judging")], facts));
+    section("judging", "How it is judged", body)
+}
+
+/// `#not-checked`: the threat model's sections, the context's cautions, and a link to the
+/// whole threat model when the repository is public. None when there is nothing to say.
+fn not_checked_section(c: &Value, cfg: &SiteConfig) -> Option<Html> {
+    let mut body = Html::default();
+    let sections = arr(&c["threat_model"]);
+    for s in sections {
+        let items: Vec<&str> = arr(&s["items"]).iter().filter_map(Value::as_str).collect();
+        if items.is_empty() {
+            continue;
+        }
+        body.push(el("h3", &[], untrusted_plain(str_of(&s["title"]))));
+        body.push(el(
+            "ul",
+            &[],
+            Html::concat(items.iter().map(|i| el("li", &[], untrusted_plain(i)))),
+        ));
+    }
+    let cautions: Vec<&str> = arr(&c["context"]["cautions"])
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    if !cautions.is_empty() {
+        body.push(el("h3", &[], text("What the score leaves out")));
+        body.push(el(
+            "ul",
+            &[],
+            Html::concat(cautions.iter().map(|t| el("li", &[], untrusted_plain(t)))),
+        ));
+    }
+    if body.is_empty() {
+        return None;
+    }
+    if !sections.is_empty() {
+        let path = format!("challenges/{}/THREAT_MODEL.md", str_of(&c["slug"]));
+        if let Some(h) = public_repo(cfg).and_then(|(r, _)| Href::blob(&r, &path)) {
+            body.push(el(
+                "p",
+                &[("class", "threat-link")],
+                a(Some(&h), text("Read the full threat model")),
+            ));
+        }
+    }
+    Some(section("not-checked", "What this does not check", body))
+}
+
+/// A `<p class=…>` of repository text, when it is not blank.
+fn para(class: &'static str, s: &str) -> Option<Html> {
+    (!s.trim().is_empty()).then(|| el("p", &[("class", class)], untrusted_plain(s)))
+}
+
+/// `#why`: `context.toml`, as the old page's `contextSection` (cautions are in
+/// `#not-checked`). None without a one-line summary, as before.
+fn why_section(c: &Value) -> Option<Html> {
+    let x = &c["context"];
+    let one = x["one_line"].as_str().filter(|s| !s.trim().is_empty())?;
+    let mut body = el("p", &[("class", "ctx-lead")], untrusted_plain(one));
+    body.push(para("ctx-p", str_of(&x["stakes"])).unwrap_or_default());
+    let flow: Vec<&Value> = arr(&x["flow"])
+        .iter()
+        .filter(|f| !str_of(&f["label"]).trim().is_empty())
+        .collect();
+    if !flow.is_empty() {
+        body.push(el("h3", &[], text("Where it sits")));
+        let items = flow.iter().map(|f| {
+            let here = f["this_challenge"] == true;
+            let mut li = el(
+                "span",
+                &[("class", "ctx-step")],
+                untrusted_plain(str_of(&f["label"])),
+            );
+            if here {
+                li.push(text(" "));
+                li.push(el(
+                    "span",
+                    &[("class", "out out-wait")],
+                    text("this challenge"),
+                ));
+            }
+            if let Some(d) = para("ctx-detail", str_of(&f["detail"])) {
+                li.push(d);
+            }
+            if here {
+                el("li", &[("class", "ctx-here")], li)
+            } else {
+                el("li", &[], li)
+            }
+        });
+        body.push(el("ol", &[("class", "ctx-flow")], Html::concat(items)));
+    }
+    let k = &x["calls"];
+    if let Some(v) = k["value"].as_str().filter(|s| !s.trim().is_empty()) {
+        body.push(el("h3", &[], text("How often it runs")));
+        body.push(el("p", &[("class", "ctx-p")], untrusted_plain(v)));
+        body.push(para("ctx-detail", str_of(&k["basis"])).unwrap_or_default());
+        let src = str_of(&k["source"]);
+        body.push(
+            para("ctx-source", &format!("Source: {src}"))
+                .filter(|_| !src.trim().is_empty())
+                .unwrap_or_default(),
+        );
+    }
+    let levers: Vec<&Value> = arr(&x["value_levers"])
+        .iter()
+        .filter(|l| !str_of(&l["quantity"]).trim().is_empty())
+        .collect();
+    if !levers.is_empty() {
+        body.push(el("h3", &[], text("What an improvement is worth")));
+        let items = levers.iter().map(|l| {
+            let est = l["is_estimate"] == true;
+            let mut li = el(
+                "strong",
+                &[("class", "ctx-qty")],
+                untrusted_plain(str_of(&l["quantity"])),
+            );
+            if est {
+                li.push(text(" "));
+                li.push(el("span", &[("class", "out out-plain")], text("estimate")));
+            }
+            if let Some(s) = para("ctx-detail", str_of(&l["statement"])) {
+                li.push(s);
+            }
+            let src = str_of(&l["source"]);
+            if !src.trim().is_empty() {
+                let label = if est { "Method: " } else { "Source: " };
+                li.push(para("ctx-source", &format!("{label}{src}")).unwrap_or_default());
+            }
+            el("li", &[], li)
+        });
+        body.push(el("ul", &[("class", "ctx-levers")], Html::concat(items)));
+    }
+    if let Some(w) = para("ctx-p", str_of(&x["why_this_instance"])) {
+        body.push(el("h3", &[], text("Why these inputs")));
+        body.push(w);
+    }
+    let sources: Vec<&str> = arr(&x["sources"])
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    if !sources.is_empty() {
+        body.push(el("h3", &[], text("Sources")));
+        body.push(el(
+            "ul",
+            &[("class", "ctx-list ctx-sources")],
+            Html::concat(sources.iter().map(|s| el("li", &[], untrusted_plain(s)))),
+        ));
+    }
+    Some(section("why", "Why it matters", body))
+}
+
+/// `#targets`: outside reference points from `[[targets]]`, never ranked with submissions.
+fn targets_section(c: &Value) -> Option<Html> {
+    let ts: Vec<&Value> = arr(&c["targets"])
+        .iter()
+        .filter(|t| !str_of(&t["label"]).trim().is_empty())
+        .collect();
+    if ts.is_empty() {
+        return None;
+    }
+    let status_word = |s: &str| match s {
+        "measured-here" => "measured here".to_string(),
+        _ => s.to_string(),
+    };
+    let comparable_word = |s: &str| match s {
+        "exact" => "like for like".to_string(),
+        "comparable" => "comparable".to_string(),
+        "different" => "different setup".to_string(),
+        _ => s.to_string(),
+    };
+    // As the bar: with nothing promoted, the baseline holds the record.
+    let rec = if num::record_is_baseline(c) {
+        finite(&c["baseline"]["value"])
+    } else {
+        finite(&c["record"]["value"]).or_else(|| finite(&c["baseline"]["value"]))
+    };
+    let maximise = c["direction"] == "maximise";
+    let rows = Html::concat(ts.iter().map(|t| {
+        let mut name = el("strong", &[], untrusted_plain(str_of(&t["label"])));
+        if let Some(y) = t["year"].as_u64() {
+            name.push(text(" "));
+            name.push(el("span", &[("class", "sub")], text(&y.to_string())));
+        }
+        let comparable = str_of(&t["comparable"]);
+        let mut kind = untrusted_plain(&format!("{}, ", status_word(str_of(&t["status"]))));
+        let class = if comparable == "exact" {
+            "out out-wait"
+        } else {
+            "out"
+        };
+        kind.push(el(
+            "span",
+            &[("class", class)],
+            untrusted_plain(&comparable_word(comparable)),
+        ));
+        let v = finite(&t["value"]);
+        let cmp = match (comparable, v, rec) {
+            ("exact", Some(v), Some(r)) if r == v => "the record matches it",
+            ("exact", Some(v), Some(r)) if (maximise && r > v) || (!maximise && r < v) => {
+                "the record beats it"
+            }
+            ("exact", Some(_), Some(_)) => "the record trails it",
+            ("exact", _, _) => "no record yet",
+            _ => "context only",
+        };
+        let mut tr = td(name);
+        tr.push(el("td", &[("class", "num")], value_html(c, v)));
+        tr.push(td(kind));
+        tr.push(td(text(cmp)));
+        el("tr", &[], tr)
+    }));
+    let mut table = thead(&["Reference", &metric_label(c), "Kind", "vs record"]);
+    table.push(el("tbody", &[], rows));
+    let mut body = el(
+        "p",
+        &[("class", "block-note")],
+        text("Outside results, for context. Never ranked with submissions."),
+    );
+    body.push(el("table", &[("class", "targets")], table));
+    let notes = Html::concat(ts.iter().map(|t| {
+        let mut li = el(
+            "strong",
+            &[],
+            untrusted_plain(&format!("{}: ", str_of(&t["label"]))),
+        );
+        let note = str_of(&t["note"]);
+        if !note.trim().is_empty() {
+            li.push(untrusted_plain(&format!("{note} ")));
+        }
+        li.push(el(
+            "span",
+            &[("class", "ctx-source")],
+            untrusted_plain(&format!("Source: {}", str_of(&t["source"]))),
+        ));
+        el("li", &[], li)
+    }));
+    body.push(el("ul", &[("class", "ctx-list ctx-sources")], notes));
+    Some(section("targets", "Reference points", body))
+}
+
+/// `#data`: the challenge's feed (when one was written), the site's data and the agent brief.
+fn data_section(c: &Value) -> Html {
+    let mut links = Vec::new();
+    if let Some(f) = c["feed"].as_str() {
+        if let Some(h) = Href::internal(f, DEPTH) {
+            links.push(el("li", &[], a(Some(&h), untrusted_plain(f))));
+        }
+    }
+    if let Some(h) = Href::internal("challenges.json", DEPTH) {
+        links.push(el("li", &[], a(Some(&h), text("challenges.json"))));
+    }
+    if let Some(h) = c["agent"].as_str().and_then(|p| Href::internal(p, DEPTH)) {
+        links.push(el(
+            "li",
+            &[],
+            a(Some(&h), text("agent.md (the brief for coding agents)")),
+        ));
+    }
+    section(
+        "data",
+        "Data",
+        el("ul", &[("class", "data-links")], Html::concat(links)),
+    )
+}
+
+/// The second half of a challenge's page, in order: `#enter`, `#attempts`, `#lineage`,
+/// `#judging`, `#not-checked`, `#why`, `#targets`, `#data`.
+pub(crate) fn second_half(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
+    let mut out = enter_section(c, cfg, base_url);
+    out.push(attempts_section(c, cfg));
+    for part in [
+        lineage_section(c),
+        Some(judging_section(c)),
+        not_checked_section(c, cfg),
+        why_section(c),
+        targets_section(c),
+        Some(data_section(c)),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        out.push(part);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -573,7 +1264,8 @@ mod tests {
             m.contains("<td class=\"num\">1852</td><td class=\"num\">1672</td><td class=\"num\">+9.72%</td>"),
             "{m}"
         );
-        assert!(!p.contains("<script>alert") && !p.contains("javascript:"));
+        // mallory's declared parent is shown as text in the lineage; never in an attribute.
+        assert!(!p.contains("<script>alert") && !p.contains("=\"javascript:"));
         for bad in ["NaN", "undefined", ">null<", "inf<"] {
             assert!(!p.contains(bad), "{bad}");
         }
@@ -590,7 +1282,7 @@ mod tests {
 
     fn render(c: &Value) -> String {
         let _ = crate::pages::html::dropped_attrs();
-        let h = challenge_page(c, &json!({}), &cfg(), "2026-12-05T00:00:00Z");
+        let h = challenge_page(c, &json!({}), &cfg(), "2026-12-05T00:00:00Z", "https://x");
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
         let s = h.as_str().to_string();
         for bad in ["NaN", "undefined", ">null<", "inf<", "Infinity"] {
@@ -731,11 +1423,15 @@ mod tests {
                           "submission": "javascript:alert(1)", "page": "javascript:alert(1)",
                           "runs": [{"metrics": {evil: evil}}]}]});
         let s = render(&c);
-        assert!(
-            !s.contains("<script") && !s.contains('\u{202E}') && !s.contains("href="),
-            "{s}"
-        );
+        assert!(!s.contains("<script") && !s.contains('\u{202E}'), "{s}");
         assert!(s.contains("2.5% past the record") && s.contains("+50.00%"));
+        // Every href on the page: only the site's own data (#data); nothing the rows wrote.
+        let hrefs: Vec<&str> = s
+            .split("href=\"")
+            .skip(1)
+            .map(|r| &r[..r.find('"').unwrap()])
+            .collect();
+        assert_eq!(hrefs, ["../challenges.json"], "{s}");
     }
 
     #[test]
@@ -747,5 +1443,222 @@ mod tests {
             "attempts": [{"at": "2026-12-01T00:00:00Z", "status": "baseline", "stage": "baseline", "value": 1.0}]});
         let s = render(&c);
         assert!(!s.contains("id=\"measured\"") && s.contains("Em, higher is better"));
+    }
+
+    // Task 9: enter, attempts, lineage, judging, context.
+
+    #[test]
+    fn enter_gives_copyable_commands_and_the_prompt() {
+        let (out, _) = fixture_site("enter");
+        let p = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
+        assert!(p.contains(
+            "gh repo fork Ryun1/cardano-pq-challenges --clone &amp;&amp; cd cardano-pq-challenges"
+        ));
+        assert!(p.contains("scripts/get-cb.sh\ncb work aiken-lms"));
+        assert!(p.contains("cb patch aiken-lms --id &lt;your-login&gt;-&lt;name&gt;"));
+        assert!(
+            p.contains("<pre id=\"agent-prompt\">")
+                && p.contains("Read https://ryun1.github.io/cardano-pq-challenges/aiken-lms/agent.md and follow it.")
+        );
+        // Ruling: Builds-on is checked by the gate (rule 7) and is attribution only.
+        assert!(
+            p.contains("checked by gate rule 7, attribution only"),
+            "{p}"
+        );
+        assert!(!p.contains("never checked"));
+        assert_eq!(crate::pages::html::dropped_attrs(), 0);
+    }
+
+    #[test]
+    fn attempts_include_failures_with_reasons() {
+        let (out, _) = fixture_site("attempts");
+        let p = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
+        let rows = p.split("<tr data-status=").count() - 1;
+        assert_eq!(rows, 16);
+        assert!(p.contains("data-status=\"bad\" data-by=\"bob\""));
+        assert!(p.contains(">verify failed<") && !p.contains("/home/runner"));
+        assert!(
+            p.contains("Failed checks")
+                && p.contains("Rejected on main")
+                && p.contains("Run failed")
+        );
+        assert_eq!(crate::pages::html::dropped_attrs(), 0);
+    }
+
+    #[test]
+    fn lineage_is_a_tree_from_the_baseline() {
+        let (out, _) = fixture_site("lineage");
+        let p = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
+        let l = &p[p.find("id=\"lineage\"").unwrap()..];
+        let pos = |s: &str| l.find(s).unwrap();
+        assert!(
+            pos("alice-prefix-once") < pos("carol-bitwise-digits")
+                && pos("carol-bitwise-digits") < pos("alice-unrolled")
+                && pos("alice-unrolled") < pos("erin-kc-appends")
+        );
+        assert!(l.contains("Builds on a submission not in this record"));
+        let tail = &l[pos("Builds on a submission not in this record")..];
+        assert!(tail.contains("mallory-xss") && tail.contains("javascript:alert(1)//../../index"));
+        assert!(!l[..l.find("</section>").unwrap()].contains("href=\"javascript"));
+        assert_eq!(crate::pages::html::dropped_attrs(), 0);
+    }
+
+    #[test]
+    fn judging_says_what_is_not_checked() {
+        let (out, _) = fixture_site("judging");
+        let p = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
+        assert!(p.contains("It becomes the record only if both runs clear the bar."));
+        assert!(p.contains("Statefulness is the user&#39;s risk: a reused one-time key leaks."));
+        assert!(p.contains(
+            "https://github.com/Ryun1/cardano-pq-challenges/blob/main/challenges/aiken-lms/THREAT_MODEL.md"
+        ));
+        assert_eq!(crate::pages::html::dropped_attrs(), 0);
+    }
+
+    /// The attempts table with nothing, with only failures, and with a pair it does not know.
+    #[test]
+    fn attempts_read_with_none_failures_only_and_unknown_pairs() {
+        let base = json!({"slug": "z", "title": "Z", "state": "open", "direction": "maximise", "metric": "m",
+            "submission_mode": "patch", "min_improvement_bips": 100,
+            "baseline": {"value": 1.0, "at": "2026-12-01T00:00:00Z"}, "record": null, "to_beat": 1.01,
+            "board": [], "patches": []});
+        let with = |attempts: Value| {
+            let mut c = base.clone();
+            c["attempts"] = attempts;
+            render(&c)
+        };
+        let att = |s: &str| s[s.find("id=\"attempts\"").unwrap()..].to_string();
+        // Nothing but the baseline: an empty note, no table, no filter form.
+        let s = with(
+            json!([{"at": "2026-12-01T00:00:00Z", "stage": "baseline", "status": "baseline", "value": 1.0}]),
+        );
+        let a = att(&s);
+        assert!(
+            a.contains("No attempts yet.") && !a.contains("<table") && !a.contains("<form"),
+            "{a}"
+        );
+        assert!(a.contains("<div id=\"open-prs\"></div>"), "{a}");
+        assert!(!s.contains("id=\"lineage\""), "no patches, no lineage");
+        // Only failures: each a row, with its reason, a dash for no value.
+        let s = with(json!([
+            {"at": "2026-12-02T00:00:00Z", "stage": "pr", "status": "rejected", "by": "bob", "submission": "bob-x",
+             "page": "z/s/bob-x.html", "value": null, "reason": "verify failed"},
+            {"at": "2026-12-01T12:00:00Z", "stage": "promotion", "status": "infra_failed", "by": "eve\u{202E}",
+             "submission": "eve-y", "page": "z/s/eve-y.html", "value": null, "reason": ""}]));
+        let a = att(&s);
+        assert_eq!(a.matches("<tr data-status=").count(), 2, "{a}");
+        assert!(
+            a.contains("<form class=\"filters\" hidden=\"\"></form>"),
+            "{a}"
+        );
+        assert!(
+            a.contains("<tr data-status=\"bad\" data-by=\"bob\">")
+                && a.contains("<tr data-status=\"warn\" data-by=\"eve\">"),
+            "{a}"
+        );
+        assert!(
+            a.contains("<td>PR check</td>") && a.contains("<td>Decision on main</td>"),
+            "{a}"
+        );
+        assert!(
+            a.contains("<bdi>verify failed</bdi>") && a.contains("<td class=\"num\">–</td>"),
+            "{a}"
+        );
+        // An unknown pair, a hostile login and stage: words, not markup; no data-by.
+        let s = with(
+            json!([{"at": "t?", "stage": "<i>s</i>", "status": "weird", "by": "<b>x</b>",
+            "submission": "javascript:alert(1)", "page": "javascript:alert(1)", "value": 2.0, "reason": "<script>"}]),
+        );
+        let a = att(&s);
+        assert!(
+            a.contains("<tr data-status=\"plain\"><td>") && a.contains("Unrecognised"),
+            "{a}"
+        );
+        assert!(
+            a.contains("&lt;i&gt;s&lt;/i&gt;") && !a.contains("<b>") && !a.contains("<script"),
+            "{a}"
+        );
+        assert!(!a.contains("href=\"javascript"), "{a}");
+    }
+
+    #[test]
+    fn long_floats_in_a_reason_read_as_four_decimals() {
+        assert_eq!(
+            tidy("candidate/record = 1.0211453723953268 on the same samples (bar 0.01)"),
+            "candidate/record = 1.0211 on the same samples (bar 0.01)"
+        );
+        assert_eq!(
+            tidy("claims 1.596178 vs 12.34567; é—≥ 3.1415"),
+            "claims 1.5962 vs 12.3457; é—≥ 3.1415"
+        );
+        assert_eq!(tidy(""), "");
+        assert_eq!(tidy("1.23456."), "1.2346.");
+    }
+
+    /// Closed: the sentence and nothing else. Pending: commands and a note. In place: steps
+    /// and in-place judging, no lineage.
+    #[test]
+    fn enter_and_judging_in_every_state_and_mode() {
+        let mut c = json!({"slug": "z", "title": "Z", "state": "closed", "direction": "maximise", "metric": "m",
+            "submission_mode": "patch", "min_improvement_bips": 100, "editable": ["a/"], "max_bytes": 64,
+            "max_patch_bytes": 32, "baseline": {"value": 1.0, "at": "2026-12-01T00:00:00Z"}, "record": null,
+            "to_beat": 1.01, "attempts": [], "prompt": "Go.", "agent": "z/agent.md",
+            "submit_steps": ["Fork it. Then edit."],
+            "judging": {"statistic": "s", "pairing": "p", "runner": "r", "salted_inputs": false}});
+        let s = render(&c);
+        let e = &s[s.find("id=\"enter\"").unwrap()..s.find("id=\"attempts\"").unwrap()];
+        assert!(
+            e.contains("This challenge is closed to new submissions."),
+            "{e}"
+        );
+        assert!(
+            !e.contains("cb work") && !e.contains("agent-prompt") && !e.contains("Limits"),
+            "{e}"
+        );
+        c["state"] = "pending".into();
+        c["baseline"] = Value::Null;
+        let s = render(&c);
+        assert!(
+            s.contains("No baseline has been scored yet") && s.contains("cb work z"),
+            "{s}"
+        );
+        assert!(
+            s.contains("<pre id=\"agent-prompt\">Go.</pre>")
+                && s.contains("Read https://x/z/agent.md and follow it.")
+        );
+        assert!(s.contains("<span class=\"step-head\">Fork it.</span> <span class=\"step-body\">Then edit.</span>"), "{s}");
+        assert!(
+            s.contains("<dt>Patch file</dt>") && s.contains("at most 32 bytes"),
+            "{s}"
+        );
+        assert!(
+            s.contains("<dt>Inputs</dt><dd>Fixed</dd>") && s.contains("<dt>Large jumps</dt>"),
+            "{s}"
+        );
+        assert_eq!(
+            s.matches("<button type=\"button\" class=\"copy\"").count(),
+            2,
+            "{s}"
+        );
+        c["submission_mode"] = "inplace".into();
+        c["state"] = "open".into();
+        let s = render(&c);
+        assert!(
+            s.contains("Open a pull request that changes only <code>challenges/z/a/</code>."),
+            "{s}"
+        );
+        assert!(
+            !s.contains("enter-cmds") && s.contains("A maintainer merges it."),
+            "{s}"
+        );
+        assert!(
+            s.contains("The challenge&#39;s tree is at most 64 bytes.")
+                && !s.contains("Large jumps"),
+            "{s}"
+        );
+        assert!(
+            !s.contains("id=\"not-checked\"") && !s.contains("id=\"why\""),
+            "{s}"
+        );
     }
 }

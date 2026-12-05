@@ -156,11 +156,7 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
     forbidden.sort();
     forbidden.push(".github/**".into());
     let bips = spec.objective.min_improvement_bips;
-    let statistic = match (spec.challenge.kit.as_deref(), spec.challenge.family.as_str()) {
-        (Some("rust"), _) => "callgrind instruction ratio vs frozen reference; paired wall-time guard (mirrored blocks, rel-MAD)",
-        (_, "math") => "exact: certificate checked as data",
-        _ => "the challenge's score command",
-    };
+    let statistic = statistic(&spec);
     Ok(json!({
         "feed_schema_version": FEED_SCHEMA_VERSION,
         "source": "builder",
@@ -177,7 +173,7 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
             "metric": spec.objective.expr,
             "min_improvement_bips": bips,
             "statistic": statistic,
-            "pairing": "two independent runs on main must both clear the bar, or both miss it",
+            "pairing": PAIRING,
             "baseline": baseline,
         },
         "policy": {
@@ -199,6 +195,20 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
         "attempts_count": by_status.values().sum::<u64>(),
         "attempts_by_status": by_status,
     }))
+}
+
+/// The feed's `bar.pairing`, also shown on the challenge page.
+pub(crate) const PAIRING: &str =
+    "two independent runs on main must both clear the bar, or both miss it";
+
+/// The feed's `bar.statistic`: how a challenge's score is computed, by kit and family. Also
+/// shown on the challenge page (`pages::challenge`'s `judging`).
+pub(crate) fn statistic(spec: &crate::challenge::Spec) -> &'static str {
+    match (spec.challenge.kit.as_deref(), spec.challenge.family.as_str()) {
+        (Some("rust"), _) => "callgrind instruction ratio vs frozen reference; paired wall-time guard (mirrored blocks, rel-MAD)",
+        (_, "math") => "exact: certificate checked as data",
+        _ => "the challenge's score command",
+    }
 }
 
 /// Writes `<out>/feeds/<slug>.json` for every challenge with results, and the

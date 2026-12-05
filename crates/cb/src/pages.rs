@@ -36,6 +36,7 @@ pub(crate) mod fixture;
 mod html;
 mod hub;
 mod layout;
+mod lineage;
 mod num;
 
 pub const SITE_SCHEMA_VERSION: u32 = 1;
@@ -531,6 +532,13 @@ pub fn challenge(
         "context": context(&dir, slug),
         "targets": spec.targets,
         "feed": has_feed.then(|| format!("feeds/{slug}.json")),
+        // How it is judged: the feed's bar.statistic and bar.pairing, the runner, salting.
+        "judging": {
+            "statistic": crate::feed::statistic(&spec),
+            "pairing": crate::feed::PAIRING,
+            "runner": spec.challenge.runner,
+            "salted_inputs": spec.inputs.salted,
+        },
     });
     if let Some(p) = spec.patch_mode() {
         entry["max_patch_bytes"] = json!(p.max_patch_bytes);
@@ -905,7 +913,7 @@ pub fn write(
         let Some(page) = c["page"].as_str() else {
             continue;
         };
-        w(page, &challenge_page(c, &data, &cfg, generated_at))?;
+        w(page, &challenge_page(c, &data, &cfg, generated_at, &base))?;
         let pages = submission_pages(c);
         if !pages.is_empty() {
             let dir = out.join(str_of(&c["slug"])).join("s");
@@ -990,10 +998,15 @@ fn hub_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> Strin
 }
 
 /// A challenge's page: `challenge::challenge_page`; for a research challenge (until Task 10),
-/// its title and summary and today's app on its data. Until Task 9, a link to each
-/// submission page follows.
-fn challenge_page(c: &Value, data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
-    use html::{a, el, text, untrusted, Href, Html, Mime};
+/// its title and summary and today's app on its data. `base_url` is where the site is served.
+fn challenge_page(
+    c: &Value,
+    data: &Value,
+    cfg: &config::SiteConfig,
+    generated_at: &str,
+    base_url: &str,
+) -> String {
+    use html::{el, text, Href, Html, Mime};
     let summary = c["summary"].as_str().filter(|s| !s.trim().is_empty());
     let research = c["type"] == "research";
     let mut main;
@@ -1004,13 +1017,7 @@ fn challenge_page(c: &Value, data: &Value, cfg: &config::SiteConfig, generated_a
         }
         main.push(el("div", &[("id", "app")], Html::default()));
     } else {
-        main = challenge::challenge_page(c, data, cfg, generated_at);
-        let items = submission_pages(c).into_iter().map(|(page, key)| {
-            let href = Href::internal(&page, 1);
-            el("li", &[], a(href.as_ref(), untrusted(key_label(&key))))
-        });
-        main.push(el("h2", &[], text("Submissions")));
-        main.push(el("ul", &[("class", "submissions")], Html::concat(items)));
+        main = challenge::challenge_page(c, data, cfg, generated_at, base_url);
     }
     let mut alternates: Vec<(Mime, Href)> = Vec::new();
     if let Some(h) = c["feed"].as_str().and_then(|f| Href::internal(f, 1)) {

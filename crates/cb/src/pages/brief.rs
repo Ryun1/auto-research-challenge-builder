@@ -138,8 +138,15 @@ fn standing(c: &Value) -> Vec<String> {
     out
 }
 
-/// The limits a submission must stay within, as list items.
-fn limits(c: &Value) -> Vec<String> {
+/// The Builds-on limit, as the agent brief prints it.
+const BUILDS_ON: &str = "`baseline` or a landed submission's id; attribution only";
+/// The Builds-on limit on the page, where there is room to say what is checked and what not.
+pub(crate) const BUILDS_ON_PAGE: &str = "`baseline` or a landed submission's id, checked by gate rule 7, attribution only: every patch applies to the frozen baseline, and nothing checks that the work derives from what it names.";
+
+/// The limits a submission must stay within, as `(term, value)`; code is in backticks. The
+/// agent brief prints them as list items, the page as a `<dl>`. Builds-on is the brief's
+/// wording (the page uses `BUILDS_ON_PAGE`).
+pub(crate) fn limit_rows(c: &Value) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     let editable: Vec<String> = c["editable"]
         .as_array()
@@ -151,28 +158,45 @@ fn limits(c: &Value) -> Vec<String> {
         })
         .unwrap_or_default();
     if !editable.is_empty() {
-        out.push(format!("Editable: {}", editable.join(", ")));
+        out.push(("Editable", editable.join(", ")));
     }
     let patch = c["submission_mode"] == "patch";
     if let Some(n) = c["max_patch_bytes"].as_u64().filter(|_| patch) {
-        out.push(format!(
-            "Patch file: one file, `challenges/{}/submissions/<id>.patch`, at most {n} bytes",
-            str_of(&c["slug"])
+        out.push((
+            "Patch file",
+            format!(
+                "one file, `challenges/{}/submissions/<id>.patch`, at most {n} bytes",
+                str_of(&c["slug"])
+            ),
         ));
     }
     if let Some(n) = c["max_bytes"].as_u64() {
         let what = if patch { "Patched tree" } else { "Tree" };
-        out.push(format!("{what}: at most {n} bytes"));
+        out.push((what, format!("at most {n} bytes")));
     }
     if patch {
         out.extend([
-            "Ids: `<your-login>-<name>`, lower-case letters, digits and `-`, 3 to 63 characters"
-                .to_string(),
-            "Applies to: the frozen baseline, never to another submission".into(),
-            "Builds-on: `baseline` or a landed submission's id; attribution only".into(),
+            (
+                "Ids",
+                "`<your-login>-<name>`, lower-case letters, digits and hyphens, 3 to 63 characters"
+                    .to_string(),
+            ),
+            (
+                "Applies to",
+                "the frozen baseline, never to another submission".into(),
+            ),
+            ("Builds-on", BUILDS_ON.into()),
         ]);
     }
     out
+}
+
+/// The limits a submission must stay within, as list items.
+fn limits(c: &Value) -> Vec<String> {
+    limit_rows(c)
+        .into_iter()
+        .map(|(t, v)| format!("{t}: {v}"))
+        .collect()
 }
 
 /// `<slug>/agent.md`: the brief for one challenge. `base_url` has no trailing slash.
@@ -418,6 +442,65 @@ mod tests {
             "{b}"
         );
         assert!(b.chars().count() < MAX_PROMPT + 3000);
+    }
+
+    /// A command line split as a POSIX shell would split these (words, `"…"` quoting).
+    fn shell_words(line: &str) -> Vec<String> {
+        let (mut out, mut word, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+        for ch in line.chars() {
+            match ch {
+                '"' => (quoted, any) = (!quoted, true),
+                c if c.is_whitespace() && !quoted => {
+                    if any {
+                        out.push(std::mem::take(&mut word));
+                    }
+                    any = false;
+                }
+                c => (word, any) = (word + &c.to_string(), true),
+            }
+        }
+        assert!(!quoted, "unbalanced quote in {line:?}");
+        if any {
+            out.push(word);
+        }
+        out
+    }
+
+    /// Every `cb` line the page and the brief tell a participant to run parses against the
+    /// real CLI (`crate::Cli`, the clap definition in main.rs), and the patch it scores and
+    /// commits is the file `cb patch` writes.
+    #[test]
+    fn enter_commands_are_true_of_this_cb() {
+        use clap::Parser;
+        let c = json!({"slug": "aiken-lms", "submission_mode": "patch"});
+        let lines = enter_commands(&c, &cfg());
+        let cb: Vec<&String> = lines.iter().filter(|l| l.starts_with("cb ")).collect();
+        assert_eq!(cb.len(), 3, "{lines:?}");
+        for line in cb {
+            let concrete = line.replace("<your-login>-<name>", "alice-unrolled");
+            let words = shell_words(&concrete);
+            if let Err(e) = crate::Cli::try_parse_from(&words) {
+                panic!("{line:?} does not parse: {e}");
+            }
+        }
+        // A made-up flag or subcommand is refused, so the check above means something.
+        for bad in ["cb patch x --id a-b --summary s --nope", "cb submit x"] {
+            assert!(
+                crate::Cli::try_parse_from(shell_words(bad)).is_err(),
+                "{bad}"
+            );
+        }
+        // `cb patch <slug> --id <id>` writes challenges/<slug>/submissions/<id>.patch
+        // (workdir::write_patch_listed, root `challenges`): the file scored and committed.
+        let file = "challenges/aiken-lms/submissions/<your-login>-<name>.patch";
+        assert!(lines.contains(&format!("cb score aiken-lms --patch {file}")));
+        assert!(lines
+            .iter()
+            .any(|l| l.starts_with(&format!("git add {file} "))));
+        assert_eq!(
+            shell_words("cb patch s --summary \"what you changed\""),
+            ["cb", "patch", "s", "--summary", "what you changed"]
+        );
     }
 
     #[test]

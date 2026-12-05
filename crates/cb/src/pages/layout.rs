@@ -855,6 +855,16 @@ mod tests {
             for (i, _) in t.match_indices("://") {
                 let from = t[..i].rfind('"').unwrap();
                 let url = &t[from + 1..];
+                // In text, not an attribute (the challenge page's agent line): the site's own base.
+                if url[..i - from - 1].contains('>') {
+                    let word = t[..i].rfind([' ', '>']).unwrap() + 1;
+                    assert!(
+                        t[word..].starts_with(PQ_BASE),
+                        "{name}: {}",
+                        &t[word..i + 40]
+                    );
+                    continue;
+                }
                 assert!(
                     url.starts_with("https://github.com/") || url.starts_with(PQ_BASE),
                     "{name}: {}",

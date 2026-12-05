@@ -445,7 +445,6 @@ fn is_ident(s: &str) -> bool {
 
 /// `s` if it may be the value of an `id`, `class`, `for` or other id reference:
 /// `[A-Za-z0-9_ -]+`. For values derived from data (a submission id is `[a-z0-9-]`).
-#[allow(dead_code)] // wired in Task 9
 pub(crate) fn ident(s: &str) -> Option<&str> {
     is_ident(s).then_some(s)
 }
@@ -865,7 +864,6 @@ impl Href {
     }
 
     /// A file on the repository's `main` branch; the path as in `internal`, upper case allowed.
-    #[allow(dead_code)] // wired in Task 9
     pub fn blob(repo: &Repo, path: &str) -> Option<Href> {
         is_path(path, |b| internal_byte(b) || b.is_ascii_uppercase())
             .then(|| Href::new(format!("{GITHUB}{}/blob/main/{path}", repo.0), Kind::GitHub))
