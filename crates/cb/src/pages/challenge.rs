@@ -615,6 +615,7 @@ pub(crate) fn challenge_page(
 
 use super::brief;
 use super::html::Repo;
+use super::prompt;
 
 /// Text with `code` spans between backticks, as `brief::limit_rows` writes them.
 pub(crate) fn code_text(s: &str) -> Html {
@@ -634,7 +635,7 @@ pub(crate) fn public_repo(cfg: &SiteConfig) -> Option<(Repo, &str)> {
 }
 
 /// `<button class="copy" data-copy="…" hidden>`: Task 12's script shows it and copies `target`.
-fn copy_button(target: &'static str, label: &str) -> Html {
+pub(crate) fn copy_button(target: &str, label: &str) -> Html {
     el(
         "button",
         &[
@@ -648,11 +649,10 @@ fn copy_button(target: &'static str, label: &str) -> Html {
 }
 
 /// The lead sentence of `#enter`, as the old page's `enter()` wrote it.
-fn enter_lead(c: &Value, cfg: &SiteConfig) -> Html {
+fn enter_lead(c: &Value) -> Html {
     let slug = str_of(&c["slug"]);
-    let mut lead;
     if c["type"] == "research" {
-        lead = text("Open a pull request that adds one directory under ");
+        let mut lead = text("Open a pull request that adds one directory under ");
         lead.push(el(
             "code",
             &[],
@@ -661,31 +661,17 @@ fn enter_lead(c: &Value, cfg: &SiteConfig) -> Html {
         lead.push(text(". CI judges it and comments the result on the PR."));
         return el("p", &[("class", "enter-lead")], lead);
     }
-    if c["submission_mode"] == "patch" {
-        lead = text(if cfg.public_repo {
-            "Open a pull request from your fork that adds one file, "
-        } else {
-            "Open a pull request that adds one file, "
-        });
-        lead.push(el(
-            "code",
-            &[],
-            text(&format!(
-                "challenges/{slug}/submissions/yourlogin-short-name.patch"
-            )),
-        ));
-    } else {
-        lead = text("Open a pull request that changes only ");
-        for (i, e) in arr(&c["editable"])
-            .iter()
-            .filter_map(Value::as_str)
-            .enumerate()
-        {
-            if i > 0 {
-                lead.push(text(", "));
-            }
-            lead.push(el("code", &[], text(&format!("challenges/{slug}/{e}"))));
+    // In place (patch mode has `patch_enter`).
+    let mut lead = text("Open a pull request that changes only ");
+    for (i, e) in arr(&c["editable"])
+        .iter()
+        .filter_map(Value::as_str)
+        .enumerate()
+    {
+        if i > 0 {
+            lead.push(text(", "));
         }
+        lead.push(el("code", &[], text(&format!("challenges/{slug}/{e}"))));
     }
     lead.push(text(". CI scores it and comments the result on the PR."));
     el("p", &[("class", "enter-lead")], lead)
@@ -722,22 +708,114 @@ fn limits_html(c: &Value) -> Option<Html> {
     if rows.is_empty() {
         return None;
     }
-    let dl = Html::concat(rows.into_iter().map(|(term, value)| {
-        let value = if term == "Builds-on" {
-            brief::BUILDS_ON_PAGE.to_string()
-        } else {
-            value
-        };
-        dl_row(term, code_text(&value))
-    }));
+    let dl = Html::concat(
+        rows.into_iter()
+            .map(|(term, value)| dl_row(term, code_text(&value))),
+    );
     let mut h = el("h3", &[("id", "limits")], text("Limits"));
     h.push(el("dl", &[("class", "limits")], dl));
     Some(h)
 }
 
-/// `#enter`: the lead, the commands (patch mode), the steps, the agent prompt and line, the
-/// limits. A closed challenge says so and nothing else. A pending one (no baseline yet) is
-/// open to entries: it reads as an open one, with a note that the bar is not set yet.
+/// The note on a challenge no run on main has scored yet.
+const PENDING_NOTE: &str =
+    "No baseline has been scored yet: the bar is set by the first run on main.";
+
+/// `#enter` of an open or pending patch-mode challenge: the generated prompt with its copy
+/// button, the "By hand" commands in a `<details>`, the rules briefly, and where to read more.
+fn patch_enter(c: &Value, cfg: &SiteConfig, agent_prompt: &str, lines: &[String]) -> Html {
+    let slug = str_of(&c["slug"]);
+    let mut body = el(
+        "p",
+        &[("class", "enter-lead")],
+        text("Copy this into Claude Code, Codex or any coding agent. It sets everything up and checks each attempt with the real judge before anything is sent."),
+    );
+    if c["state"] == "pending" {
+        body.push(el("p", &[("class", "enter-note")], text(PENDING_NOTE)));
+    }
+    // The generated prompt says so already; an `agent_prompt` of the maintainer's may not.
+    if !cfg.public_repo && !agent_prompt.contains(brief::PRIVATE_REPO) {
+        body.push(el(
+            "p",
+            &[("class", "enter-note")],
+            text(brief::PRIVATE_REPO),
+        ));
+    }
+    let id = format!("prompt-{slug}");
+    body.push(el(
+        "pre",
+        &[("class", "code"), ("id", &id), ("tabindex", "0")],
+        text(agent_prompt),
+    ));
+    body.push(copy_button(&id, "Copy prompt"));
+
+    let mut hand = el("summary", &[], text("By hand"));
+    let mut lead = "You'll need git, the GitHub CLI (signed in) and Rust. ".to_string();
+    if cfg.join.is_none() {
+        lead += &format!(
+            "Change `{}` to your GitHub login in lower case, a hyphen and a short name for this attempt (`alice-unrolled`, say): `cb submit` sends from that branch. ",
+            prompt::BRANCH_PLACEHOLDER
+        );
+    }
+    match public_repo(cfg) {
+        Some((_, r)) => {
+            let name = r.split_once('/').map_or(r, |(_, n)| n);
+            lead += &format!(
+                "In a clone of your fork (`gh repo fork {r} --clone`, then `cd {name}`), run:"
+            );
+        }
+        None if !cfg.public_repo => {
+            lead += &format!("{} In your clone of it, run:", brief::PRIVATE_REPO)
+        }
+        None => lead += "In your clone of the repository, run:",
+    }
+    hand.push(el("p", &[], code_text(&lead)));
+    let id = format!("byhand-{slug}");
+    hand.push(el(
+        "pre",
+        &[("class", "code"), ("id", &id), ("tabindex", "0")],
+        text(&lines.join("\n")),
+    ));
+    hand.push(copy_button(&id, "Copy commands"));
+    hand.push(el(
+        "p",
+        &[],
+        code_text(&format!(
+            "Edit the files in `work/{slug}/` and check each change with `cb score {slug}`. `cb submit` scores your work again, commits the patch and opens the pull request; it also takes `--model \"…\"` and `--harness \"…\"`, the AI model and the tool you used, which are published."
+        )),
+    ));
+    body.push(el("details", &[("class", "byhand")], hand));
+
+    let rules: Vec<&str> = arr(&c["display"]["rules"])
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|r| !r.trim().is_empty())
+        .collect();
+    if !rules.is_empty() {
+        body.push(el("h3", &[], text("The rules, briefly")));
+        body.push(el(
+            "ul",
+            &[("class", "rules")],
+            Html::concat(rules.iter().map(|r| el("li", &[], untrusted_plain(r)))),
+        ));
+    }
+    let mut links = a(
+        Href::internal("how/index.html", DEPTH).as_ref(),
+        text("How it works"),
+    );
+    let path = format!("challenges/{slug}/RULES.md");
+    if let Some(h) = public_repo(cfg).and_then(|(r, _)| Href::blob(&r, &path)) {
+        links.push(text(" · "));
+        links.push(a(Some(&h), text("The full rules (RULES.md)")));
+    }
+    body.push(el("p", &[("class", "enter-links")], links));
+    body
+}
+
+/// `#enter`. A closed challenge says so and nothing else. An open or pending patch-mode one
+/// has `patch_enter`. In place and research, as before: the lead, the `SUBMITTING.md` steps,
+/// the agent prompt and line, the limits. A pending challenge (no baseline yet) is open to
+/// entries: it reads as an open one, with a note that the bar is not set yet.
 fn enter_section(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
     if c["state"] == "closed" {
         let p = el(
@@ -747,8 +825,11 @@ fn enter_section(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
         );
         return section("enter", "Enter", p);
     }
+    if let (Some(p), Some(lines)) = (prompt::generated(c, cfg), prompt::by_hand(c, cfg)) {
+        return section("enter", "Enter", patch_enter(c, cfg, &p, &lines));
+    }
     let slug = str_of(&c["slug"]);
-    let mut body = enter_lead(c, cfg);
+    let mut body = enter_lead(c);
     if !cfg.public_repo {
         body.push(el(
             "p",
@@ -757,47 +838,9 @@ fn enter_section(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
         ));
     }
     if c["state"] == "pending" {
-        body.push(el(
-            "p",
-            &[("class", "enter-note")],
-            text("No baseline has been scored yet: the bar is set by the first run on main."),
-        ));
-    }
-    let commands = brief::enter_commands(c, cfg);
-    if let Some([setup, after]) = &commands {
-        // Two blocks, each with its own Copy button (the script copies its target's text).
-        let blocks = [
-            (
-                "Set up",
-                brief::SETUP_LEAD.to_string(),
-                setup,
-                "enter-setup",
-                "Copy set-up commands",
-            ),
-            (
-                "After editing",
-                brief::after_lead(slug),
-                after,
-                "enter-after",
-                "Copy after-editing commands",
-            ),
-        ];
-        for (head, lead, lines, id, label) in blocks {
-            body.push(el("h3", &[], text(head)));
-            body.push(el("p", &[], code_text(&lead)));
-            let code = el("code", &[("id", id)], text(&lines.join("\n")));
-            body.push(el("pre", &[("class", "cmds"), ("tabindex", "0")], code));
-            body.push(copy_button(id, label));
-        }
-        if let Some(note) = brief::builds_on_note(c) {
-            body.push(el("p", &[("class", "builds-on-note")], code_text(&note)));
-        }
+        body.push(el("p", &[("class", "enter-note")], text(PENDING_NOTE)));
     }
     if let Some(steps) = steps_list(c) {
-        // Under the commands, SUBMITTING.md's steps explain them.
-        if commands.is_some() {
-            body.push(el("h3", &[], text("What the commands do")));
-        }
         body.push(steps);
     }
     let prompt = c["prompt"].as_str().filter(|p| !p.trim().is_empty());
@@ -1941,62 +1984,59 @@ mod tests {
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
     }
 
-    // Enter: today's content, in every mode, until the generated prompt replaces it.
+    // Enter: the generated prompt in patch mode; today's content in place and research.
 
     #[test]
-    fn enter_gives_copyable_commands_and_the_prompt() {
+    fn enter_gives_the_prompt_then_by_hand_then_the_rules() {
         let (out, _) = fixture_site("enter");
         let p = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
-        assert!(p.contains(
-            "gh repo fork Ryun1/cardano-pq-challenges --clone &amp;&amp; cd cardano-pq-challenges"
-        ));
-        // Two blocks, each with its Copy button; the fixture's setup lines in the first.
-        assert!(
-            p.contains("<h3>Set up</h3><p><code>ID</code> is your GitHub login")
-                && p.contains("<pre class=\"cmds\" tabindex=\"0\"><code id=\"enter-setup\">ID=yourlogin-short-name\ngh repo fork ")
-                && p.contains("scripts/get-cb.sh\nexport PATH=&quot;$PWD/bin:$PATH&quot;\n[ &quot;$ID&quot; != yourlogin-short-name ] &amp;&amp; git switch -c &quot;$ID&quot;\ncb work aiken-lms</code></pre><button type=\"button\" class=\"copy\" data-copy=\"enter-setup\" hidden=\"\">Copy set-up commands</button><h3>After editing</h3>"),
-            "{p}"
-        );
-        assert!(p.contains("<code id=\"enter-after\">[ &quot;$ID&quot; != yourlogin-short-name ] &amp;&amp; cb patch aiken-lms --id &quot;$ID&quot;"));
-        assert!(p.contains("gh pr create --fill</code></pre><button type=\"button\" class=\"copy\" data-copy=\"enter-after\" hidden=\"\">Copy after-editing commands</button>"));
-        assert!(
-            p.contains("<h3>What the commands do</h3><ol class=\"steps\">"),
-            "{p}"
-        );
-        // Nothing a Copy button copies (the block's text, unescaped) holds `#`, `<` or `>`.
-        for id in ["enter-setup", "enter-after"] {
-            let at = p.find(&format!("<code id=\"{id}\">")).unwrap();
-            let block = &p[at + id.len() + 12..];
-            let block = block[..block.find("</code>").unwrap()]
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&amp;", "&");
-            assert!(!block.contains(['#', '<', '>']), "{block}");
+        let _ = std::fs::remove_dir_all(&out);
+        let e = &p[p.find("<section id=\"enter\">").unwrap()..];
+        let e = &e[..e.find("</section>").unwrap()];
+        // In order: the prompt and its button, By hand, the rules, the links.
+        let order = [
+            "<pre class=\"code\" id=\"prompt-aiken-lms\" tabindex=\"0\">Join the Cardano post-quantum challenges challenge aiken-lms: LMS signatures in Plutus V3.\nMy GitHub login is &lt;your-github-login&gt;.\n",
+            "<button type=\"button\" class=\"copy\" data-copy=\"prompt-aiken-lms\" hidden=\"\">Copy prompt</button>",
+            "<details class=\"byhand\"><summary>By hand</summary>",
+            "<pre class=\"code\" id=\"byhand-aiken-lms\" tabindex=\"0\">scripts/get-cb.sh\nexport PATH=&quot;$PWD/bin:$PATH&quot;\ngit switch -c yourlogin-short-name\ncb work aiken-lms\ncb score aiken-lms\ncb submit aiken-lms --summary &quot;what you changed&quot;</pre>",
+            "<button type=\"button\" class=\"copy\" data-copy=\"byhand-aiken-lms\" hidden=\"\">Copy commands</button>",
+            "</details><h3>The rules, briefly</h3><ul class=\"rules\"><li>Change only the program (program.flat.hex) and its source.</li>",
+            "<p class=\"enter-links\"><a href=\"../how/index.html\">How it works</a> · <a href=\"https://github.com/Ryun1/cardano-pq-challenges/blob/main/challenges/aiken-lms/RULES.md\"",
+        ];
+        let mut at = 0;
+        for want in order {
+            let i = e[at..]
+                .find(want)
+                .unwrap_or_else(|| panic!("{want}\n---\n{e}"));
+            at += i + want.len();
         }
-        assert!(!p.contains("&lt;your-login&gt;"));
-        assert!(
-            p.contains("<pre id=\"agent-prompt\">")
-                && p.contains("Read https://ryun1.github.io/cardano-pq-challenges/aiken-lms/agent.md and follow it.")
-        );
-        // Ruling: Builds-on is checked by the gate (rule 7) and is attribution only.
-        assert!(
-            p.contains("checked by gate rule 7, attribution only"),
-            "{p}"
-        );
-        assert!(!p.contains("never checked"));
-        // How to declare Builds-on, right under the commands.
-        assert!(
-            p.contains("<p class=\"builds-on-note\">To build on a landed submission, start with <code>cb work aiken-lms --from &lt;id&gt;</code>")
-                && p.contains("Or declare it on the patch line: <code>cb patch aiken-lms … --builds-on &lt;id&gt;</code>."),
-            "{p}"
-        );
+        assert!(e.contains("<code>gh repo fork Ryun1/cardano-pq-challenges --clone</code>"));
+        assert!(e.contains("Change <code>yourlogin-short-name</code> to your GitHub login"));
+        // Nothing of the old flow: no id paste block, no `cb patch` chain, no agent line,
+        // no SUBMITTING.md steps or limits.
+        for gone in [
+            "ID=",
+            "cb patch",
+            "$ID",
+            "enter-setup",
+            "agent-prompt",
+            "agent.md and follow it",
+            "class=\"steps\"",
+            "Limits",
+            "builds-on-note",
+        ] {
+            assert!(!e.contains(gone), "{gone}: {e}");
+        }
+        // Nothing a Copy button copies holds `#`, `<` or `>` (the prompt is for an agent,
+        // the commands for a shell).
+        let block = &e[e.find("id=\"byhand-aiken-lms\" tabindex=\"0\">").unwrap()..];
+        let block = &block[..block.find("</pre>").unwrap()];
+        assert!(!block.contains(['#', '<']), "{block}");
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
     }
 
-    /// Closed: the sentence and nothing else. Pending: commands, a note, the prompt, the
-    /// steps and the limits. In place: the editable paths and the steps, no commands.
+    /// Closed: the sentence and nothing else. Pending patch mode: the note and the generated
+    /// prompt. In place: the editable paths, the steps, PROMPT.md and the limits.
     #[test]
     fn enter_in_every_state_and_mode() {
         let mut c = json!({"slug": "z", "title": "Z", "state": "closed", "direction": "maximise", "metric": "m",
@@ -2023,20 +2063,22 @@ mod tests {
             s.contains("No baseline has been scored yet") && s.contains("cb work z"),
             "{s}"
         );
+        // Patch mode: the generated prompt, not PROMPT.md, the agent line or the steps.
         assert!(
-            s.contains("<pre id=\"agent-prompt\">Go.</pre>")
-                && s.contains("Read https://x/z/agent.md and follow it.")
+            s.contains("<pre class=\"code\" id=\"prompt-z\" tabindex=\"0\">Join the "),
+            "{s}"
         );
-        assert!(s.contains("<span class=\"step-head\">Fork it.</span> <span class=\"step-body\">Then edit.</span>"), "{s}");
         assert!(
-            s.contains("<dt>Patch file</dt>") && s.contains("at most 32 bytes"),
+            !s.contains("agent-prompt") && !s.contains("follow it.") && !s.contains("step-head"),
             "{s}"
         );
         assert_eq!(
             s.matches("<button type=\"button\" class=\"copy\"").count(),
-            3,
+            2,
             "{s}"
         );
+        // Without display rules: no "The rules, briefly".
+        assert!(!s.contains("The rules, briefly"), "{s}");
         c["submission_mode"] = "inplace".into();
         c["state"] = "open".into();
         let s = render(&c);
@@ -2044,10 +2086,18 @@ mod tests {
             s.contains("Open a pull request that changes only <code>challenges/z/a/</code>."),
             "{s}"
         );
+        // In place: today's content, the PROMPT.md text, agent line, steps and limits.
         assert!(
-            !s.contains("enter-setup")
-                && !s.contains("What the commands do")
-                && !s.contains("builds-on-note"),
+            s.contains("<pre id=\"agent-prompt\">Go.</pre>")
+                && s.contains("Read https://x/z/agent.md and follow it.")
+        );
+        assert!(s.contains("<span class=\"step-head\">Fork it.</span> <span class=\"step-body\">Then edit.</span>"), "{s}");
+        assert!(
+            s.contains("<dt>Tree</dt>") && s.contains("at most 64 bytes"),
+            "{s}"
+        );
+        assert!(
+            !s.contains("prompt-z") && !s.contains("By hand") && !s.contains("cb submit"),
             "{s}"
         );
         // How it is judged is How it works' now (judging.rs).

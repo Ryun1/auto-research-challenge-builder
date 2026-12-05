@@ -85,7 +85,7 @@ pre code { font-size: 1em; background: none; padding: 0; }
 }
 time { font-variant-numeric: tabular-nums; }
 .empty, .enter-note, .chart-note, .block-note,
-.builds-on-note, .threat-link, .research-state, .research-nojs, .sub { color: var(--dim); }
+.threat-link, .research-state, .research-nojs, .sub { color: var(--dim); }
 .chart-note, .sub, .block-note { font-size: var(--t-1); }
 
 /* Controls (the copy and theme buttons) */
@@ -320,8 +320,32 @@ details.more > summary { cursor: pointer; color: var(--accent); margin: var(--s1
 
 /* Enter */
 /* A long line wraps; its continuation hangs 2ch in, so a new line is told from a wrapped one */
-.cmds, #agent-prompt { white-space: pre-wrap; overflow-wrap: anywhere; text-indent: 2ch hanging each-line; }
+pre.code, #agent-prompt { white-space: pre-wrap; overflow-wrap: anywhere; text-indent: 2ch hanging each-line; }
 #agent-prompt { max-height: 22rem; overflow: auto; }
+pre.code { background: #0D0F14; color: #D7DBE4; border-color: #262B38; padding: var(--s2); }
+details.byhand { border: 1px solid var(--line); border-radius: 10px; padding: var(--s1) var(--s2); background: var(--card); }
+details.byhand > summary { cursor: pointer; font-weight: 600; }
+details.byhand[open] > summary { margin-bottom: var(--s2); }
+details.byhand > :last-child { margin-bottom: 0; }
+.rules li::marker { color: var(--good); }
+.enter-links { margin-top: var(--s3); }
+
+/* Bring your agent (join/index.html) */
+.joinpick h2 { font-size: var(--t1); }
+.joinlist { list-style: none; padding: 0; display: grid; gap: 6px; }
+.joinlist li { margin: 0; }
+.joinlist a, .joinlist li.soon {
+  display: grid; gap: 2px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--card);
+}
+.joinlist a { color: var(--ink); text-decoration: none; }
+.joinlist a:hover { border-color: var(--accent); }
+.joinlist li.soon .name { color: var(--faint); }
+.joincards { display: grid; gap: var(--s3); margin-top: var(--s4); }
+.joincard { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: var(--s3); }
+.joincard > :last-child { margin-bottom: 0; }
+.joinreads { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: var(--s3); }
+.joinreads li { margin: 0; }
+.joinreads p { color: var(--dim); margin: 4px 0 0; }
 .agent-line code { overflow-wrap: anywhere; }
 .facts, .limits {
   display: grid; grid-template-columns: minmax(7rem, max-content) minmax(0, 1fr); gap: .35rem var(--s3);

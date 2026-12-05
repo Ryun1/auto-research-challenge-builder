@@ -39,7 +39,7 @@ For the test fixture (one patch-mode challenge, `aiken-lms`), the output is:
   state.json                     a placeholder (see below)
   people/index.html              People: everyone who has entered, and the record holders
   how/index.html                 How it works: how entries are scored, and why it is safe
-  join/index.html                Bring your agent (the shell only, for now)
+  join/index.html                Bring your agent: a card and agent prompt per open challenge
   assets/
     style.css                    the whole visual system
     accent.css                   the accent colours from site.toml
@@ -198,11 +198,12 @@ What each key does:
   `<meta name="description">` of every page that has no summary of its own (the
   hub, `404.html`, a challenge without a README summary), and the second
   paragraph of `agent.md`.
-- `repo`: with `public_repo` true, the first line of a patch-mode challenge's
-  Enter commands, on the page and in its brief
-  (`gh repo fork <repo> --clone && cd <name>`). With `public_repo` false `cb`
-  names the repository nowhere: there is no fork line, and the Enter box and the
-  brief say "The repository is private: entry is by invitation, and invited
+- `repo`: with `public_repo` true, the fork and `cd` lines of a patch-mode
+  challenge's generated agent prompt (`gh repo fork <repo> --clone`, then
+  `cd <name>`), and the same two commands named above its "By hand" commands,
+  on the page and in its brief. With `public_repo` false `cb` names the
+  repository nowhere: there is no fork line, and the prompt, the Enter box and
+  the brief say "The repository is private: entry is by invitation, and invited
   participants get access to it." instead. Files the maintainer wrote
   (`PROMPT.md`, `SUBMITTING.md`, the README, `context.toml`, `site.toml`'s
   `setup` and links) are published as written: if they name the repository, so
@@ -221,7 +222,8 @@ What each key does:
   numbers each inside fixed CSS; no string from `site.toml` reaches a style
   sheet.
 - `setup`: commands a participant runs after forking and before `cb work`, one
-  per line, in a patch-mode challenge's Enter commands (page and brief).
+  per line, in a patch-mode challenge's generated prompt and "By hand" commands
+  (page and brief) when there is no `join`.
 - `headline`: the hub's headline, in place of the default "Make Cardano
   quantum-safe, one cheaper check at a time."
 - `wordmark`: the text art in the footer of every page, in place of the site
@@ -499,8 +501,12 @@ order:
    entry that beats it by 1% takes the crown." Under the records, the open pull
    requests: a link to them on GitHub, and `enhance.js`'s list from
    `state.json` (public repository only).
-6. **`#enter`**: the Enter box as before (below), for every mode, until the
-   generated prompt replaces it.
+6. **`#enter`**: for an open or pending patch-mode challenge, the generated
+   agent prompt, "By hand", "The rules, briefly" and links (below, "The Enter
+   section"). In place and research, the Enter box as before: the lead, the
+   `SUBMITTING.md` steps, the `PROMPT.md` text with its Copy button, the agent
+   line and the limits. A closed challenge says "This challenge is closed to new
+   submissions." and nothing else.
 
 Removed from the page in the redesign: the every-attempt table, the Lineage,
 the Measured table, "How it is judged", "What is checked, and what is not",
@@ -520,67 +526,70 @@ runs on main with fresh seeds, and both must clear the bar. If one clears it
 and the other does not, the decision is recorded as a failed run and sets no
 record." (without "with fresh seeds" when the inputs are fixed).
 
-#### The Enter commands
+#### The Enter section
 
-Patch mode. The commands come in two blocks, each with its own Copy button:
-"Set up" and "After editing". Every line pastes into bash and into macOS's
-default interactive zsh as it is: nothing a Copy button copies holds a `#`
-(an interactive zsh does not read it as a comment, so a trailing comment would
-leave `$ID` empty), a `<` or a `>` (redirections). Explanations are prose above
-each block. Above "Set up": `ID` is your GitHub login in lower case, a hyphen
-and a short name for this attempt; change it on the first line. Above "After
-editing": the optional `--model "…"` and `--harness "…"` flags of `cb patch`;
-that the chain stops at the first command that fails, so a failed check opens
-no pull request; and how to try again after a failed check: delete the patch it
-wrote (`rm "challenges/<slug>/submissions/$ID.patch"`), keep the same `ID`, and
-paste the block again. (`cb patch` refuses to overwrite a patch file: "…
-already exists; delete it to write it again, or choose another --id". A new id
-would commit on the old id's branch and push to a branch that does not exist.)
+Patch mode (`pages/prompt.rs`, `pages/challenge.rs`). In order:
 
-Set up:
+1. A lead ("Copy this into Claude Code, Codex or any coding agent…"), the
+   pending note when no baseline has been scored, then the generated agent
+   prompt in a `pre.code` (`#prompt-<slug>`) with its Copy button.
+2. `<details class="byhand">` "By hand": what is needed (git, the GitHub CLI
+   signed in, Rust) and where to run the commands (a clone of your fork, named
+   with `gh repo fork <repo> --clone` and `cd <name>` for a public repository),
+   then the commands in a `pre.code` (`#byhand-<slug>`) with its Copy button,
+   then a sentence on `work/<slug>/`, `cb score` and `cb submit` (which also
+   takes `--model "…"` and `--harness "…"`).
+3. "The rules, briefly": `context.toml`'s `rules` as a list, when it has any.
+4. Links: How it works, and `challenges/<slug>/RULES.md` on GitHub (public
+   repository only; `cb` does not check that the file exists).
 
-```sh
-ID=yourlogin-short-name
-gh repo fork <repo> --clone && cd <name>
-<the setup lines from site.toml>
-[ "$ID" != yourlogin-short-name ] && git switch -c "$ID"
-cb work <slug>
+The generated prompt is `context.toml`'s `agent_prompt` when set, else:
+
+```
+Join the <site title> challenge <slug>: <display title>.
+My GitHub login is <your-github-login>.
+
+In a new folder, run:
+  gh repo fork <repo> --clone
+  cd <repo name>
+  <join> <slug>
+
+Read AGENT.md and challenges/<slug>/PROMPT.md; their rules are required.
+Judge every attempt with `cb score <slug>` and tell me the result.
+Open a pull request (`cb submit`) only when I say.
 ```
 
-The fork line is there for a public repository only. An unedited paste makes
-no branch named after the placeholder; `cb work` still runs, which is harmless:
-it only copies the baseline into `work/<slug>/` (which git ignores) and refuses
-to overwrite a non-empty one, so pasting again after editing `ID` loses
-nothing.
+The display title's first letter is lower-cased unless its first word has
+another capital ("LMS", "OpenVM"), and a full stop at its end is dropped.
+Without `join` the `<join> <slug>` line becomes the `setup` lines and
+`cb work <slug>`. For a private repository the "In a new folder" line and the
+fork and `cd` lines become the private-repository sentence and "In your clone
+of it, run:".
 
-After editing:
+The "By hand" commands:
 
 ```sh
-[ "$ID" != yourlogin-short-name ] && cb patch <slug> --id "$ID" --summary "what you changed" &&
-cb score <slug> --patch "challenges/<slug>/submissions/$ID.patch" && grep -q '^  "status": "valid"' score.json && git add "challenges/<slug>/submissions/$ID.patch" && git commit -m "<slug>: $ID" && git push -u origin "$ID" && gh pr create --fill
+<join> <slug>
+cb score <slug>
+cb submit <slug> --summary "what you changed"
 ```
 
-The chain refuses to run while `ID` is still the placeholder. `cb score`
-exits 0 for a patch that does not verify (its claim says `rejected`), so the
-chain goes on only when `score.json` says `"status": "valid"` at its top level.
-`cb score` writes it with `serde_json::to_string_pretty` (two-space indent), so
-the pattern `^  "status"` matches the top-level key and never a nested one (a
-`"status"` inside `metrics`); a test runs the real serialisation of valid,
-rejected and nested cases through the same command.
+Without `join`, the first line is the `setup` lines, `git switch -c
+yourlogin-short-name` and `cb work <slug>`: `cb submit` refuses to send from
+`main`, and a join script makes the branch itself. The lead then asks the
+participant to change the placeholder to their login and a short name.
 
-Tests run both blocks through `bash -n` and `zsh -n`, and paste them into
-`zsh -f -i` with stub `cb`, `git` and `gh` that log their arguments: the id
-reaches every command, and a rejected patch stops the chain before `git add`.
-Where zsh is not installed those halves print that they were skipped, unless
-`CB_REQUIRE_ZSH=1` is set: then a missing zsh fails them. CI installs `zsh` and
-sets `CB_REQUIRE_ZSH=1` on its `cargo test` step. Under
-the commands, the steps taken from `SUBMITTING.md` are headed "What the
-commands do".
+Every line pastes into bash and into an interactive zsh as it is: nothing a
+Copy button copies of the commands holds a `#`, a `<` or a `>`. Tests run the
+block through `bash -n` and `zsh -n` (where zsh is not installed that half is
+skipped, unless `CB_REQUIRE_ZSH=1`, as CI sets), and parse every `cb` line
+against the CLI's own definition.
 
-A test parses every `cb` command, each flag included, against the CLI's own
-definition. The brief carries the same blocks and the same prose. Steps taken from `SUBMITTING.md`
-keep a list under a step (its items joined into the step's text), and a step
-over 400 characters is cut at a word, ending `…`.
+In place, the Enter box is as it was: the lead (the editable paths), the steps
+taken from `SUBMITTING.md`, the `PROMPT.md` text with its Copy button, the line
+"Read <base>/<slug>/agent.md and follow it." and the limits. Steps keep a list
+under a step (its items joined into the step's text), and a step over 400
+characters is cut at a word, ending `…`.
 
 #### The chart
 
@@ -697,20 +706,22 @@ records, then entries, then who joined first, then login.
   (not research) whose current record they hold, "Holds the <name> record ♛"
   (`span.crown`, the challenge's `display.name`). A former holder keeps the
   records but not the crown.
-- **Records**: their promotions on main that set a record (`promoted`), the
-  beaten ones included.
+- **Records**: their promotions on main that set a record (stage `promotion`,
+  status `promoted`), the beaten ones included.
 - **Entries**: distinct entries: a submission id counts once however many
   results rows it has (a pull request run and its promotion, a re-run); a row
   without one counts on its own.
 - **Best**: their best record, on the challenge where it beats the baseline by
   the most in that challenge's direction, with the challenge's name below.
 - **AI models used**: the distinct `model` of their entries (from `cb submit
-  --model`), sorted, each cut to 60 characters, at most five and then "and N
-  more".
+  --model`), compared as they show (whitespace controls as spaces, invisible
+  characters dropped), sorted, each cut to 60 characters, at most five and then
+  "and N more".
 - **Joined**: the day of their first entry (UTC).
 
 A person is a login that passes the agent briefs' rule
-(`^[A-Za-z0-9-]{1,39}$`, `brief::login`). The baseline's row is no one's, and
+(`^[A-Za-z0-9-]{1,39}$`, `brief::login`). The baseline's rows (stage or status
+`baseline`) are no one's, and
 an entry whose `by` fails the rule counts for no one: it is not listed, and a
 record holder whose login fails it wears no crown. Logins and models are
 printed through `untrusted` (escaped, invisible characters dropped, in a
@@ -720,6 +731,29 @@ With fewer than five people, `p.invite` follows: "There's plenty of room on
 the first board. Bring your agent →" (`join/index.html`). When no challenge
 that is not research has a record beyond its baseline, the hero adds "No one
 has beaten the starting program yet." and nobody is crowned.
+
+### Bring your agent
+
+`join/index.html` (`pages/join.rs`): a hero ("Bring your agent", the `<h1>`
+"Enter with an AI coding agent.", the spike's lede) with the list of challenges
+beside it (`ul.joinlist`, in menu order): each open or pending challenge links
+to its card (`#join-<slug>`), and each upcoming one from `site.toml` is greyed
+out (`li.soon`) with its `when` ("Coming soon" without one).
+
+Then a card per open or pending challenge, in the same order
+(`article.joincard#join-<slug>`): its display title and headline, and
+
+- patch mode: the generated agent prompt (as on the challenge page) in a
+  `pre.code` (`#prompt-<slug>`) with its Copy button, what the agent needs
+  (git, the GitHub CLI signed in, Rust; macOS, Linux or Windows through WSL)
+  and a link to the challenge page;
+- in place and research: "Enter from the challenge page" with a link to it, and
+  no prompt.
+
+A closed challenge has no card. When any card is patch mode, "What your agent
+reads" (`#reads`, `ul.joinreads`) follows: `AGENT.md`,
+`challenges/<slug>/PROMPT.md` and `challenges/<slug>/RULES.md`, each with what
+it is for. Without a script every card shows, one after the other.
 
 ### Numbers
 
@@ -924,18 +958,25 @@ How each kind of untrusted text reaches a page:
 `agent.md` (the site) and `<slug>/agent.md` (one challenge) are plain Markdown
 for a participant's coding agent: what the challenge is, where it stands, the
 commands to enter, the limits, the links and the prompt. The site brief lists
-the open and closed challenges with a link to each brief and page.
+the open and closed challenges with a link to each brief and page, and for an
+open patch-mode challenge a "Loop" line: `cb score <slug>` judges an attempt;
+`cb submit <slug> --summary "what you changed"` sends it, only when the
+participant says.
 
 A challenge brief holds:
 
 - the title and the one line from `context.toml` (else the README summary);
 - the record (value, login and patch id) and the bar to beat, or "none yet";
-- Enter: the patch-mode commands in the same two blocks as the page's Enter
-  box, with the same prose ("Set up": the `ID=` line, the fork line for a
-  public repository, the `setup` lines, `git switch -c`, `cb work`; "After
-  editing": `cb patch`, `cb score`, the status check, commit, push and
-  `gh pr create` in one chain) and how to declare
-  `Builds-on`, or the steps from `SUBMITTING.md`;
+- Enter, in patch mode: where to run the commands (a clone of the fork, with
+  the `gh repo fork` and `cd` commands for a public repository; the
+  private-repository sentence otherwise; without `join`, first how to change
+  the branch placeholder), the page's "By hand" commands in one `sh` block,
+  then what to do: read `AGENT.md` and `PROMPT.md`, edit only in
+  `work/<slug>/`, judge every attempt with `cb score <slug>` and report it, run
+  `cb submit <slug> --summary "…"` only when the participant says (with true
+  `--model` and `--harness` values only), and how to build on a landed
+  submission (`cb work <slug> --from <id> --force`). In place and research:
+  the steps from `SUBMITTING.md`;
 - the limits: editable paths, patch file and tree sizes, the id format, and
   that `Builds-on` is attribution only;
 - links to the page, the feed and the site brief, as absolute URLs under
@@ -957,7 +998,7 @@ check; anything else reads `(see the page)`. Never a summary, model, harness,
 Every page is complete as `cb feed` writes it. Without scripts a visitor still
 sees: on a challenge page, the hero, where it stands, the chart, the room left
 in a transaction, every record (the ones past five in a `<details>`) and the
-Enter commands and the prompt; and, on a research challenge, the accepted submissions, the rules at a glance and
+Enter section (the agent prompt and the "By hand" commands, or the steps and the prompt); on the join page, every card; and, on a research challenge, the accepted submissions, the rules at a glance and
 the taxonomy. Times read as UTC (`2026-12-03 11:00 UTC`). The open pull
 requests are a link, "Open pull requests on GitHub", when the repository is
 public.

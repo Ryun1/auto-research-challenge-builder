@@ -43,10 +43,12 @@ pub(crate) mod fixture;
 mod how;
 mod html;
 mod hub;
+mod join;
 mod judging;
 mod layout;
 mod num;
 mod people;
+mod prompt;
 #[cfg(test)]
 mod script_check;
 
@@ -1190,13 +1192,8 @@ pub fn write(
         };
         w(page, &challenge_page(c, &data, &cfg, generated_at, &base))?;
     }
-    for (dir, title) in SHELL_PAGES {
-        std::fs::create_dir_all(out.join(dir)).map_err(|e| format!("{dir}: {e}"))?;
-        w(
-            &format!("{dir}/index.html"),
-            &shell_page(&data, &cfg, generated_at, title),
-        )?;
-    }
+    std::fs::create_dir_all(out.join("join")).map_err(|e| format!("join: {e}"))?;
+    w("join/index.html", &join_doc(&data, &cfg, generated_at))?;
     std::fs::create_dir_all(out.join("how")).map_err(|e| format!("how: {e}"))?;
     w("how/index.html", &how_doc(&data, &cfg, generated_at))?;
     std::fs::create_dir_all(out.join("people")).map_err(|e| format!("people: {e}"))?;
@@ -1229,41 +1226,23 @@ fn title_of(c: &Value) -> &str {
         .unwrap_or_else(|| str_of(&c["slug"]))
 }
 
-/// The pages the header links besides the hub and the challenges: `<dir>/index.html` and its
-/// title. Each is the shell around its title only until its own change writes its body (Bring
-/// your agent).
-const SHELL_PAGES: [(&str, &str); 1] = [("join", "Bring your agent")];
-
-/// One of `SHELL_PAGES`: the shell, its title and a pointer back to the hub.
-fn shell_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str, title: &str) -> String {
-    use html::{a, el, text, Href, Html};
-    let home = Href::internal("index.html", 1);
-    let main = Html::concat([
-        el("h1", &[], text(title)),
-        el(
-            "p",
-            &[],
-            Html::concat([
-                text("This page is on its way. "),
-                a(home.as_ref(), text("See every challenge")),
-                text("."),
-            ]),
-        ),
-    ]);
+/// Bring your agent, `join/index.html`: its `<main>` is `join::join_page`.
+fn join_doc(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
     let menu = layout::menu_items(data, cfg, 1);
+    let challenges = data["challenges"].as_array().map_or(&[][..], Vec::as_slice);
     layout::page(
         &layout::Shell {
             cfg,
             menu: &menu,
             depth: 1,
-            title: title.to_string(),
-            description: None,
+            title: join::TITLE.to_string(),
+            description: Some(join::DESCRIPTION.to_string()),
             scripts: &[],
             data: None,
             alternates: Vec::new(),
             generated_at: generated_at.to_string(),
         },
-        main,
+        join::join_page(challenges, cfg),
     )
 }
 
@@ -2847,8 +2826,8 @@ mod tests {
         assert!(!RESEARCH.contains(".hidden") && !LIB.contains("hidden"));
         let (out, _) = layout::fixture_site("revealed");
         let t = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
-        // Copy buttons: the two command blocks and the agent prompt.
-        for ((class, tag, _), n) in REVEALED.into_iter().zip([1, 3]) {
+        // Copy buttons: the generated prompt and the by-hand commands.
+        for ((class, tag, _), n) in REVEALED.into_iter().zip([1, 2]) {
             let open = format!("<{tag} ");
             let tags: Vec<&str> = t
                 .match_indices(&open)
