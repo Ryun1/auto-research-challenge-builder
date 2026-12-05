@@ -62,13 +62,11 @@ jobs:
       - run: cargo build --locked --release
       - name: Feeds and pages
         run: ./target/release/cb feed --out site --base-url "$SITE_URL" --at "$(date -u +%FT%TZ)"
-      - name: Pipeline state (recent runs, open PRs per challenge)
+      - name: Pipeline state (open PRs per challenge)
+        # Only what the challenge pages read: the time and the open pull requests. No workflow
+        # runs and no repository name (docs/site.md, "What is public").
         run: |
           set -o pipefail # a failed API call fails the step: no silently partial state
-          gh api "repos/$REPO/actions/runs?per_page=100" --jq '[.workflow_runs[]
-            | select(.name | IN("Submission", "Comment", "Promote", "Preflight", "Warm", "CI"))
-            | {workflow: .name, title: .display_title, branch: .head_branch, event, status,
-               conclusion, created_at, updated_at, url: .html_url}] | .[:40]' > runs.json
           gh api "repos/$REPO/pulls?state=open&per_page=50" --jq '.[].number' > numbers.txt
           echo '[]' > pulls.json
           while read -r n; do
@@ -78,10 +76,9 @@ jobs:
               url: .html_url, draft}' | jq --slurpfile t touched.json '. + {challenges: $t[0]}' > pull.json
             jq --slurpfile p pull.json '. + $p' pulls.json > pulls.next && mv pulls.next pulls.json
           done < numbers.txt
-          jq -n --arg at "$(date -u +%FT%TZ)" --arg repo "$REPO" \
-            --slurpfile runs runs.json --slurpfile pulls pulls.json \
-            '{generated_at: $at, repo: $repo, runs: $runs[0], pulls: $pulls[0]}' > site/state.json
-          jq '{generated_at, runs: (.runs | length), pulls: (.pulls | length)}' site/state.json
+          jq -n --arg at "$(date -u +%FT%TZ)" --slurpfile pulls pulls.json \
+            '{generated_at: $at, pulls: $pulls[0]}' > site/state.json
+          jq '{generated_at, pulls: (.pulls | length)}' site/state.json
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

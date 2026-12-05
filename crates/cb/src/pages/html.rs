@@ -621,6 +621,12 @@ pub(crate) fn dropped_attrs() -> usize {
     DROPPED.with(|d| d.replace(0))
 }
 
+/// How many attributes have been left out on this thread so far, without resetting the count:
+/// `pages::write` prints a warning when a build adds to it.
+pub(crate) fn dropped_so_far() -> usize {
+    DROPPED.with(|d| d.get())
+}
+
 /// An element. The tag and attribute names must be on the allowlists (`TAGS`, `ATTRS`,
 /// `data-*`, `aria-*`), each attribute allowed on that tag and given once: otherwise a panic,
 /// in every build (a programming error, never data). Each value must pass its attribute's
@@ -785,9 +791,11 @@ pub(crate) fn accent_css(light: Rgb, dark: Rgb) -> String {
     )
 }
 
-/// Data for the page's scripts, as `<script id="…" type="application/json">`, with `<`, `>`
-/// and `&` written as `<`, `>`, `&` so no string in it can close the element.
-/// The one inline script; anything small goes in `data-*` attributes instead.
+/// Data for the page's scripts, as `<script id="…" type="application/json">`. Every `<`, `>`
+/// and `&` in the JSON text is written as the JSON escape `\u003c`, `\u003e` or `\u0026`
+/// (six ASCII characters each, which `JSON.parse` reads back as the character), so no
+/// string in it can close the element or open a comment. The one inline script; anything
+/// small goes in `data-*` attributes instead.
 pub(crate) fn json_script(id: &'static str, v: &Value) -> Html {
     assert!(is_ident(id) && !id.contains(' '), "json_script: id {id:?}");
     let json = serde_json::to_string(v)
@@ -1363,11 +1371,15 @@ mod tests {
             .filter_map(char::from_u32)
             .filter(|c| is_invisible(*c) && !matches!(c, '\t' | '\n'))
             .collect();
-        assert!(all.chars().all(|c| u32::from(c) <= 0xFFFF));
+        // A tag character (U+E0000–E007F, four bytes) takes a marker two bytes longer: still
+        // under MARKER_LEN times its own length.
+        let long = all.chars().filter(|c| u32::from(*c) > 0xFFFF).count();
+        assert_eq!(long, 0x80);
         assert_eq!(
             visible(&all).as_str().len(),
-            MARKER_LEN * all.chars().count()
+            MARKER_LEN * all.chars().count() + 2 * long
         );
+        assert!(visible("\u{E0041}").as_str().contains(">U+E0041<"));
     }
 
     #[cfg(debug_assertions)]

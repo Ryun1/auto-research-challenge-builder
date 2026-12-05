@@ -245,7 +245,7 @@ pub(crate) fn is_commit(s: &str) -> bool {
 
 /// At most `max` bytes of a file, as text (invalid UTF-8 replaced), cut at its last whole
 /// line when the file is longer. None if it cannot be read.
-fn read_capped(path: &Path, max: u64) -> Option<String> {
+pub(crate) fn read_capped(path: &Path, max: u64) -> Option<String> {
     use std::io::Read;
     let mut buf = Vec::new();
     std::fs::File::open(path)
@@ -366,6 +366,12 @@ pub(crate) fn activity(challenges: &[Value], n: usize) -> Vec<Value> {
             });
             if let Some(id) = submission_id(&a["submission"]) {
                 row["submission"] = id.into();
+            }
+            if a["stage"] == "promotion"
+                && a["status"] == "promoted"
+                && !super::num::holds_record(c, i)
+            {
+                row["former_record"] = true.into();
             }
             if let Some(page) = a["page"].as_str().filter(|_| has_page) {
                 row["page"] = page.into();

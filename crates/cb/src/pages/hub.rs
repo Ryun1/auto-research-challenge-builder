@@ -48,7 +48,11 @@ fn one_line(c: &Value) -> Option<&str> {
 /// `<span class="out out-<class>"><span aria-hidden="true">glyph</span> word</span>` for an
 /// attempt's stage and status (`num::outcome`).
 pub(crate) fn outcome_badge(stage: &str, status: &str) -> Html {
-    let (glyph, word, class) = num::outcome(stage, status);
+    badge(num::outcome(stage, status))
+}
+
+/// The badge of one `(glyph, word, class)`.
+pub(crate) fn badge((glyph, word, class): (&str, &str, &str)) -> Html {
     let mut body = el("span", &[("aria-hidden", "true")], text(glyph));
     body.push(text(" "));
     body.push(text(word));
@@ -349,7 +353,12 @@ fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
             challenge,
             who,
             submission,
-            outcome_badge(str_of(&r["stage"]), str_of(&r["status"])),
+            // `former_record`: `data::activity` asked `num::holds_record`, as every page does.
+            if r["former_record"] == true {
+                badge(num::FORMER_RECORD)
+            } else {
+                outcome_badge(str_of(&r["stage"]), str_of(&r["status"]))
+            },
             text(&num::value_text(c, r["value"].as_f64())),
         ];
         stack_row(

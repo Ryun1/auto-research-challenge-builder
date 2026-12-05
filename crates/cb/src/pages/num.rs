@@ -330,6 +330,41 @@ pub(crate) fn outcome(stage: &str, status: &str) -> (&'static str, &'static str,
     }
 }
 
+/// What an attempt that was promoted reads once a later promotion has taken the record.
+pub(crate) const FORMER_RECORD: (&str, &str, &str) = ("△", "Former record", "good");
+
+/// Whether `attempts[i]` of `c` is the current record: a decision on main that promoted it,
+/// with no promotion on main after it (attempts are newest first), and a record that is not
+/// the baseline. Every page that badges an attempt asks this, so a beaten record reads
+/// `Former record` everywhere.
+pub(crate) fn holds_record(c: &Value, i: usize) -> bool {
+    let promoted = |e: &Value| e["stage"] == "promotion" && e["status"] == "promoted";
+    let attempts = c["attempts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let Some(e) = attempts.get(i) else {
+        return false;
+    };
+    promoted(e)
+        && !record_is_baseline(c)
+        && c["record"]["at"].as_str().is_some_and(|t| !t.is_empty())
+        && c["record"]["at"] == e["at"]
+        && !attempts[..i].iter().any(promoted)
+}
+
+/// `outcome` of `attempts[i]` of `c`, except that a promotion no longer holding the record
+/// reads `FORMER_RECORD`.
+pub(crate) fn attempt_outcome(c: &Value, i: usize) -> (&'static str, &'static str, &'static str) {
+    let e = &c["attempts"][i];
+    let (stage, status) = (
+        e["stage"].as_str().unwrap_or(""),
+        e["status"].as_str().unwrap_or(""),
+    );
+    if (stage, status) == ("promotion", "promoted") && !holds_record(c, i) {
+        FORMER_RECORD
+    } else {
+        outcome(stage, status)
+    }
+}
+
 /// Whether the challenge's standing value is its baseline, not a record someone holds:
 /// `record.status` is `"baseline"`, or there is no record but there is a baseline. Pages show
 /// such a value as `Baseline`, never with a holder.

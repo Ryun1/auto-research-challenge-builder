@@ -231,6 +231,7 @@ pub fn build(
     // Checked before anything is written; `pages::write` takes the same value. A usable URL
     // comes back with its trailing slashes dropped, as the feed URLs always had them.
     let base = crate::pages::base_url(base_url)?;
+    crate::pages::out_ok(root, out)?;
     std::fs::create_dir_all(out.join("feeds")).map_err(|e| e.to_string())?;
     let mut feeds = Vec::new();
     for slug in &slugs {

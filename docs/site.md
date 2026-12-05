@@ -21,7 +21,10 @@ cb feed --root challenges --out <dir> --base-url <url> --at <UTC time>
 is where `<dir>` is served. It must be an `http://` or `https://` URL with a
 host, and no credentials, query, fragment, whitespace, invisible or control
 characters, `"`, `<`, `>`, `\` or backtick; `cb feed` fails before writing
-anything when it is not. `--at` is the time the site says it was generated.
+anything when it is not. It also refuses, before writing anything, an `--out`
+that is `--root`, lies inside it, or contains it (the repository root among
+them): the build deletes and rewrites directories under `--out`. `--at` is the
+time the site says it was generated.
 Rendering reads no clock, so the same repository and `--at` give the same
 files.
 
@@ -61,9 +64,22 @@ The rules behind that tree:
 - **Feeds.** `feeds/<slug>.json` is written for every directory under `--root`
   that has a `results.jsonl`, drafts included.
 - **Listed challenges.** Only `open` and `closed` challenges are listed on the
-  site. A `draft` is not listed and gets no page. A challenge whose site entry fails to
-  load is left off the site with one line on stderr
-  (`site: skipping <slug>: …`).
+  site. A `draft` is not listed and gets no page.
+- **A challenge that fails to load fails the build.** A `results.jsonl` line
+  that does not parse fails `cb feed` while it writes the feeds, before any
+  page. Any other challenge whose site entry fails to load (a `challenge.toml`
+  that does not parse, say) gets nothing written for it and one line on stderr
+  (`site: skipping <slug>: …`); the rest of the site is written, and then
+  `cb feed` exits non-zero. So does a build in which `git hash-object` fails on
+  a landed patch file that is there (git missing, or refusing the repository):
+  without it every landed patch would read "Not on main", so the build fails,
+  with one line on stderr however many files it hit. The Site workflow stops at
+  a failed `cb feed`, before it pushes anything, so the published site keeps
+  the challenge until the build is fixed.
+- **Dropped attributes.** An attribute whose value fails its rule is left out
+  of the page (see "Security model of the pages"), and the build prints
+  `site: warning: <n> attribute(s) left out …` on stderr. The pages stay safe,
+  but may mean something else (a `hidden` left out shows a control).
 - **Challenge pages.** A listed challenge gets `<slug>/index.html` and
   `<slug>/agent.md` when its slug is page-safe (it passes
   `challenge::is_slug`) and is not `assets`, `feeds` or `diffs`. Otherwise it
@@ -95,10 +111,11 @@ The rules behind that tree:
   - A text over 512 KiB is cut after the last whole line within that size, and
     ends with the line `[diff cut at 512 KiB of <n> KiB]`.
 - **`state.json`.** `cb feed` writes a placeholder
-  (`{"generated_at": null, "runs": [], "pulls": []}`) only when none exists. The
-  Site workflow overwrites it with the repository's recent workflow runs and
-  open pull requests (`gh api`, at deploy time). The challenge page's open
-  pull-request list reads it; nothing else does.
+  (`{"generated_at": null, "pulls": []}`) only when none exists. The Site
+  workflow overwrites it with the time and the repository's open pull requests
+  (`gh api`, at deploy time; see "What is public" for the fields). The
+  challenge page's open pull-request list reads it, and only when `public_repo`
+  is true; nothing else does.
 
 Each build rewrites `diffs/` whole and each listed or upcoming challenge's
 directory whole, so a page or diff whose row left the results goes too. It also
@@ -152,14 +169,19 @@ What each key does:
   `<meta name="description">` of every page that has no summary of its own (the
   hub, `404.html`, a challenge without a README summary), and the second
   paragraph of `agent.md`.
-- `repo`: the first line of a patch-mode challenge's Enter commands, on the page
-  and in its brief (`gh repo fork <repo> --clone && cd <name>`). This line
-  appears whatever `public_repo` says.
+- `repo`: with `public_repo` true, the first line of a patch-mode challenge's
+  Enter commands, on the page and in its brief
+  (`gh repo fork <repo> --clone && cd <name>`). With `public_repo` false the
+  repository is named nowhere on the site: there is no fork line, and the Enter
+  box and the brief say "The repository is private: entry is by invitation, and
+  invited participants get access to it." instead.
 - `public_repo`: with `repo` set and `public_repo` true, the pages link to the
   repository: the footer's Repository link, the "Open pull requests on GitHub"
   link, pull-request and commit links on submission pages, and the link to the
-  full threat model. `challenges.json` then carries `site.repo`. Set it to
-  `false` for a private repository: the pages then make no link into it.
+  full threat model. `challenges.json` then carries `site.repo`, and the
+  challenge page lists the open pull requests from `state.json`. Set it to
+  `false` for a private repository: the pages then make no link into it, name
+  it nowhere and list none of its pull requests.
 - `accent`, `accent_dark`: the colour of the record, the bar and links, in the
   light and the dark scheme. They are written into `assets/accent.css` as three
   numbers each inside fixed CSS; no string from `site.toml` reaches a style
@@ -479,11 +501,20 @@ From the repository, written by the maintainer:
   most 8 of each, 600 characters a bullet);
 - `site.toml`.
 
+From the Site workflow, `state.json`: `generated_at` and `pulls`, the
+repository's open pull requests, each with its number, title, author's login,
+`created_at`, URL, whether it is a draft, and the challenges whose files it
+touches. The workflow writes it whatever `public_repo` says, so a private
+repository's open pull-request titles and authors are in this public file;
+only its pages leave them out. No workflow runs and no repository name.
+
 From `results.jsonl`, which a submission's pull request or run writes, each
 entry's: time, stage, status, value, `record_before`, `min_improvement_bips`,
 login, model, commit, submission id, `Builds-on`, harness, summary, pull
-request number, and the reason's category. Text fields have invisible
-characters dropped. Per run, at most 8 runs: the seed (only 1 to 24 digits),
+request number, and the reason's category. Text fields (the login, commit and
+time among them) have invisible characters dropped. There is no cap on the
+number of attempt rows: every entry is a row of the challenge page's attempts
+table. Per run, at most 8 runs: the seed (only 1 to 24 digits),
 value, status (a short word), whether it was sandboxed, the paired ratio, the
 host (at most 120 characters) and its metrics (at most 40 keys of
 `[a-z][a-z0-9_]{0,39}`, whose values are finite numbers, true/false or short
@@ -542,7 +573,7 @@ How each kind of untrusted text reaches a page:
 | URLs | built only by `cb` from parts that pass a check: `https://github.com/<repo>/pull/<n>`, `…/commit/<40 hex>`, `https://github.com/<login>`, a `site.toml` link, a relative internal path, or a file `cb` ships. Anything else is text, never an `href` |
 | Embedded JSON (research page) | `<`, `>` and `&` escaped, in a `<script type="application/json">` that no browser runs |
 | Scripts | `textContent` and allowlisted attributes only; links only to GitHub (`CB.safeGithubUrl`, `CB.prUrl`) or, in `research.js`, to a relative path inside the site |
-| `agent.md` | no submission text at all (see "Agent briefs") |
+| `agent.md` | no free text a submission wrote: only a login that matches `^[A-Za-z0-9-]{1,39}$` and a submission id that passes the id check, the id printed as code (see "Agent briefs") |
 
 ## Security model of the pages
 

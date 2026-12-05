@@ -63,8 +63,9 @@ pub fn is_id(s: &str) -> bool {
 }
 
 /// True for a character that is invisible or reorders text: a control character (category
-/// Cc), a bidi or zero-width format character, or a line or paragraph separator. Header values
-/// may not contain one; text shown from an entry written by other means has them dropped.
+/// Cc), a bidi or zero-width format character, a line or paragraph separator, or a tag
+/// character (U+E0000–U+E007F). Header values may not contain one; text shown from an entry
+/// written by other means has them dropped.
 pub fn is_invisible(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -77,6 +78,8 @@ pub fn is_invisible(c: char) -> bool {
                 | '\u{FEFF}'
                 | '\u{2028}'
                 | '\u{2029}'
+                // Tag characters: invisible, and able to carry hidden ASCII text.
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -1220,12 +1223,41 @@ pub(crate) mod tests {
     }
 
     /// Every character `is_invisible` must cover.
-    pub(crate) const INVISIBLE: [char; 30] = [
-        '\u{0}', '\u{7}', '\u{1b}', '\u{7f}', '\u{9f}', '\u{061C}', '\u{180E}', '\u{200B}',
-        '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}',
-        '\u{202D}', '\u{202E}', '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}',
-        '\u{2065}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{FEFF}', '\u{2028}',
+    pub(crate) const INVISIBLE: [char; 34] = [
+        '\u{0}',
+        '\u{7}',
+        '\u{1b}',
+        '\u{7f}',
+        '\u{9f}',
+        '\u{061C}',
+        '\u{180E}',
+        '\u{200B}',
+        '\u{200C}',
+        '\u{200D}',
+        '\u{200E}',
+        '\u{200F}',
+        '\u{202A}',
+        '\u{202B}',
+        '\u{202C}',
+        '\u{202D}',
+        '\u{202E}',
+        '\u{2060}',
+        '\u{2061}',
+        '\u{2062}',
+        '\u{2063}',
+        '\u{2064}',
+        '\u{2065}',
+        '\u{2066}',
+        '\u{2067}',
+        '\u{2068}',
+        '\u{2069}',
+        '\u{FEFF}',
+        '\u{2028}',
         '\u{2029}',
+        '\u{E0000}',
+        '\u{E0001}',
+        '\u{E0020}',
+        '\u{E007F}',
     ];
 
     #[test]
@@ -1234,7 +1266,16 @@ pub(crate) mod tests {
             assert!(is_invisible(c), "U+{:04X}", c as u32);
         }
         for c in [
-            'a', ' ', 'é', '\u{200A}', '\u{2070}', '\u{2027}', '\u{FEFE}', '—',
+            'a',
+            ' ',
+            'é',
+            '\u{200A}',
+            '\u{2070}',
+            '\u{2027}',
+            '\u{FEFE}',
+            '—',
+            '\u{E0080}',
+            '\u{DFFFF}',
         ] {
             assert!(!is_invisible(c), "U+{:04X}", c as u32);
         }
@@ -1421,6 +1462,9 @@ pub(crate) mod tests {
             ("empty hunk", format!("{hunks}@@ -1,0 +1,0 @@\n")),
             ("no final newline", format!("{hunks}@@ -1 +1 @@\n-a\n+b")),
             ("crlf header", MODIFY.replace("+++ b/answer\n", "+++ b/answer\r\n")),
+            ("crlf diff line", MODIFY.replace("diff --git a/answer b/answer\n", "diff --git a/answer b/answer\r\n")),
+            ("crlf old name", MODIFY.replace("--- a/answer\n", "--- a/answer\r\n")),
+            ("crlf index", MODIFY.replace("index 1..2 100644\n", "index 1..2 100644\r\n")),
             ("trailing junk", format!("{MODIFY}junk\n")),
             ("context in add", ADD.replace("@@ -0,0 +1,2 @@\n+a", "@@ -1,1 +1,2 @@\n a")),
             ("partial delete", DEL.replace("@@ -1 +0,0 @@\n-x", "@@ -2 +1,0 @@\n-x")),

@@ -23,8 +23,7 @@
 //! the object store (ruling S21); for a research challenge, a builds-on submission's change
 //! from its parent.
 //!
-//! `state.json` (pipeline runs and open PRs, written by the deploy workflow; a placeholder
-//! until then) is fetched by `enhance.js` for a challenge's open pull requests; without it
+//! `state.json` (open PRs, written by the deploy workflow; a placeholder until then) is fetched by `enhance.js` for a challenge's open pull requests; without it
 //! the page is complete.
 
 use crate::challenge::Spec;
@@ -123,12 +122,28 @@ fn landed_patch(dir: &Path, id: &str) -> Option<String> {
         return None;
     }
     let path = dir.join("submissions").join(format!("{id}.patch"));
-    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() {
         return None;
     }
-    String::from_utf8(std::fs::read(&path).ok()?)
-        .ok()
-        .map(cap_patch)
+    // Read no more than is shown: a file past the cap is cut while reading.
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(&path)
+        .ok()?
+        .take(MAX_PATCH as u64 + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() <= MAX_PATCH {
+        return String::from_utf8(buf).ok();
+    }
+    // Past the cap: only a character cut at the very end may be incomplete.
+    let text = match std::str::from_utf8(&buf) {
+        Ok(t) => t,
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&buf[..e.valid_up_to()]).ok()?,
+        Err(_) => return None,
+    };
+    Some(cut_patch(text, meta.len() as usize))
 }
 
 /// Replaces anything shaped like an email address with `[email]`.
@@ -342,11 +357,20 @@ fn git(repo: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// `--root`'s own name, which prefixes a challenge's paths in git (`challenges` by default).
+fn root_prefix(root: &Path) -> String {
+    root.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("challenges")
+        .to_string()
+}
+
 /// What a scored commit changed in the challenge's editable paths. A
 /// promotion's commit is the squash merge on main, so its parent is the base;
 /// a PR's commit is the branch head, compared from where it left main.
 fn patch(
     repo: &Path,
+    prefix: &str,
     slug: &str,
     editable: &[String],
     stage: &str,
@@ -365,7 +389,7 @@ fn patch(
     };
     let specs: Vec<String> = editable
         .iter()
-        .map(|e| format!("challenges/{slug}/{e}"))
+        .map(|e| format!("{prefix}/{slug}/{e}"))
         .collect();
     let mut args = vec![
         "diff",
@@ -461,21 +485,26 @@ pub fn challenge(
                 .filter(|(_, b)| *b != 0.0)
                 .map(|(v, b)| ((v - b) / b * 10_000.0).round() / 100.0);
             with_fields(
-                json!({"rank": i + 1, "solver": str_of(&r["by"]), "model": text_of(&r["model"]), "value": v,
-                       "delta_pct": pct, "at": str_of(&r["at"]), "commit": str_of(&r["commit"])}),
+                json!({"rank": i + 1, "solver": text_of(&r["by"]), "model": text_of(&r["model"]), "value": v,
+                       "delta_pct": pct, "at": text_of(&r["at"]), "commit": text_of(&r["commit"])}),
                 &submission_fields(r),
             )
         })
         .collect();
     let repo = root.parent().unwrap_or(root);
+    // In place: the editable paths as git names them from `repo`, under `--root`'s own name
+    // (as `submission_patch` and the feed derive it).
+    let prefix = root_prefix(root);
     // Patch mode: the blob id of each landed file, asked once per id.
     let mut blob_ids: std::collections::HashMap<String, Option<String>> = Default::default();
+    // The first `git hash-object` failure on a file that is there: the build fails on it.
+    let mut git_failed: Option<String> = None;
     // Newest first.
     let attempts: Vec<Value> = results
         .iter()
         .rev()
         .map(|r| {
-            let commit = str_of(&r["commit"]);
+            let commit = &text_of(&r["commit"]);
             let scored = matches!(str_of(&r["status"]), "promoted" | "valid_claim_better");
             // In-place: a scored commit's change to the editable paths. Patch:
             // every attempt's patch, one per submission id, only from the file in the tree
@@ -483,7 +512,9 @@ pub fn challenge(
             // patch the entry recorded (its blob id equals `patch_sha`, when there is one).
             let diff = match spec.patch_mode() {
                 None => scored
-                    .then(|| patch(repo, slug, spec.editable(), str_of(&r["stage"]), commit))
+                    .then(|| {
+                        patch(repo, &prefix, slug, spec.editable(), str_of(&r["stage"]), commit)
+                    })
                     .flatten()
                     .map(|text| (format!("diffs/{slug}/{commit}.patch"), text)),
                 Some(_) => (r["stage"] != "baseline")
@@ -497,9 +528,18 @@ pub fn challenge(
                     .filter(|id| {
                         r["patch_sha"].is_null() || {
                             let blob = blob_ids.entry(id.to_string()).or_insert_with(|| {
-                                crate::pipeline::patch_blob_id(root, slug, id)
-                                    .ok()
-                                    .map(|s| s.trim().to_string())
+                                match crate::pipeline::patch_blob_id(root, slug, id) {
+                                    Ok(s) => Some(s.trim().to_string()),
+                                    Err(e) => {
+                                        // A file that is not there has no blob id; one that is
+                                        // there and gets none means git itself failed.
+                                        let file = dir.join("submissions").join(format!("{id}.patch"));
+                                        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+                                            git_failed.get_or_insert(e);
+                                        }
+                                        None
+                                    }
+                                }
                             });
                             blob.is_some() && r["patch_sha"].as_str() == blob.as_deref()
                         }
@@ -516,10 +556,10 @@ pub fn challenge(
                 path
             });
             let mut a = with_fields(
-                json!({"diff": diff,"at": str_of(&r["at"]), "stage": str_of(&r["stage"]), "status": str_of(&r["status"]),
+                json!({"diff": diff,"at": text_of(&r["at"]), "stage": str_of(&r["stage"]), "status": str_of(&r["status"]),
                        "value": r["value"].as_f64(), "record_before": r["record_before"].as_f64(),
                        "min_improvement_bips": r["min_improvement_bips"].as_u64(),
-                       "by": str_of(&r["by"]), "model": text_of(&r["model"]), "commit": str_of(&r["commit"]),
+                       "by": text_of(&r["by"]), "model": text_of(&r["model"]), "commit": commit,
                        "reason": public_reason(str_of(&r["reason"]))}),
                 &submission_fields(r),
             );
@@ -528,6 +568,9 @@ pub fn challenge(
             a
         })
         .collect();
+    if let Some(e) = git_failed {
+        return Err(format!("{GIT_FAILED}: {e}"));
+    }
     // Patch mode: each submission's verdict, value and lineage.
     let patch_items = spec.patch_mode().map(|_| {
         // Landed means the file in the tree is the patch an entry recorded: the same test
@@ -553,9 +596,9 @@ pub fn challenge(
         "submission_mode": if spec.patch_mode().is_some() { "patch" } else { "inplace" },
         "editable": spec.editable(),
         "max_bytes": spec.max_tree_bytes(),
-        "baseline": base_value.map(|v| json!({"value": v, "at": str_of(&baseline.unwrap()["at"])})),
+        "baseline": base_value.map(|v| json!({"value": v, "at": text_of(&baseline.unwrap()["at"])})),
         "record": record.map(|r| {
-            let mut rec = json!({"value": r["value"].as_f64(), "by": str_of(&r["by"]), "at": str_of(&r["at"]),
+            let mut rec = json!({"value": r["value"].as_f64(), "by": text_of(&r["by"]), "at": text_of(&r["at"]),
                 "status": str_of(&r["status"])});
             // Patch mode: the holder's submission id, so pages can link it.
             if let Some(id) = data::submission_id(&r["submission"]) {
@@ -597,7 +640,14 @@ fn cap_patch(text: String) -> String {
     if text.len() <= MAX_PATCH {
         return text;
     }
-    let mut cut = MAX_PATCH;
+    let total = text.len();
+    cut_patch(&text, total)
+}
+
+/// `text` (at least `MAX_PATCH` bytes of a text of `total` bytes) cut after its last whole
+/// line within `MAX_PATCH`, with the marker line.
+fn cut_patch(text: &str, total: usize) -> String {
+    let mut cut = MAX_PATCH.min(text.len());
     while !text.is_char_boundary(cut) {
         cut -= 1;
     }
@@ -606,7 +656,7 @@ fn cap_patch(text: String) -> String {
         "{}\n[diff cut at {} KiB of {} KiB]\n",
         &text[..cut],
         MAX_PATCH / 1024,
-        text.len() / 1024
+        total / 1024
     )
 }
 
@@ -648,17 +698,26 @@ fn submission_patch(root: &Path, slug: &str, parent: &str, id: &str) -> Option<S
     (!text.is_empty()).then(|| cap_patch(text))
 }
 
-/// Sorted file paths under `dir`, relative to it, at most 200.
+/// How many directory entries `file_listing` looks at before it stops walking.
+const MAX_WALK: usize = 10_000;
+
+/// Sorted file paths under `dir`, relative to it, at most 200. A symlink is neither listed
+/// nor followed (`dir` itself included), and the walk stops after `MAX_WALK` entries.
 fn file_listing(dir: &Path) -> Vec<String> {
-    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>, seen: &mut usize) {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return;
         };
         for e in rd.flatten() {
+            *seen += 1;
+            if *seen > MAX_WALK {
+                return;
+            }
             let p = e.path();
+            // `DirEntry::file_type` does not follow a symlink.
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                walk(base, &p, out);
+                walk(base, &p, out, seen);
             } else if ft.is_file() {
                 if let Ok(r) = p.strip_prefix(base) {
                     out.push(r.to_string_lossy().into_owned());
@@ -667,11 +726,16 @@ fn file_listing(dir: &Path) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    walk(dir, dir, &mut out);
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        walk(dir, dir, &mut out, &mut 0);
+    }
     out.sort();
     out.truncate(200);
     out
 }
+
+/// The most of a research submission's README that is read.
+const MAX_README: u64 = 64 * 1024;
 
 /// A research challenge's entry: its schema-2 feed, plus the page's own fields
 /// and, per accepted submission, its diff against the parent (builds-on) or its
@@ -717,7 +781,13 @@ fn research_challenge(
             } else if safe_component(&id) {
                 let sd = dir.join("submissions").join(&id);
                 s["files"] = json!(file_listing(&sd));
-                let text = std::fs::read_to_string(sd.join("README.md")).unwrap_or_default();
+                // A regular file only (a symlink is not followed), and no more than MAX_README.
+                let readme = sd.join("README.md");
+                let text = std::fs::symlink_metadata(&readme)
+                    .is_ok_and(|m| m.is_file())
+                    .then(|| data::read_capped(&readme, MAX_README))
+                    .flatten()
+                    .unwrap_or_default();
                 let excerpt: Vec<String> = paragraphs(&text)
                     .iter()
                     .filter(|p| !p.starts_with(['#', '|', '`', '<']))
@@ -812,6 +882,48 @@ pub(crate) fn base_url(raw: &str) -> Result<String, String> {
     Ok(raw.trim_end_matches('/').to_string())
 }
 
+/// What a challenge's build error starts with when `git hash-object` failed on a landed
+/// patch: the build prints that once, however many challenges it hit.
+const GIT_FAILED: &str = "git hash-object failed on a landed patch";
+
+/// `path` made absolute and resolved, as far as it exists; the rest appended as written.
+fn resolved(path: &Path) -> Result<std::path::PathBuf, String> {
+    let abs = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut base = abs.as_path();
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(c) = base.canonicalize() {
+            return Ok(rest
+                .iter()
+                .rev()
+                .fold(c, |p: std::path::PathBuf, n| p.join(n)));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                base = parent;
+            }
+            _ => return Ok(abs),
+        }
+    }
+}
+
+/// Refuses an `--out` that is `--root`, lies inside it, or contains it (the repository root
+/// among them): the build deletes and rewrites directories under `out`, so it must never
+/// point at the sources.
+pub(crate) fn out_ok(root: &Path, out: &Path) -> Result<(), String> {
+    let (r, o) = (resolved(root)?, resolved(out)?);
+    if o.starts_with(&r) || r.starts_with(&o) {
+        return Err(format!(
+            "--out {}: the site is not written into or over the challenges (--root {}) or a \
+             directory that holds them, such as the repository root",
+            out.display(),
+            root.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Top-level names the site writes itself: a challenge with one of these slugs gets no page.
 const RESERVED: [&str; 3] = ["assets", "feeds", "diffs"];
 
@@ -865,6 +977,8 @@ pub fn write(
     base_url: &str,
 ) -> Result<(), String> {
     let base = self::base_url(base_url)?;
+    out_ok(root, out)?;
+    let dropped_before = html::dropped_so_far();
     let cfg = config::load(&config::repo_root(root));
     let candidates = root
         .parent()
@@ -873,9 +987,10 @@ pub fn write(
     // Open and closed challenges are listed (a closed one keeps its page and diffs); drafts
     // keep their feeds but aren't published on the site.
     let listed = |c: &Value| c["status"] == "open" || c["status"] == "closed";
-    // A challenge that doesn't load is left off the page, not fatal: Comment
-    // and Promote run `cb feed` before they commit results and comment.
+    // A challenge that doesn't load gets nothing written for it, and the build fails once the
+    // rest is written: a site without it must not be published over one that has it.
     let mut patches = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
     let challenges: Vec<Value> = slugs(root)?
         .iter()
         .filter_map(|s| {
@@ -884,7 +999,18 @@ pub fn write(
             if c.as_ref().is_ok_and(listed) {
                 patches.append(&mut mine);
             }
-            c.map_err(|e| eprintln!("site: skipping {s}: {e}")).ok()
+            c.map_err(|e| {
+                let git = e.starts_with(GIT_FAILED);
+                if !git || !failed.iter().any(|f| f.starts_with(GIT_FAILED)) {
+                    eprintln!("site: skipping {s}: {e}");
+                }
+                failed.push(if git {
+                    format!("{GIT_FAILED} ({s})")
+                } else {
+                    s.clone()
+                });
+            })
+            .ok()
         })
         .filter(listed)
         .map(|mut c| {
@@ -933,10 +1059,7 @@ pub fn write(
     // The page always fetches state.json; a placeholder (no generated_at)
     // keeps that fetch from 404ing until the deploy workflow writes the real one.
     if !out.join("state.json").exists() {
-        w(
-            "state.json",
-            "{\"generated_at\": null, \"runs\": [], \"pulls\": []}\n",
-        )?;
+        w("state.json", "{\"generated_at\": null, \"pulls\": []}\n")?;
     }
     // Each challenge's directory is rewritten whole: a submission page whose row left the
     // results goes, and so does the directory of an upcoming challenge (it has no page yet).
@@ -973,7 +1096,23 @@ pub fn write(
         }
     }
     w("404.html", &layout::not_found(&cfg, &base, generated_at))?;
-    w("index.html", &hub_page(&data, &cfg, generated_at))
+    w("index.html", &hub_page(&data, &cfg, generated_at))?;
+    // A restricted attribute whose value failed its rule was left out: the page is still
+    // safe, but may mean something else (a `hidden` dropped shows a control).
+    let dropped = html::dropped_so_far() - dropped_before;
+    if dropped > 0 {
+        eprintln!(
+            "site: warning: {dropped} attribute(s) left out because their value failed its rule"
+        );
+    }
+    if !failed.is_empty() {
+        return Err(format!(
+            "site: {} challenge(s) could not be built, and nothing was written for them: {}",
+            failed.len(),
+            failed.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 /// A challenge's title: its candidate or README title, else its slug.
@@ -1473,16 +1612,61 @@ mod tests {
     }
 
     #[test]
-    fn a_challenge_that_does_not_load_is_skipped() {
+    fn a_challenge_that_does_not_load_fails_the_build_after_the_rest_is_written() {
         let root = crate::paths::scratch("pages-skip").join("challenges");
         let out = root.parent().unwrap().join("out");
         std::fs::create_dir_all(root.join("wip")).unwrap();
         std::fs::write(root.join("wip/challenge.toml"), "[challenge]\n").unwrap();
-        write(&root, &out, &[], "2026-01-01T00:00:00Z", "https://x").unwrap();
+        let e = write(&root, &out, &[], "2026-01-01T00:00:00Z", "https://x").unwrap_err();
+        assert!(
+            e.contains("1 challenge(s) could not be built") && e.contains("wip"),
+            "{e}"
+        );
+        // The rest of the site is written; nothing for the challenge that failed.
         let data: Value =
             serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
                 .unwrap();
         assert_eq!(data["challenges"], json!([]));
+        assert!(out.join("index.html").exists() && !out.join("wip").exists());
+    }
+
+    #[test]
+    fn a_results_line_that_does_not_parse_fails_cb_feed() {
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let root = dir.join("challenges");
+        let results = root.join("toy/results.jsonl");
+        let text = std::fs::read_to_string(&results).unwrap();
+        std::fs::write(&results, format!("{text}{{not json\n")).unwrap();
+        let out = dir.join("site");
+        assert!(crate::feed::build(&root, &out, "https://x", "t").is_err());
+        // Stops before any page is written, so the workflow never reaches its push.
+        assert!(!out.join("index.html").exists());
+        let e = write(&root, &out, &["toy".into()], "t", "https://x").unwrap_err();
+        assert!(e.contains("toy"), "{e}");
+    }
+
+    #[test]
+    fn a_git_failure_on_a_landed_patch_fails_the_build() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let root = dir.join("challenges");
+        // An entry that recorded its blob id: the build asks git for the landed file's.
+        append_result(
+            &root,
+            json!({"stage": "pr", "status": "valid_claim_better", "submission": "alice-first",
+                   "value": 45.0, "patch_sha": "a".repeat(40)}),
+        );
+        let file = root.join("toy/submissions/alice-first.patch");
+        // git cannot read the file: hash-object fails on a file that is there.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut patches = Vec::new();
+        let e = challenge(&root, &dir.join("none"), "toy", false, &mut patches);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let e = e.unwrap_err();
+        assert!(e.starts_with(GIT_FAILED), "{e}");
+        // Readable again: the mismatched blob id only costs that row its diff.
+        let c = challenge(&root, &dir.join("none"), "toy", false, &mut patches).unwrap();
+        assert!(c["attempts"][0]["diff"].is_null());
     }
 
     #[test]
@@ -1580,7 +1764,7 @@ mod tests {
         git(&["commit", "-qm", "promote"]);
         let promoted = head();
         let ed = vec!["candidate/".to_string()];
-        let p = patch(&repo, "toy", &ed, "promotion", &promoted).unwrap();
+        let p = patch(&repo, "challenges", "toy", &ed, "promotion", &promoted).unwrap();
         assert!(
             p.contains("-one\n+two\n") && !p.contains("results.jsonl"),
             "{p}"
@@ -1591,11 +1775,47 @@ mod tests {
         git(&["commit", "-qam", "pr"]);
         let pr = head();
         git(&["checkout", "-q", "main"]);
-        let p = patch(&repo, "toy", &ed, "pr", &pr).unwrap();
+        let p = patch(&repo, "challenges", "toy", &ed, "pr", &pr).unwrap();
         assert!(p.contains("-one\n+three\n"), "{p}");
-        assert_eq!(patch(&repo, "toy", &ed, "baseline", &promoted), None);
-        assert_eq!(patch(&repo, "toy", &ed, "pr", "HEAD"), None);
-        assert_eq!(patch(&repo, "toy", &ed, "pr", &"0".repeat(40)), None);
+        assert_eq!(
+            patch(&repo, "challenges", "toy", &ed, "baseline", &promoted),
+            None
+        );
+        assert_eq!(patch(&repo, "challenges", "toy", &ed, "pr", "HEAD"), None);
+        assert_eq!(
+            patch(&repo, "challenges", "toy", &ed, "pr", &"0".repeat(40)),
+            None
+        );
+        // The paths are named under `--root`'s own name, not a fixed `challenges/`.
+        assert_eq!(patch(&repo, "ch", "toy", &ed, "promotion", &promoted), None);
+        assert_eq!(root_prefix(Path::new("/r/ch")), "ch");
+        assert_eq!(root_prefix(&repo.join("challenges")), "challenges");
+    }
+
+    #[test]
+    fn the_site_is_never_written_into_or_over_its_sources() {
+        let repo = crate::paths::scratch("pages-out");
+        let root = repo.join("challenges");
+        std::fs::create_dir_all(root.join("toy")).unwrap();
+        std::fs::write(root.join("toy/results.jsonl"), "{}\n").unwrap();
+        for out in [
+            root.clone(),
+            root.join("toy"),
+            root.join("new/site"),
+            repo.clone(),
+            repo.join("challenges/../challenges"),
+            std::path::PathBuf::from("/"),
+        ] {
+            let e = write(&root, &out, &[], "t", "https://x").unwrap_err();
+            assert!(e.contains("--out"), "{}: {e}", out.display());
+            let e = crate::feed::build(&root, &out, "https://x", "t").unwrap_err();
+            assert!(e.contains("--out"), "{}: {e}", out.display());
+        }
+        // Nothing was deleted or added.
+        assert!(root.join("toy/results.jsonl").exists());
+        assert!(!root.join("new").exists() && !root.join("feeds").exists());
+        // A sibling of the challenges is fine.
+        write(&root, &repo.join("site"), &[], "t", "https://x").unwrap();
     }
 
     /// A research challenge under `<scratch>/challenges/t` with accepted rows:
@@ -1709,6 +1929,51 @@ mod tests {
         assert!(a.get("diff").is_none());
         assert_eq!(a["files"], json!(["README.md", "answer", "build.sh"]));
         assert_eq!(a["readme"], "A new approach.");
+    }
+
+    /// Review A M6: a symlinked README or submission directory is not followed, a README is read
+    /// only up to MAX_README, and a landed patch only up to what is shown.
+    #[test]
+    fn research_and_patch_reads_follow_no_symlink_and_stop_at_their_caps() {
+        let root = research_fixture("pages-research-links");
+        let sd = root.join("t/submissions/a");
+        let secret = root.parent().unwrap().join("secret.txt");
+        std::fs::write(&secret, "SECRET first paragraph.\n").unwrap();
+        std::fs::remove_file(sd.join("README.md")).unwrap();
+        std::os::unix::fs::symlink(&secret, sd.join("README.md")).unwrap();
+        let c = challenge(&root, &root.join("none"), "t", true, &mut Vec::new()).unwrap();
+        let a = c["submissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "a")
+            .unwrap();
+        assert_eq!(a["readme"], "");
+        assert_eq!(a["files"], json!(["answer", "build.sh"]));
+        // The whole submission directory as a symlink: nothing listed.
+        let elsewhere = root.parent().unwrap().join("elsewhere");
+        std::fs::rename(&sd, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &sd).unwrap();
+        assert!(file_listing(&sd).is_empty());
+        assert_eq!(file_listing(&elsewhere), vec!["answer", "build.sh"]);
+        // A README past the cap is cut at a line within it.
+        std::fs::remove_file(elsewhere.join("README.md")).unwrap();
+        let long = format!("{}\n\nTAIL\n", "word ".repeat(MAX_README as usize / 5));
+        std::fs::write(elsewhere.join("README.md"), &long).unwrap();
+        assert!(!data::read_capped(&elsewhere.join("README.md"), MAX_README)
+            .unwrap()
+            .contains("TAIL"));
+        // A landed patch past MAX_PATCH: cut while reading, the marker names the file's size.
+        let dir = crate::paths::scratch("pages-big-patch");
+        std::fs::create_dir_all(dir.join("submissions")).unwrap();
+        let big = format!("{}é", "line\n".repeat(MAX_PATCH / 5 + 10));
+        std::fs::write(dir.join("submissions/a-b.patch"), &big).unwrap();
+        let text = landed_patch(&dir, "a-b").unwrap();
+        assert!(text.ends_with(&format!(
+            "\n[diff cut at 512 KiB of {} KiB]\n",
+            big.len() / 1024
+        )));
+        assert!(text.len() < MAX_PATCH + 100);
     }
 
     /// `challenge` for a challenge with a feed and no candidates directory.
@@ -1834,6 +2099,20 @@ mod tests {
                 assert_eq!(row[k], "abcdefghi", "{k}");
             }
         }
+        // The login, commit and time too, where they enter challenges.json.
+        append_result(
+            &root,
+            json!({"stage": "promotion", "status": "promoted", "submission": "bob-lower2", "value": 43.0,
+                   "by": sneaky, "commit": format!("{}\u{200B}", "a".repeat(40)),
+                   "at": "2026-01-01T00:00:00Z\u{E0041}"}),
+        );
+        let c = challenge_for_test(&root, "toy");
+        assert_eq!(c["attempts"][0]["by"], "abcdefghi");
+        assert_eq!(c["attempts"][0]["commit"], "a".repeat(40));
+        assert_eq!(c["attempts"][0]["at"], "2026-01-01T00:00:00Z");
+        assert_eq!(c["board"][0]["solver"], "abcdefghi");
+        assert_eq!(c["record"]["by"], "abcdefghi");
+        assert_eq!(c["record"]["at"], "2026-01-01T00:00:00Z");
         // Visible text around them is kept.
         assert_eq!(strip_invisible("é \u{200A}x"), "é \u{200A}x");
     }
@@ -1860,22 +2139,6 @@ mod tests {
     }
 
     /// The fixture's `challenges.json` and its output directory.
-    fn fixture_data(repo: &Path, name: &str, feeds: &[String]) -> (Value, std::path::PathBuf) {
-        let out = crate::paths::scratch(name);
-        write(
-            &repo.join("challenges"),
-            &out,
-            feeds,
-            "2026-12-05T00:00:00Z",
-            "https://x.io/pq",
-        )
-        .unwrap();
-        let d =
-            serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
-                .unwrap();
-        (d, out)
-    }
-
     #[test]
     fn hub_data_lists_upcoming_activity_and_site() {
         let repo = crate::pages::fixture::pq_repo();
@@ -2042,7 +2305,14 @@ mod tests {
             let t = t.replace("slug = \"aiken-lms\"", &format!("slug = \"{slug}\""));
             std::fs::write(d.join("challenge.toml"), t).unwrap();
         }
-        let (d, out) = fixture_data(&repo, "slug-pages", &[]);
+        // `Spec::load` refuses a slug `is_slug` refuses: that challenge fails the build, after
+        // the rest is written.
+        let out = crate::paths::scratch("slug-pages");
+        let e = write(&ch, &out, &[], "2026-12-05T00:00:00Z", "https://x.io/pq").unwrap_err();
+        assert!(e.contains("Aiken_LMS") && !e.contains("feeds"), "{e}");
+        let d: Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
+                .unwrap();
         let by_slug = |s: &str| {
             d["challenges"]
                 .as_array()
@@ -2052,8 +2322,7 @@ mod tests {
                 .cloned()
         };
         assert_eq!(by_slug("aiken-lms").unwrap()["agent"], "aiken-lms/agent.md");
-        // `Spec::load` refuses a slug `is_slug` refuses, so that one is never listed; the
-        // page check stands behind it.
+        // So it is never listed; the page check stands behind it.
         assert!(by_slug("Aiken_LMS").is_none());
         let feeds = by_slug("feeds").unwrap();
         assert!(feeds["page"].is_null() && feeds["agent"].is_null());

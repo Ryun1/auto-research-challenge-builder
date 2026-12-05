@@ -537,7 +537,7 @@ fn copy_button(target: &'static str, label: &str) -> Html {
 }
 
 /// The lead sentence of `#enter`, as the old page's `enter()` wrote it.
-fn enter_lead(c: &Value) -> Html {
+fn enter_lead(c: &Value, cfg: &SiteConfig) -> Html {
     let slug = str_of(&c["slug"]);
     let mut lead;
     if c["type"] == "research" {
@@ -551,7 +551,11 @@ fn enter_lead(c: &Value) -> Html {
         return el("p", &[("class", "enter-lead")], lead);
     }
     if c["submission_mode"] == "patch" {
-        lead = text("Open a pull request from your fork that adds one file, ");
+        lead = text(if cfg.public_repo {
+            "Open a pull request from your fork that adds one file, "
+        } else {
+            "Open a pull request that adds one file, "
+        });
         lead.push(el(
             "code",
             &[],
@@ -633,7 +637,14 @@ fn enter_section(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
         return section("enter", "Enter", p);
     }
     let slug = str_of(&c["slug"]);
-    let mut body = enter_lead(c);
+    let mut body = enter_lead(c, cfg);
+    if !cfg.public_repo {
+        body.push(el(
+            "p",
+            &[("class", "enter-note")],
+            text(brief::PRIVATE_REPO),
+        ));
+    }
     if c["state"] == "pending" {
         body.push(el(
             "p",
@@ -773,18 +784,20 @@ fn attempts_section(c: &Value, cfg: &SiteConfig) -> Html {
     // enhance.js lists this challenge's open pull requests here, from the deploy's state.json.
     let slug = str_of(&c["slug"]);
     let mut box_attrs: Vec<(&'static str, &str)> = vec![("id", "open-prs")];
-    if crate::challenge::is_slug(slug) {
-        box_attrs.push(("data-slug", slug));
-    }
-    // The repository a listed pull request must belong to: the one this page's own GitHub
+    // Mounted only for a public repository: a private one's pull requests are not published.
+    // The repository a listed pull request must belong to is the one this page's own GitHub
     // links use (site.toml, checked), never anything state.json says.
-    if let Some((_, r)) = public_repo(cfg) {
-        box_attrs.push(("data-repo", r));
+    if cfg.public_repo && crate::challenge::is_slug(slug) {
+        box_attrs.push(("data-slug", slug));
+        if let Some((_, r)) = public_repo(cfg) {
+            box_attrs.push(("data-repo", r));
+        }
     }
     body.push(el("div", &box_attrs, pulls));
-    let rows: Vec<&Value> = arr(&c["attempts"])
+    let rows: Vec<(usize, &Value)> = arr(&c["attempts"])
         .iter()
-        .filter(|a| a["stage"] != "baseline" && a["status"] != "baseline")
+        .enumerate()
+        .filter(|(_, a)| a["stage"] != "baseline" && a["status"] != "baseline")
         .collect();
     if rows.is_empty() {
         body.push(el("p", &[("class", "empty")], text("No attempts yet.")));
@@ -795,9 +808,10 @@ fn attempts_section(c: &Value, cfg: &SiteConfig) -> Html {
         &[("class", "filters"), ("hidden", "")],
         Html::default(),
     ));
-    let trs = Html::concat(rows.iter().map(|r| {
-        let (stage, status) = (str_of(&r["stage"]), str_of(&r["status"]));
-        let (_, _, class) = num::outcome(stage, status);
+    let trs = Html::concat(rows.iter().map(|&(i, r)| {
+        let stage = str_of(&r["stage"]);
+        let outcome = num::attempt_outcome(c, i);
+        let class = outcome.2;
         let by = strip_invisible(str_of(&r["by"]));
         let mut attrs: Vec<(&'static str, &str)> = vec![("data-status", class)];
         if let Some(b) = ident(by.trim()) {
@@ -815,11 +829,7 @@ fn attempts_section(c: &Value, cfg: &SiteConfig) -> Html {
         tr.push(stack_cell("Who", "", opt_text(&r["by"])));
         tr.push(stack_cell("Submission", "", sub));
         tr.push(stack_cell("Stage", "", stage_html(stage)));
-        tr.push(stack_cell(
-            "Outcome",
-            "",
-            super::hub::outcome_badge(stage, status),
-        ));
+        tr.push(stack_cell("Outcome", "", super::hub::badge(outcome)));
         tr.push(stack_cell("Value", "num", value_html(c, value)));
         tr.push(stack_cell(
             "Why",

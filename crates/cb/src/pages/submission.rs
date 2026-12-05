@@ -353,18 +353,6 @@ fn patch_verdict(c: &Value, item: &Value, entries: &[(usize, &Value)]) -> Html {
     }
 }
 
-/// Whether the in-place entry at `newest` (a promotion) is the current record: nothing was
-/// promoted after it.
-fn holds_record(c: &Value, newest: usize) -> bool {
-    let Some(e) = arr(&c["attempts"]).get(newest) else {
-        return false;
-    };
-    !num::record_is_baseline(c)
-        && !str_of(&c["record"]["at"]).is_empty()
-        && c["record"]["at"] == e["at"]
-        && next_record(c, newest).is_none()
-}
-
 /// The verdict sentence of an in-place commit, from its newest entry's stage and status.
 fn inplace_verdict(c: &Value, newest: usize) -> Html {
     let Some(e) = arr(&c["attempts"]).get(newest) else {
@@ -373,7 +361,7 @@ fn inplace_verdict(c: &Value, newest: usize) -> Html {
     let reason = str_of(&e["reason"]);
     match (str_of(&e["stage"]), str_of(&e["status"])) {
         ("promotion", "promoted") => {
-            if holds_record(c, newest) {
+            if num::holds_record(c, newest) {
                 record_sentence(c, Some(e))
             } else {
                 former_sentence(next_record(c, newest).and_then(|n| {
@@ -664,7 +652,7 @@ fn inplace_page(
     sub.push(text(" "));
     // A promotion that has since been beaten is a former record, as its sentence says.
     sub.push(
-        if (stage, status) == ("promotion", "promoted") && !holds_record(c, newest) {
+        if (stage, status) == ("promotion", "promoted") && !num::holds_record(c, newest) {
             super::lineage::verdict_badge("former_record")
         } else {
             outcome_badge(stage, status)
@@ -990,6 +978,31 @@ mod tests {
         let badge = &new[new.find("class=\"sub-id\"").unwrap()..];
         let badge = &badge[..badge.find("</p>").unwrap()];
         assert!(badge.contains("▲") && !badge.contains("Former"), "{badge}");
+        // The attempts table and the hub's activity read the same as each page (review A M1).
+        let mut c = c;
+        c["slug"] = "t".into();
+        c["state"] = "open".into();
+        let page =
+            super::super::challenge::challenge_page(&c, &json!({}), &cfg(), "t", "https://x");
+        let att = page.as_str();
+        let att = &att[att.find("id=\"attempts\"").unwrap()..];
+        let rows: Vec<&str> = att.split("<tr").skip(2).collect();
+        assert_eq!(rows.len(), 2, "{att}");
+        assert!(rows[0].contains("▲") && rows[0].contains("Record") && !rows[0].contains("Former"));
+        assert!(
+            rows[1].contains("△") && rows[1].contains("Former record"),
+            "{}",
+            rows[1]
+        );
+        let activity = super::super::data::activity(&[c.clone()], 15);
+        assert_eq!(activity[0].get("former_record"), None);
+        assert_eq!(activity[1]["former_record"], true);
+        let hub = super::super::hub::hub(
+            &json!({"site": {}, "challenges": [c], "activity": activity, "upcoming": []}),
+            &cfg(),
+        );
+        let hub = hub.as_str();
+        assert_eq!(hub.matches("Former record").count(), 1, "{hub}");
     }
 
     /// One promotion-stage entry of `status` with `runs` and the step `bips` it recorded, in a

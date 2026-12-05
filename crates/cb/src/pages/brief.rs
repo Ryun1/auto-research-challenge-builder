@@ -69,7 +69,8 @@ pub(crate) fn enter_commands(c: &Value, cfg: &SiteConfig) -> Vec<String> {
     }
     let slug = str_of(&c["slug"]);
     let mut out = Vec::new();
-    if let Some(repo) = &cfg.repo {
+    // A private repository is never named: its fork line could only be wrong for a stranger.
+    if let Some(repo) = cfg.repo.as_ref().filter(|_| cfg.public_repo) {
         let name = repo.split_once('/').map_or(repo.as_str(), |(_, n)| n);
         out.push(format!("gh repo fork {repo} --clone && cd {name}"));
     }
@@ -85,6 +86,10 @@ pub(crate) fn enter_commands(c: &Value, cfg: &SiteConfig) -> Vec<String> {
     ]);
     out
 }
+
+/// Said where a public repository would be named, when `site.toml` says it is private.
+pub(crate) const PRIVATE_REPO: &str =
+    "The repository is private: entry is by invitation, and invited participants get access to it.";
 
 /// Patch mode: how to declare Builds-on, said under the commands (page and agent brief). Code
 /// is in backticks. `cb work --from` takes the id of a patch landed in the checkout
@@ -225,6 +230,9 @@ pub(crate) fn challenge_brief(c: &Value, cfg: &SiteConfig, base_url: &str) -> St
         b += &format!("{l}\n");
     }
     b += "\n## Enter\n\n";
+    if c["state"] != "closed" && !cfg.public_repo {
+        b += &format!("{PRIVATE_REPO}\n\n");
+    }
     let commands = enter_commands(c, cfg);
     let steps: Vec<String> = c["submit_steps"]
         .as_array()
@@ -429,6 +437,56 @@ mod tests {
 
     fn cfg() -> SiteConfig {
         super::super::config::parse(crate::pages::fixture::FIXTURE_SITE_TOML).unwrap()
+    }
+
+    /// With `public_repo = false` the repository's name appears in no page, brief or data file,
+    /// the Enter box and the brief say entry is by invitation, and the open pull-request list
+    /// is not mounted.
+    #[test]
+    fn a_private_repository_is_never_named() {
+        let repo = crate::pages::fixture::pq_repo();
+        let toml = repo.join("site.toml");
+        let t = std::fs::read_to_string(&toml).unwrap();
+        std::fs::write(
+            &toml,
+            t.replace("[site]\n", "[site]\npublic_repo = false\n"),
+        )
+        .unwrap();
+        let out = crate::paths::scratch("brief-private");
+        crate::pages::write(&repo.join("challenges"), &out, &[], "t", "https://x/").unwrap();
+        let mut files = vec![
+            out.join("index.html"),
+            out.join("agent.md"),
+            out.join("challenges.json"),
+        ];
+        for d in ["aiken-lms", "aiken-lms/s"] {
+            for e in std::fs::read_dir(out.join(d)).unwrap().flatten() {
+                if e.path().is_file() {
+                    files.push(e.path());
+                }
+            }
+        }
+        for f in &files {
+            let s = std::fs::read_to_string(f).unwrap();
+            assert!(!s.contains("cardano-pq-challenges"), "{}", f.display());
+            assert!(!s.contains("gh repo fork"), "{}", f.display());
+        }
+        let page = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
+        let brief = std::fs::read_to_string(out.join("aiken-lms/agent.md")).unwrap();
+        assert!(page.contains(PRIVATE_REPO) && brief.contains(PRIVATE_REPO));
+        assert!(page.contains("<div id=\"open-prs\"></div>"), "{page}");
+        // Public, the fork line and the list are back.
+        let mut public = cfg();
+        assert!(
+            enter_commands(&json!({"slug": "s", "submission_mode": "patch"}), &public)[0]
+                .starts_with("gh repo fork Ryun1/cardano-pq-challenges ")
+        );
+        public.public_repo = false;
+        assert!(
+            !enter_commands(&json!({"slug": "s", "submission_mode": "patch"}), &public)
+                .iter()
+                .any(|l| l.contains("Ryun1"))
+        );
     }
 
     #[test]
