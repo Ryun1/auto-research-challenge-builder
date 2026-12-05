@@ -9,23 +9,32 @@
 //!   `judge/wrapper/wrapper.flat.hex` on `iface::wrapper_cases`, after the
 //!   score is known, in a third time-limit phase of its own. A wrapper that is
 //!   missing, refused, fails or trips its limit gives both `null` and
-//!   `fidelity_wrapper_error`, still exit 0: it never changes the score;
+//!   `fidelity_wrapper_error`, still exit 0: its fee never changes the score.
+//!   The judge's memory cap, or the judge's death (which `bench/run` reports),
+//!   in that phase is still the candidate's failure: exit 1, below;
 //! - exit 1, the candidate's fault: `{"error": "…"}` (refused, missing or
 //!   unreadable — `"cannot read candidate/program.flat.hex"` —, a wrong
-//!   workload result, or `"time limit exceeded at workload[i]"`);
+//!   workload result, `"time limit exceeded at workload[i]"`, a candidate
+//!   that does not fit in a transaction when the reference does
+//!   (`"exceeds-tx-limits: …"`), or `"memory-limit: …"` past the judge's
+//!   memory cap (`uplc_kit::memory`) in any phase, the wrapper's included);
 //! - exit 2, not the candidate's fault: `{"error": "…", "infra": true}` (no or
 //!   a bad `CB_SEED`, a cost-model error, the reference missing,
 //!   refused, wrong or past a time limit, a judge fault).
 
 use harness::{
-    bench_phase_limits, bench_watched, iface, labels, quiet_panics, read_program_file,
-    seed_from_env, wrapper_phase, wrapper_unavailable, Failure, FileError, CANDIDATE, REFERENCE,
+    bench_phase_limits, bench_then_wrapper, bench_trip, iface, labels, quiet_panics,
+    read_program_file, seed_from_env, Failure, FileError, CANDIDATE, REFERENCE,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use uplc_kit::costs;
+use uplc_kit::memory::{self, CappedAlloc, MEMORY_CAP, MEMORY_LIMIT, MEMORY_LIMIT_TEXT};
 use uplc_kit::watchdog::{self, Progress};
+
+#[global_allocator]
+static HEAP: CappedAlloc = CappedAlloc::new(MEMORY_CAP);
 
 fn infra(error: impl Into<String>) -> (u8, Value) {
     (2, json!({"error": error.into(), "infra": true}))
@@ -40,7 +49,7 @@ fn run() -> (u8, Value) {
         Ok(c) => c,
         Err(e) => return infra(format!("cost model: {e}")),
     };
-    let candidate = match read_program_file(CANDIDATE) {
+    let candidate = match read_program_file(CANDIDATE, &costs) {
         Ok(h) => h,
         // A missing or unreadable candidate is the candidate's failure; the
         // OS error text is not published.
@@ -52,7 +61,7 @@ fn run() -> (u8, Value) {
             return (1, json!({"error": error}));
         }
     };
-    let reference = match read_program_file(REFERENCE) {
+    let reference = match read_program_file(REFERENCE, &costs) {
         Ok(h) => h,
         Err(FileError::Unreadable(e)) => return infra(e),
         Err(FileError::TooLarge(r)) => return infra(format!("the reference: {}", r.detail)),
@@ -69,65 +78,34 @@ fn run() -> (u8, Value) {
     // n..2n in a second phase with its own limits (see `bench_watched`), then
     // the wrapper's cases 2n.. in a third.
     let watched = watchdog::watch(progress.clone(), limits, move |trip| {
-        if let Some(mut v) = stash.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let at = match trip.case {
-                Some(i) if i >= 2 * n => format!("wrapper case {}", i - 2 * n),
-                _ => "the end of the candidate's run".into(),
-            };
-            with_wrapper(
-                &mut v,
-                wrapper_unavailable(format!("time limit exceeded at {at}")),
-            );
-            return (0, v);
-        }
-        match trip.case {
-            Some(i) if i >= n => match labels.get(i - n) {
-                Some(l) => (1, json!({"error": format!("time limit exceeded at {l}")})),
-                None => infra("time limit exceeded"),
-            },
-            Some(i) => infra(format!(
-                "the reference: time limit exceeded at {}",
-                labels.get(i).map_or("its workload", String::as_str)
-            )),
-            None => infra("time limit exceeded before the first case"),
-        }
+        let score = stash.lock().unwrap_or_else(|e| e.into_inner()).take();
+        bench_trip(trip, n, &labels, score)
     });
     if let Err(e) = watched {
         return infra(e);
     }
-    let mut v = match bench_watched(
+    // The wrapper's cases are built only after the score is stashed, inside
+    // `wrapper_phase`: a panic in the challenge's wrapper_cases cannot touch
+    // the score.
+    match bench_then_wrapper(
         &candidate,
         &reference,
         &workload,
         &costs,
-        Some(progress.clone()),
-    ) {
-        Ok(v) => v,
-        Err(Failure::Candidate(e)) => return (1, json!({"error": e})),
-        Err(Failure::Infra(e)) => return infra(e),
-    };
-    *scored.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone());
-    // The wrapper's cases are built only now, inside `wrapper_phase`: a
-    // panic in the challenge's wrapper_cases cannot touch the score.
-    let m = wrapper_phase(
-        &candidate,
+        Some(progress),
+        |v| *scored.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone()),
         iface::WRAPPER,
         || iface::wrapper_cases(seed),
-        &costs,
-        Some((progress, 2 * n)),
-    );
-    with_wrapper(&mut v, m);
-    (0, v)
-}
-
-/// Adds the wrapper's keys to the score's `metrics`.
-fn with_wrapper(v: &mut Value, wrapper: Map<String, Value>) {
-    if let Some(metrics) = v.get_mut("metrics").and_then(Value::as_object_mut) {
-        metrics.extend(wrapper);
+    ) {
+        Ok(v) => (0, v),
+        Err(Failure::Candidate(e)) => (1, json!({ "error": e })),
+        Err(Failure::Infra(e)) => infra(e),
     }
 }
 
 fn main() {
+    let error = format!("{MEMORY_LIMIT}: {MEMORY_LIMIT_TEXT}");
+    memory::prepare(&json!({ "error": error }));
     quiet_panics("bench");
     let (code, v) = panic::catch_unwind(AssertUnwindSafe(run))
         .unwrap_or_else(|_| infra("the judge panicked (details on stderr)"));

@@ -1,7 +1,7 @@
-# Divergence probes (Rulings K15, K16): run-ci.sh runs them in this order,
-# before the agreement runs. Each probe is the program divergence/<label>.uplc,
-# a row of THREAT_MODEL.md "Known divergences from the node" (or a control
-# beside it, label ending "-control"), run through both evaluators with no
+# Divergence probes: run-ci.sh runs them in this order, before the
+# agreement runs. Each probe is the program divergence/<label>.uplc, a row
+# of THREAT_MODEL.md "Known divergences from the node" (or a control beside
+# it, label ending "-control"), run through both evaluators with no
 # arguments.
 #
 # Columns, separated by spaces: <row> <label> <expect>
@@ -27,21 +27,28 @@
 # case that expects an error (THREAT_MODEL's closing paragraph).
 #
 # "rust-laxer" is never an expectation: it means the judge ranks a program
-# the node would reject, and the answer is a guard (kit/src/eval.rs GUARDS,
-# Ruling K16), not a recorded outcome. run-ci.sh exits 1 if this file
-# contains it, and prints an ::error:: whenever it is observed, whatever the
-# expectation.
+# the node would reject, and the answer is a guard (the GUARDS table in
+# kit/src/eval.rs: a guarded twin run turns such a call into node-rejects),
+# not a recorded outcome. run-ci.sh exits 1 if this file contains it, and an
+# OBSERVED rust-laxer fails the run (exit 1, with an ::error::) whatever the
+# probe's expectation, "unknown" included.
 #
-# "unknown" never fails the run: it prints a ::warning:: with the observed
-# outcome. Any other expectation is a regression check: an observed outcome
-# that differs fails the run (exit 1; exit 2 when it was not-compared).
+# "unknown" fails the run only on an observed rust-laxer; any other observed
+# outcome prints a ::warning::. Any other expectation is a regression check:
+# an observed outcome that differs fails the run (exit 1; exit 2 when it was
+# not-compared).
 #
-# Recorded from the first run (PR #125, run 47484665294, Haskell uplc
-# 1.65.0.0): every row 1-6 probe but the four row-3 controls, as observed.
-# The four row-3 controls (observed rust-laxer there, before the guard) are
-# set to "agree" as a PREDICTION: the guard now fails them as node-rejects.
-# The next run checks it. Rows 7-19 are new: "unknown" until a run records
-# them.
+# Every expectation but two is recorded from what a run observed: run
+# 47491754405 of PR #125 of Ryun1/auto-research-challenge-builder (commit
+# 48689f3, Haskell uplc 1.65.0.0) observed "agree" on all 122 probes it
+# ran, the guard in place for row 3's controls and row 7. The two
+# scale-empty probes of row 16 (scaleValue by 2^127 and by 2^127 - 1 on an
+# empty value, where the pinned crate returns the empty value without
+# checking the scalar) came later: "unknown" until a run observes them.
+#
+# Not probed: valueContains with a negative quantity in either value (what
+# the node and the pinned crate each do there is not compared), and the
+# builtins THREAT_MODEL.md names as not probed.
 4 4-shift-2p63                                  agree
 4 4-shift-minus-2p63-minus-1                    agree
 4 4-shift-2p63-minus-1-control                  agree
@@ -72,95 +79,97 @@
 6 6-index-minus-2p127-minus-1                   agree
 6 6-index-2p127-minus-1-control                 agree
 6 6-index-minus-2p127-control                   agree
-2 2-expmod-base-minus-2p8191-control            unknown
-2 2-expmod-exponent-2p8191-minus-1-control      unknown
-7 7-slice-start-2p63-minus-1-control            unknown
-7 7-slice-start-2p63                            unknown
-7 7-slice-start-minus-2p63-control              unknown
-7 7-slice-start-minus-2p63-minus-1              unknown
-7 7-slice-length-2p63-minus-1-control           unknown
-7 7-slice-length-2p63                           unknown
-7 7-slice-length-minus-2p63-control             unknown
-7 7-slice-length-minus-2p63-minus-1             unknown
-8 8-index-0-control                             unknown
-8 8-index-2p63-minus-1                          unknown
-8 8-index-2p63                                  unknown
-8 8-index-minus-2p63                            unknown
-8 8-index-minus-2p63-minus-1                    unknown
-9 9-cons-255-control                            unknown
-9 9-cons-256                                    unknown
-9 9-cons-0-control                              unknown
-9 9-cons-minus-1                                unknown
-10 10-readbit-0-control                          unknown
-10 10-readbit-7-control                          unknown
-10 10-readbit-8                                  unknown
-10 10-readbit-2p63-minus-1                       unknown
-10 10-readbit-2p63                               unknown
-10 10-readbit-minus-1                            unknown
-10 10-readbit-minus-2p63                         unknown
-10 10-readbit-minus-2p63-minus-1                 unknown
-11 11-writebits-7-control                        unknown
-11 11-writebits-8                                unknown
-11 11-writebits-2p63                             unknown
-11 11-writebits-minus-1                          unknown
-12 12-replicate-size-8192-control                unknown
-12 12-replicate-size-8193                        unknown
-12 12-replicate-size-0-control                   unknown
-12 12-replicate-size-minus-1                     unknown
-12 12-replicate-size-2p63                        unknown
-12 12-replicate-byte-255-control                 unknown
-12 12-replicate-byte-256                         unknown
-12 12-replicate-byte-minus-1                     unknown
-13 13-i2b-size-8192-control                      unknown
-13 13-i2b-size-8193                              unknown
-13 13-i2b-size-0-control                         unknown
-13 13-i2b-size-minus-1                           unknown
-13 13-i2b-size-2p63                              unknown
-14 14-droplist-1-control                         unknown
-14 14-droplist-minus-1-control                   unknown
-14 14-droplist-2p63-minus-1                      unknown
-14 14-droplist-2p63                              unknown
-14 14-droplist-minus-2p63-minus-1                unknown
-14 14-droplist-2p64                              unknown
-15 15-insert-amount-2p127-minus-1-control        unknown
-15 15-insert-amount-2p127                        unknown
-15 15-insert-amount-minus-2p127-control          unknown
-15 15-insert-amount-minus-2p127-minus-1          unknown
-15 15-insert-currency-32-control                 unknown
-15 15-insert-currency-33                         unknown
-15 15-insert-token-32-control                    unknown
-15 15-insert-token-33                            unknown
-15 15-insert-zero-amount-key-33-control          unknown
-16 16-scale-2p126-by-2                           unknown
-16 16-scale-2p126-by-minus-2-control             unknown
-16 16-scale-minus-2p126-by-2-control             unknown
-16 16-scale-minus-2p126-by-minus-2               unknown
-16 16-scale-1-by-2p127-minus-1-control           unknown
-16 16-scale-1-by-2p127                           unknown
-16 16-scale-1-by-minus-2p127-control             unknown
-16 16-scale-1-by-minus-2p127-minus-1             unknown
-16 16-scale-5-by-0-control                       unknown
-17 17-union-2p127-minus-2-plus-1-control         unknown
-17 17-union-2p127-minus-1-plus-1                 unknown
-17 17-union-minus-2p127-plus-1-minus-1-control   unknown
-17 17-union-minus-2p127-minus-1                  unknown
-17 17-union-1-minus-1-control                    unknown
-18 18-unvalue-canonical-control                  unknown
-18 18-unvalue-empty-control                      unknown
-18 18-unvalue-zero-quantity                      unknown
-18 18-unvalue-currencies-descending              unknown
-18 18-unvalue-tokens-descending                  unknown
-18 18-unvalue-duplicate-currency                 unknown
-18 18-unvalue-duplicate-token                    unknown
-18 18-unvalue-empty-inner-map                    unknown
-18 18-unvalue-quantity-2p127-minus-1-control     unknown
-18 18-unvalue-quantity-2p127                     unknown
-18 18-unvalue-quantity-minus-2p127-control       unknown
-18 18-unvalue-quantity-minus-2p127-minus-1       unknown
-18 18-unvalue-currency-32-control                unknown
-18 18-unvalue-currency-33                        unknown
-18 18-unvalue-token-32-control                   unknown
-18 18-unvalue-token-33                           unknown
-19 19-lookup-currency-32-control                 unknown
-19 19-lookup-currency-33                         unknown
-19 19-lookup-token-33                            unknown
+2 2-expmod-base-minus-2p8191-control            agree
+2 2-expmod-exponent-2p8191-minus-1-control      agree
+7 7-slice-start-2p63-minus-1-control            agree
+7 7-slice-start-2p63                            agree
+7 7-slice-start-minus-2p63-control              agree
+7 7-slice-start-minus-2p63-minus-1              agree
+7 7-slice-length-2p63-minus-1-control           agree
+7 7-slice-length-2p63                           agree
+7 7-slice-length-minus-2p63-control             agree
+7 7-slice-length-minus-2p63-minus-1             agree
+8 8-index-0-control                             agree
+8 8-index-2p63-minus-1                          agree
+8 8-index-2p63                                  agree
+8 8-index-minus-2p63                            agree
+8 8-index-minus-2p63-minus-1                    agree
+9 9-cons-255-control                            agree
+9 9-cons-256                                    agree
+9 9-cons-0-control                              agree
+9 9-cons-minus-1                                agree
+10 10-readbit-0-control                          agree
+10 10-readbit-7-control                          agree
+10 10-readbit-8                                  agree
+10 10-readbit-2p63-minus-1                       agree
+10 10-readbit-2p63                               agree
+10 10-readbit-minus-1                            agree
+10 10-readbit-minus-2p63                         agree
+10 10-readbit-minus-2p63-minus-1                 agree
+11 11-writebits-7-control                        agree
+11 11-writebits-8                                agree
+11 11-writebits-2p63                             agree
+11 11-writebits-minus-1                          agree
+12 12-replicate-size-8192-control                agree
+12 12-replicate-size-8193                        agree
+12 12-replicate-size-0-control                   agree
+12 12-replicate-size-minus-1                     agree
+12 12-replicate-size-2p63                        agree
+12 12-replicate-byte-255-control                 agree
+12 12-replicate-byte-256                         agree
+12 12-replicate-byte-minus-1                     agree
+13 13-i2b-size-8192-control                      agree
+13 13-i2b-size-8193                              agree
+13 13-i2b-size-0-control                         agree
+13 13-i2b-size-minus-1                           agree
+13 13-i2b-size-2p63                              agree
+14 14-droplist-1-control                         agree
+14 14-droplist-minus-1-control                   agree
+14 14-droplist-2p63-minus-1                      agree
+14 14-droplist-2p63                              agree
+14 14-droplist-minus-2p63-minus-1                agree
+14 14-droplist-2p64                              agree
+15 15-insert-amount-2p127-minus-1-control        agree
+15 15-insert-amount-2p127                        agree
+15 15-insert-amount-minus-2p127-control          agree
+15 15-insert-amount-minus-2p127-minus-1          agree
+15 15-insert-currency-32-control                 agree
+15 15-insert-currency-33                         agree
+15 15-insert-token-32-control                    agree
+15 15-insert-token-33                            agree
+15 15-insert-zero-amount-key-33-control          agree
+16 16-scale-2p126-by-2                           agree
+16 16-scale-2p126-by-minus-2-control             agree
+16 16-scale-minus-2p126-by-2-control             agree
+16 16-scale-minus-2p126-by-minus-2               agree
+16 16-scale-1-by-2p127-minus-1-control           agree
+16 16-scale-1-by-2p127                           agree
+16 16-scale-1-by-minus-2p127-control             agree
+16 16-scale-1-by-minus-2p127-minus-1             agree
+16 16-scale-5-by-0-control                       agree
+16 16-scale-empty-by-2p127                       unknown
+16 16-scale-empty-by-2p127-minus-1-control       unknown
+17 17-union-2p127-minus-2-plus-1-control         agree
+17 17-union-2p127-minus-1-plus-1                 agree
+17 17-union-minus-2p127-plus-1-minus-1-control   agree
+17 17-union-minus-2p127-minus-1                  agree
+17 17-union-1-minus-1-control                    agree
+18 18-unvalue-canonical-control                  agree
+18 18-unvalue-empty-control                      agree
+18 18-unvalue-zero-quantity                      agree
+18 18-unvalue-currencies-descending              agree
+18 18-unvalue-tokens-descending                  agree
+18 18-unvalue-duplicate-currency                 agree
+18 18-unvalue-duplicate-token                    agree
+18 18-unvalue-empty-inner-map                    agree
+18 18-unvalue-quantity-2p127-minus-1-control     agree
+18 18-unvalue-quantity-2p127                     agree
+18 18-unvalue-quantity-minus-2p127-control       agree
+18 18-unvalue-quantity-minus-2p127-minus-1       agree
+18 18-unvalue-currency-32-control                agree
+18 18-unvalue-currency-33                        agree
+18 18-unvalue-token-32-control                   agree
+18 18-unvalue-token-33                           agree
+19 19-lookup-currency-32-control                 agree
+19 19-lookup-currency-33                         agree
+19 19-lookup-token-33                            agree

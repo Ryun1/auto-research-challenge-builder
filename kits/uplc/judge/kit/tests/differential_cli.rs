@@ -205,7 +205,7 @@ fn run_ci_never_reports_success_without_a_comparison() {
 fn never_reports_success(script: &Path, platform: &str) {
     let script = script.to_path_buf();
     let env = [("UPLC_KIT_TEST_PLATFORM", platform)];
-    // The real judge, with a stand-in wrapper-cases beside it (Task 12).
+    // The real judge, with a stand-in wrapper-cases beside it.
     let d = Dir::new("never");
     let judge = d.0.join("uplc-judge");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_uplc-judge"), &judge).unwrap();
@@ -217,8 +217,8 @@ fn never_reports_success(script: &Path, platform: &str) {
     // a wrapper (each "not run"; 6 + 6 + 1 for the toy), then the summary.
     // On Linux, /bin/sh is not the pinned executable: the first agreement
     // run exits 2 and ends the agreement section. The divergence probes
-    // before it print no JSON line, and, all "unknown", never change the
-    // exit.
+    // before it print no JSON line, and (none observed rust-laxer) never
+    // change the exit beyond it.
     let runs = if linux { 1 } else { agreement_runs(&script) };
     assert_eq!(lines.len(), runs + 1, "{lines:?}");
     let summary = &lines[runs];
@@ -228,12 +228,12 @@ fn never_reports_success(script: &Path, platform: &str) {
     assert_eq!(out.status.code(), Some(want), "{summary}");
     assert_eq!(summary["exit"], want);
     assert_eq!(summary["agreed"], 0);
-    // 122 probes: 30 with a recorded expectation that cannot be checked here
-    // (uncheckable; off Linux the judge's exit 3 keeps the run's exit at 3),
-    // 92 still "unknown".
-    assert_eq!(summary["divergence"]["probes"], 122);
-    assert_eq!(summary["divergence"]["unknown"], 92);
-    assert_eq!(summary["divergence"]["uncheckable"], 30);
+    // 124 probes: 122 with a recorded expectation that cannot be checked
+    // here (uncheckable; off Linux the judge's exit 3 keeps the run's exit at
+    // 3), the two scale-empty probes still "unknown".
+    assert_eq!(summary["divergence"]["probes"], 124);
+    assert_eq!(summary["divergence"]["unknown"], 2);
+    assert_eq!(summary["divergence"]["uncheckable"], 122);
     // /bin/sh is never run directly: it is not the pinned executable.
     let log = String::from_utf8(out.stdout.clone()).unwrap();
     assert!(
@@ -248,7 +248,7 @@ fn never_reports_success(script: &Path, platform: &str) {
     std::fs::copy(&script, d.0.join("run-ci.sh")).unwrap();
     std::fs::copy(differential_dir().join("report.pl"), d.0.join("report.pl")).unwrap();
     std::fs::copy(differential_dir().join("uplc.pin"), d.0.join("uplc.pin")).unwrap();
-    // One divergence probe ("unknown": it never changes the exit).
+    // One divergence probe ("unknown", and never run here: no exit change).
     std::fs::create_dir_all(d.0.join("divergence")).unwrap();
     std::fs::copy(
         differential_dir().join("divergence/4-shift-2p63.uplc"),

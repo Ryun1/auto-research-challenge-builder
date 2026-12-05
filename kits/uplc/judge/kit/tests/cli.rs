@@ -4,6 +4,7 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use uplc_kit::costs::Costs;
 
 const BASE: &str = "01010022337006eb4008cdc01bad00148001";
 const BASE_TEXT: &str = "(program 1.1.0 (lam a (lam b [(builtin addInteger) [(builtin unIData) a] [(builtin addInteger) [(builtin unIData) b] (con integer 0)]])))";
@@ -97,7 +98,7 @@ fn eval_check_and_import_print_one_json_object() {
     assert_eq!(s["cpu_mean"], 548_004.0);
     assert_eq!(s["fits_tx"], true);
     assert_eq!(s["fee_mean_lovelace"], 158.8346884);
-    // Ruling K3: 18 bytes of flat are 19 bytes charged at 15 lovelace.
+    // 18 bytes of flat are 19 bytes charged at 15 lovelace.
     assert_eq!(s["ref_script_fee_lovelace"], 285.0);
     assert_eq!(s["total_fee_mean_lovelace"], 443.8346884);
 
@@ -200,7 +201,7 @@ fn import_handles_double_wrapping_and_refuses_what_verify_refuses() {
 
     // Deep text nesting is refused before the recursive parser sees it, even
     // when a comment or a string would hide brackets from a scan that knew
-    // the syntax (review fix 3). Every bracket counts.
+    // the syntax. Every bracket counts.
     let n = 150_001;
     for (name, text) in [
         (
@@ -291,17 +292,19 @@ fn eval_reports_errors_summaries_and_bad_inputs_as_json() {
     assert_eq!(s["cpu_mean"], 372_424.0);
     // (2068 + 132 + 2069) / 3 = 1423
     assert_eq!(s["mem_mean"], 1_423.0);
-    // Fees in 1e-7 lovelace: 1588346884 + 226443324 + 1589325604, / 3, to the nearest.
+    // Fees in 1e-7 lovelace: 1588346884 + 91192524 + 1589226704, / 3, as
+    // the exact quotient (`Costs::mean_lovelace`, as bench's wrapper metric).
     let fees: u128 = [(548_004u128, 2_068u128), (20_844, 132), (548_424, 2_069)]
         .iter()
         .map(|(cpu, mem)| cpu * 721 + mem * 577_000)
         .sum();
-    let mean_e7 = (fees + 1) / 3;
-    assert_eq!(s["fee_mean_lovelace"], mean_e7 as f64 / 1e7);
+    assert_eq!(fees, 3_268_766_112);
+    assert_eq!(s["fee_mean_lovelace"], Costs::mean_lovelace(fees, 3));
+    assert_eq!(s["fee_mean_lovelace"], 108.958_870_4);
     assert_eq!(s["ref_script_fee_lovelace"], 285.0);
     assert_eq!(
         s["total_fee_mean_lovelace"],
-        (mean_e7 + 2_850_000_000) as f64 / 1e7
+        Costs::mean_lovelace(fees + 3 * 2_850_000_000, 3)
     );
 
     // A wrapper: the toy's arguments come from the wrapper's own constants.
@@ -539,7 +542,7 @@ fn evaluator_errors_are_fixed_text_through_the_binary() {
     );
 }
 
-#[test] // Ruling K16: eval reports the guarded verdict
+#[test] // eval reports the guarded verdict
 fn eval_reports_node_rejects_for_a_slice_the_node_would_reject() {
     let d = Dir::new("node-rejects");
     let cases = d.file(
@@ -570,7 +573,7 @@ fn eval_reports_node_rejects_for_a_slice_the_node_would_reject() {
     );
 }
 
-#[test] // Ruling K17: indexArray cannot be a divergence probe
+#[test] // indexArray cannot be a divergence probe
 fn indexarray_cannot_be_probed_the_judge_refuses_it() {
     // The text form does not parse (the crate's parser has no array
     // builtins), and the flat form is refused by tag (89-91, program.rs).

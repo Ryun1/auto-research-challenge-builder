@@ -178,7 +178,7 @@ fn a_price_changed_is_a_difference() {
     assert_differs(&v, code, "prices_match");
 }
 
-#[test] // Ruling K3
+#[test]
 fn the_reference_script_price_changed_is_a_difference() {
     let _serial = serial();
     assert_eq!(pin()["min_fee_ref_script_cost_per_byte"], 15);

@@ -221,20 +221,11 @@ struct Ran {
     step_summary: String,
 }
 
-/// Runs the script once per platform the judge can be told it is on
-/// (`UPLC_KIT_TEST_PLATFORM`): run-ci.sh reads no platform itself and the
-/// stand-in judges ignore it, so both runs must end alike. Returns the last.
+/// Runs the script once, told the platform the pinned executable is for
+/// (`UPLC_KIT_TEST_PLATFORM`). run-ci.sh reads no platform itself and the
+/// stand-in judges ignore it, so one run covers it.
 fn run_script(d: &Path, script: &Path, judge: &Path, direct: &Path, sha: &str) -> Ran {
-    let other = run_script_on("other", d, script, judge, direct, sha);
-    let linux = run_script_on("linux-x86_64", d, script, judge, direct, sha);
-    assert_eq!(
-        (other.code, &other.summary),
-        (linux.code, &linux.summary),
-        "the platform changed the run:\n{}\n----\n{}",
-        other.log,
-        linux.log
-    );
-    linux
+    run_script_on("linux-x86_64", d, script, judge, direct, sha)
 }
 
 fn run_script_on(
@@ -371,8 +362,7 @@ fn every_branch_of_the_divergence_probes_and_the_log() {
             "agree",
         ),
         // Ours runs out of budget (dropList's literal cost), Haskell succeeds
-        // above the cap: the judge's verdict agrees, so does the probe's
-        // (review minor 3).
+        // above the cap: the judge's verdict agrees, so does the probe's.
         probe(
             14,
             "14-over-cap",
@@ -454,16 +444,21 @@ fn every_branch_of_the_divergence_probes_and_the_log() {
     assert!(probe_line("2 2-after-timeout").contains(
         "not run: an earlier divergence probe timed out | observed not-compared | expect agree"
     ));
-    // A warning for every unknown, an error for every failed expectation.
+    // A warning for every unknown but the one observed rust-laxer (an
+    // error), an error for every failed expectation.
     let warnings = log.lines().filter(|l| l.starts_with("::warning ")).count();
     assert_eq!(
         warnings,
-        probes.iter().filter(|p| p.expect == "unknown").count()
+        probes.iter().filter(|p| p.expect == "unknown").count() - 1
+    );
+    assert!(
+        !log.contains("::warning title=Divergence row 1::1-laxer"),
+        "{log}"
     );
     assert!(line(log, "::error title=Divergence row 1::1-stricter")
         .contains("observed rust-stricter, expected agree"));
-    // An observed rust-laxer is an ::error:: even when "unknown" (the exit
-    // is unchanged by it): the judge ranks what the node rejects.
+    // An observed rust-laxer is an ::error:: even when "unknown" (and fails
+    // the run): the judge ranks what the node rejects.
     assert!(
         line(log, "::error title=Divergence row 1: rust-laxer::1-laxer").contains("add a guard")
     );
@@ -570,7 +565,7 @@ fn a_judge_that_misbehaves_is_uncheckable_never_a_verdict() {
         "segfault at 0x0 (not JSON)",
     )
     .unwrap();
-    // "ours": null against a Haskell failure (review minor 4).
+    // "ours": null against a Haskell failure
     let null_ours = r#"{"ran":true,"cases":[{"id":"probe","ours":null,"haskell":{"ok":false,"cpu":1,"mem":1,"raw":"stderr:\nfailed"},"agree":true}]}"#;
     std::fs::write(reports.join("3-null-ours-haskell-failed.json"), null_ours).unwrap();
     std::fs::write(reports.join("5-report-fails.json"), no_ours).unwrap();
@@ -624,10 +619,11 @@ fn a_judge_that_misbehaves_is_uncheckable_never_a_verdict() {
 }
 
 #[test]
-fn unknown_expectations_never_fail_and_disagreements_do() {
+fn unknown_expectations_fail_only_when_observed_laxer_and_disagreements_do() {
     let _serial = serial();
-    // Every probe "unknown", whatever it shows; the agreement run agrees: exit 0.
-    let probes = vec![
+    // Every probe "unknown", whatever it shows but rust-laxer (a warning
+    // each); the agreement run agrees: exit 0.
+    let mut probes = vec![
         probe(
             4,
             "4-stricter",
@@ -637,6 +633,13 @@ fn unknown_expectations_never_fail_and_disagreements_do() {
         ),
         probe(3, "3-panic", SLICE_2P64, FAILED_EVALUATED, "unknown"),
         probe(6, "6-unparsed", VALUE, "echo nothing", "unknown"),
+        probe(
+            2,
+            "2-mismatch",
+            VALUE,
+            ok_with("(con integer 8)"),
+            "unknown",
+        ),
     ];
     let agree = vec![probe(1, "agrees", VALUE, ok_with("(con integer 7)"), "")];
     let d = Dir::new("unknown");
@@ -648,9 +651,50 @@ fn unknown_expectations_never_fail_and_disagreements_do() {
         "{}",
         r.log
     );
-    assert_eq!(r.summary["divergence"]["unknown"], 3);
+    assert_eq!(r.summary["divergence"]["unknown"], 4);
     assert!(line(&r.log, "divergence row 3 3-panic").contains("rust error evaluator-panic"));
     assert!(line(&r.log, "divergence row 3 3-panic").contains("| observed agree |"));
+    for label in ["4-stricter", "2-mismatch", "6-unparsed"] {
+        assert!(
+            r.log.contains(&format!(
+                "::warning title=Divergence row {}::{label}",
+                &label[..1]
+            )),
+            "{}",
+            r.log
+        );
+    }
+    assert!(!r.log.contains("::error"), "{}", r.log);
+
+    // The same, plus an "unknown" probe observed rust-laxer: exit 1, an
+    // ::error::, no warning for it.
+    probes.push(probe(1, "1-laxer", VALUE, FAILED_EVALUATED, "unknown"));
+    let d = Dir::new("unknown-laxer");
+    let (script, judge, direct, sha) = layout(&d.0, &probes, &agree);
+    let r = run_script(&d.0, &script, &judge, &direct, &sha);
+    assert_eq!(
+        (r.code, &r.summary["ok"], &r.summary["exit"]),
+        (1, &Value::Bool(false), &Value::from(1)),
+        "{}",
+        r.log
+    );
+    let div = &r.summary["divergence"];
+    assert_eq!(
+        (&div["unknown"], &div["contradicted"]),
+        (&Value::from(5), &Value::from(0))
+    );
+    assert_eq!(div["observed"]["rust-laxer"], 1);
+    assert!(line(
+        &r.log,
+        "::error title=Divergence row 1: rust-laxer::1-laxer"
+    )
+    .contains("expect unknown"));
+    assert!(
+        !r.log.contains("::warning title=Divergence row 1::1-laxer"),
+        "{}",
+        r.log
+    );
+    probes.pop();
 
     // An agreement run that disagrees: exit 1, the case line and Haskell's output.
     let disagree = vec![probe(1, "differs", VALUE, ok_with("(con integer 8)"), "")];
@@ -723,7 +767,7 @@ fn the_divergence_list_matches_the_probe_files_rows_4_and_5_first() {
     assert_eq!(files, listed);
     for (row, label, expect) in &rows {
         assert!(label.starts_with(&format!("{row}-")), "{label}");
-        // rust-laxer is never recorded: it needs a guard (Ruling K16).
+        // rust-laxer is never recorded: it needs a guard.
         assert!(["unknown", "agree", "rust-stricter"].contains(&expect.as_str()));
     }
     // Every row has a probe on each side of its boundary.
@@ -739,7 +783,7 @@ fn the_divergence_list_matches_the_probe_files_rows_4_and_5_first() {
         );
     }
     // And every bound, by name: (bound, the probe just inside, the probe just
-    // outside). Ruling K16 (2): each bounded numeric argument at the node's
+    // outside): each bounded numeric argument at the node's
     // bounds, and rows 1-6 at the bounds the sources gave.
     let row_of = |label: &str| {
         rows.iter()
@@ -1012,12 +1056,12 @@ const BOUNDS: &[(&str, &str, &str)] = &[
         "15-insert-currency-33",
     ),
     (
-        "scaleValue product <= 2^127 - 1",
+        "scaleValue product by -2: -2^127 (2^126 x -2) fits, 2^127 (-2^126 x -2) does not",
         "16-scale-2p126-by-minus-2-control",
         "16-scale-minus-2p126-by-minus-2",
     ),
     (
-        "scaleValue product >= -2^127",
+        "scaleValue product by 2: -2^127 (-2^126 x 2) fits, 2^127 (2^126 x 2) does not",
         "16-scale-minus-2p126-by-2-control",
         "16-scale-2p126-by-2",
     ),
@@ -1030,6 +1074,11 @@ const BOUNDS: &[(&str, &str, &str)] = &[
         "scaleValue scalar -2^127 x 1",
         "16-scale-1-by-minus-2p127-control",
         "16-scale-1-by-minus-2p127-minus-1",
+    ),
+    (
+        "scaleValue scalar 2^127 - 1 on an empty value",
+        "16-scale-empty-by-2p127-minus-1-control",
+        "16-scale-empty-by-2p127",
     ),
     (
         "scaleValue by 0 is empty",
@@ -1188,7 +1237,7 @@ fn a_broken_expectations_file_is_exit_2_before_anything_runs() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("may not name the pinned executable"));
 }
 
-// ---- the wrapper run (Task 12) ----
+// ---- the wrapper run ----
 
 #[test]
 fn the_wrapper_run_is_the_baseline_inside_the_wrapper_on_wrapper_cases() {
@@ -1328,7 +1377,8 @@ fn the_wrapper_run_is_the_baseline_inside_the_wrapper_on_wrapper_cases() {
     line(&r.log, "-- wrapper: wrapper-cases failed");
 }
 
-// ---- the single exit point (CI run 2 of PR #125) ----
+// ---- the single exit point ----
+// (found by CI run 2 of PR #125 of Ryun1/auto-research-challenge-builder)
 
 #[test]
 fn a_run_that_stops_anywhere_still_ends_with_one_json_line() {

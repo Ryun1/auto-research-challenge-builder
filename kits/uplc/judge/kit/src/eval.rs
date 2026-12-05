@@ -48,6 +48,14 @@ const SHOWN_CHARS: usize = 200;
 /// magnitude needs more bytes, or Data with a longer CBOR becomes a digest.
 pub const MAX_RESULT_BYTES: usize = 4096;
 
+/// The code of a program that evaluated `(error)`.
+pub const ERROR_TERM: &str = "error-term";
+/// The code of a case in which the evaluator panicked: the crate failed,
+/// not the program. Never an expected error.
+pub const EVALUATOR_PANIC: &str = "evaluator-panic";
+/// The code of a case that went over its budget. Never an expected error.
+pub const OUT_OF_BUDGET: &str = "out-of-budget";
+
 /// The error codes of genuine evaluation failures: what the program did
 /// fails on the node too. A harness that expects "an error" accepts these
 /// and only these.
@@ -60,12 +68,13 @@ pub const MAX_RESULT_BYTES: usize = 4096;
 /// this list does not know), the machine's own internal states "never-done"
 /// and "invalid-step-kind", "overflow" (the crate's own limits:
 /// `constrData` on a tag outside 0..2^64, `expModInteger` on a base or
-/// exponent outside ±2^8191; the CI Haskell differential, PR #125, saw the
-/// node fail there too, with its own error), and "node-rejects" (the
-/// guarded twin run found a call the node rejects, Ruling K16).
+/// exponent outside ±2^8191; the CI Haskell differential, run 47484665294
+/// of PR #125 of `Ryun1/auto-research-challenge-builder`, saw the node fail
+/// there too, with its own error), and "node-rejects" (the guarded twin run
+/// found a call the node rejects; see [`NODE_REJECTS`]).
 pub const EVALUATION_ERROR_CODES: &[&str] = &[
     "open-term",
-    "error-term",
+    ERROR_TERM,
     "force-non-delay",
     "apply-non-function",
     "case-non-constr",
@@ -241,8 +250,8 @@ pub fn evaluate_cases_watched(
                 },
                 Err(_) => Evaluation {
                     outcome: Outcome::Error {
-                        code: "evaluator-panic",
-                        message: "evaluator-panic: the evaluator panicked".into(),
+                        code: EVALUATOR_PANIC,
+                        message: format!("{EVALUATOR_PANIC}: the evaluator panicked"),
                         budget_exceeded: false,
                     },
                     used: cap,
@@ -275,6 +284,17 @@ pub fn evaluate(
 
 /// The evaluation itself. Runs on the guarded thread; every term is dropped here.
 fn run(p: Program<DeBruijn>, protocol: u16, params: &[i64], cap: ExUnits) -> Evaluation {
+    run_with(p, protocol, params, cap, outcome_of)
+}
+
+/// [`run`], with a successful result turned into an outcome by `convert`.
+fn run_with(
+    p: Program<DeBruijn>,
+    protocol: u16,
+    params: &[i64],
+    cap: ExUnits,
+    convert: fn(&Term<NamedDeBruijn>) -> Outcome,
+) -> Evaluation {
     let budget = ExBudget {
         cpu: cap.cpu,
         mem: cap.mem,
@@ -291,7 +311,7 @@ fn run(p: Program<DeBruijn>, protocol: u16, params: &[i64], cap: ExUnits) -> Eva
     // Converting a successful result is separate from evaluating: a failure
     // while converting or rendering it can never turn it into an error.
     let outcome = match &r.result {
-        Ok(t) => converted(t, outcome_of),
+        Ok(t) => converted(t, convert),
         Err(e) => {
             let (code, message) = error_message(e);
             Outcome::Error {
@@ -334,10 +354,11 @@ macro_rules! int_range_check {
     };
 }
 
-/// One row per laxer edge the Haskell differential found (Ruling K16). The
-/// first CI run (PR #125) showed the node failing `sliceByteString` on a
-/// start or length in [2^63, 2^64) or below -2^63, where the pinned crate
-/// clamps a negative to 0 and accepts anything that fits a `usize`.
+/// One row per laxer edge the Haskell differential found. The first CI
+/// run (run 47484665294 of PR #125 of `Ryun1/auto-research-challenge-builder`)
+/// showed the node failing `sliceByteString` on a start or length in
+/// [2^63, 2^64) or below -2^63, where the pinned crate clamps a negative to
+/// 0 and accepts anything that fits a `usize`.
 const GUARDS: &[Guard] = &[Guard {
     builtin: DefaultFunction::SliceByteString,
     rule: "sliceByteString with a start or a length outside [-2^63, 2^63 - 1]",
@@ -490,7 +511,7 @@ fn twin_of(p: &Program<DeBruijn>) -> Result<Option<Twin>, Fault> {
     )))
 }
 
-/// The guarded verdict of one case (Ruling K16). When the unguarded run `e`
+/// The guarded verdict of one case. When the unguarded run `e`
 /// returned a value and `applied` holds a guarded builtin, the twin — every
 /// such builtin replaced by its guard — runs under the crate's largest
 /// budget, `ExBudget::max()` (cpu 10^13, mem 1.4 × 10^13; the test
@@ -515,11 +536,15 @@ fn guarded(
         cpu: max.cpu,
         mem: max.mem,
     };
-    let t = panic::catch_unwind(AssertUnwindSafe(|| run(twin, protocol, params, largest)))
-        .map_err(|_| Fault::Guard("the guarded twin run panicked".into()))?;
+    // Only error versus value matters here: the twin's result is never
+    // converted (a huge integer's decimal text would cost as much again).
+    let t = panic::catch_unwind(AssertUnwindSafe(|| {
+        run_with(twin, protocol, params, largest, not_converted)
+    }))
+    .map_err(|_| Fault::Guard("the guarded twin run panicked".into()))?;
     match t.outcome {
         Outcome::Error {
-            code: "error-term", ..
+            code: ERROR_TERM, ..
         } => {
             let rules: Vec<&str> = used.iter().map(|g| g.rule).collect();
             Ok(Evaluation {
@@ -539,6 +564,11 @@ fn guarded(
         ))),
         _ => Ok(e),
     }
+}
+
+/// The outcome of a value the caller does not look at (the twin run's).
+fn not_converted(_: &Term<NamedDeBruijn>) -> Outcome {
+    Outcome::Other("<not converted>".into())
 }
 
 /// `convert(t)` for a successful result; if it panics, still a success:
@@ -570,8 +600,8 @@ fn outcome_of(t: &Term<NamedDeBruijn>) -> Outcome {
             _ => Outcome::Other(render(t)),
         },
         Term::Error => Outcome::Error {
-            code: "error-term",
-            message: "error-term: the program evaluated (error)".into(),
+            code: ERROR_TERM,
+            message: format!("{ERROR_TERM}: the program evaluated (error)"),
             budget_exceeded: false,
         },
         _ => Outcome::Other(render(t)),
@@ -1696,7 +1726,7 @@ mod tests {
         );
     }
 
-    #[test] // Task 6 fix round: short results are comparable
+    #[test] // short results are comparable
     fn a_short_result_renders_on_one_line() {
         use uplc::ast::Type;
         let shown = render_constant(&Constant::String("hi there".into()));
@@ -1741,7 +1771,7 @@ mod tests {
 
     /// `[mkCons (millerLoop (G1 hash) (G2 hash)) (con (list bls12_381_mlresult) [])]`:
     /// evaluates successfully on mainnet; the crate's printer cannot show the
-    /// result (Task 7 review, Important 2).
+    /// result.
     fn ml_result_list() -> Program<DeBruijn> {
         let src = "(program 1.1.0 (lam l [[(force (builtin mkCons)) \
             [[(builtin bls12_381_millerLoop) \
@@ -1761,7 +1791,7 @@ mod tests {
         }
     }
 
-    #[test] // Task 7 review, Important 2
+    #[test]
     fn a_result_the_printer_cannot_show_is_a_success_never_an_error() {
         let c = mainnet().unwrap();
         // The kit refuses the program at read time: no BLS type may appear
@@ -1816,7 +1846,7 @@ mod tests {
         );
     }
 
-    #[test] // Task 7 review, Important 2
+    #[test]
     fn an_evaluator_panic_keeps_its_own_code() {
         let c = mainnet().unwrap();
         // sliceByteString with a start of 2^64 panics inside the crate
@@ -1851,9 +1881,17 @@ mod tests {
             assert!(message.starts_with(&format!("{code}: ")), "{message}");
             assert!(EVALUATION_ERROR_CODES.contains(&code), "{code}");
         }
+        // The constants other modules match on are the codes the machine's
+        // errors map to.
+        assert_eq!(
+            error_message(&MachineError::EvaluationFailure).0,
+            ERROR_TERM
+        );
+        let over = MachineError::OutOfExError(ExBudget { cpu: -1, mem: 0 });
+        assert_eq!(error_message(&over).0, OUT_OF_BUDGET);
         for code in [
-            "out-of-budget",
-            "evaluator-panic",
+            OUT_OF_BUDGET,
+            EVALUATOR_PANIC,
             "evaluation-error",
             "never-done",
             "invalid-step-kind",
@@ -1862,9 +1900,10 @@ mod tests {
         ] {
             assert!(!EVALUATION_ERROR_CODES.contains(&code), "{code}");
         }
-        // The crate's own limits raise "overflow" (Ruling K13): constrData
+        // The crate's own limits raise "overflow": constrData
         // with a tag outside 0..2^64, expModInteger with a base outside
-        // ±2^8191 (the node fails there too: CI differential, PR #125).
+        // ±2^8191 (the node fails there too: the CI differential, PR #125
+        // of Ryun1/auto-research-challenge-builder).
         for src in [
             "(program 1.1.0 [[(builtin constrData) (con integer -1)] (con (list data) [])])",
             "(program 1.1.0 [[(builtin constrData) (con integer 18446744073709551616)] (con (list data) [])])",
@@ -1892,13 +1931,14 @@ mod tests {
     }
 
     /// The rows of THREAT_MODEL.md's "Known divergences", as the judge
-    /// behaves (Ruling K14): each row's program and outcome. The node's side
-    /// of every row was observed by the CI Haskell differential (PR #125,
-    /// run 47484665294, Haskell uplc 1.65.0.0; probes in
+    /// behaves: each row's program and outcome. The node's side
+    /// of every row was observed by the CI Haskell differential (run
+    /// 47484665294 of PR #125 of `Ryun1/auto-research-challenge-builder`,
+    /// Haskell uplc 1.65.0.0; probes in
     /// `differential/divergence/`): rows 1, 2, 6 and row 3 at 2^64 or more
     /// fail on both evaluators; rows 4 and 5 agree; row 3 below -2^63 or in
     /// [2^63, 2^64) returned a value here where the node failed, which the
-    /// guard now turns into "node-rejects" (Ruling K16).
+    /// guard now turns into "node-rejects".
     #[test]
     fn the_documented_divergences_are_what_the_evaluator_does() {
         let code = |src: &str| match eval_src(src).outcome {
@@ -2033,7 +2073,7 @@ mod tests {
         assert!(EVALUATION_ERROR_CODES.contains(&"error-term"));
     }
 
-    /// The unguarded evaluation (what the judge returned before Ruling K16).
+    /// The unguarded evaluation (what the judge returned before the guard).
     fn unguarded_src(src: &str) -> Evaluation {
         let c = mainnet().unwrap();
         let src = src.to_string();
@@ -2054,7 +2094,7 @@ mod tests {
         )
     }
 
-    #[test] // Ruling K16: the guard sits exactly at the node's Int bounds
+    #[test] // the guard sits exactly at the node's Int bounds
     fn slice_outside_the_nodes_int_range_is_node_rejects_and_inside_is_unchanged() {
         let max = BigInt::from(i64::MAX);
         let min = BigInt::from(i64::MIN);
@@ -2147,7 +2187,7 @@ mod tests {
         assert_eq!((e.used.cpu, e.used.mem), (337_201, 1_036));
     }
 
-    #[test] // Ruling K16: no twin without the builtin, nor after an error
+    #[test] // no twin without the builtin, nor after an error
     fn the_twin_runs_only_for_a_value_from_a_program_holding_a_guarded_builtin() {
         let parse = |src: &str| uplc::parser::program(src).unwrap().to_debruijn().unwrap();
         // No sliceByteString anywhere: no twin, for the toy programs too.
@@ -2185,7 +2225,7 @@ mod tests {
         assert_eq!(g.used, unguarded_src(src).used);
     }
 
-    #[test] // Ruling K16: the guard term is closed, so it may land anywhere
+    #[test] // the guard term is closed, so it may land anywhere
     fn the_guard_holds_under_binders_passed_around_and_partially_applied() {
         let two63 = BigInt::from(1u8) << 63u32;
         // The builtin passed as a value, partially applied, then saturated
@@ -2379,7 +2419,7 @@ mod tests {
             .unwrap_or(0)
     }
 
-    #[test] // Task 5 re-review I1: the reviewer's many400 shape
+    #[test] // a result with many 400-digit integers
     fn a_large_constant_is_rendered_without_the_printer() {
         use pallas_primitives::conway::PlutusData as Pd;
         use uplc::ast::Type;

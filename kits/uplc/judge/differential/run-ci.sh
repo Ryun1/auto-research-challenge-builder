@@ -6,7 +6,7 @@
 #   2. a raw sample: BASE on toy cases a and e (sample/*.uplc, the same applied
 #      programs the judge builds), run directly the way the judge runs the
 #      executable, each with its command line, exit status, stdout and stderr;
-#   3. divergence probes (Ruling K15): divergence/<label>.uplc in the order of
+#   3. divergence probes: divergence/<label>.uplc in the order of
 #      divergence-probes.txt (rows 4 and 5 first), one `uplc-judge
 #      differential --raw` run each. One line per probe: row, label, what ours
 #      returned, what Haskell returned, the observed outcome and the expected
@@ -22,8 +22,9 @@
 #   that start with "{". Every other line comes from report.pl, which keeps
 #   each one printable ASCII and bounded. The log always ends with one JSON
 #   line: every exit prints one, and a run that stops anywhere else (a command
-#   that fails under set -e, a broken tool) prints {"ok": false, "detail":
-#   "run-ci.sh stopped ...", "exit": 2} from its EXIT trap and exits 2. Only
+#   that fails under set -e, a broken tool, a signal) prints {"ok": false,
+#   "detail": "run-ci.sh stopped ...", "exit": 2} from its EXIT trap and
+#   exits 2 (128 + n when signal n ended it: bash keeps that status). Only
 #   SIGKILL can end it without that line.
 #
 # The executable is run directly (sections 1, 2 and the direct runs of 3) only
@@ -34,17 +35,22 @@
 #
 # Exit (the most serious outcome wins: 1 > 2 > 3 > 0):
 #   0 every agreement run ran and every case agrees, and no divergence probe
-#     contradicts its expectation;
-#   1 an agreement case disagrees or a program was refused, or a divergence
-#     probe's observed outcome contradicts its expectation;
-#   2 usage, I/O, import or infra failure, the executable is not the pinned one,
-#     a broken divergence-probes.txt (exit 1 when it expects "rust-laxer": that
-#     needs a guard, not an expectation), or a divergence probe with an
-#     expectation that could not be compared;
-#   3 not run (no pinned executable for this platform), or nothing was compared.
-# A divergence probe expected "unknown" never changes the exit: it prints a
-# ::warning:: with what was observed (and a row in the job summary). An
-# observed "rust-laxer" prints an ::error:: whatever the expectation.
+#     contradicts its expectation or was observed rust-laxer;
+#   1 an agreement case disagrees or a program was refused, a divergence
+#     probe's observed outcome contradicts its expectation, or a divergence
+#     probe was observed rust-laxer, whatever its expectation ("unknown"
+#     included: the judge returns a value where the node fails, which
+#     needs a guard);
+#   2 usage, I/O, import or infra failure, the executable is not the pinned
+#     one, a broken divergence-probes.txt (exit 1 when it expects
+#     "rust-laxer": that needs a guard, not an expectation), or a divergence
+#     probe with an expectation that could not be compared;
+#   3 not run (no pinned executable for this platform), or nothing was
+#     compared.
+# A divergence probe expected "unknown" changes the exit only when it is
+# observed rust-laxer; any other outcome prints a ::warning:: with what was
+# observed (and a row in the job summary). An observed "rust-laxer" prints
+# an ::error:: whatever the expectation.
 # Agreement success needs at least one program run and every run to exit 0
 # with "ran": true. The first agreement run that exits 2 (a timeout, a crash,
 # the wrong executable) ends the agreement section: the rest would most likely
@@ -109,7 +115,8 @@ command -v perl > /dev/null || fail "perl is needed to print the log"
 perl -MJSON::PP -e 1 2> /dev/null || fail "perl's JSON::PP module is needed to print the log"
 report() { perl "$here/report.pl" "$@"; }
 
-# The expectations: <row> <label> <expect> per line, checked before anything runs.
+# The expectations: <row> <label> <expect> per line, checked before anything
+# runs.
 expectations=$here/divergence-probes.txt
 [ -f "$expectations" ] || fail "missing divergence-probes.txt"
 probe_labels=''
@@ -130,7 +137,7 @@ while read -r row label expect extra; do
       # The judge would rank a program the node rejects: that needs a guard
       # (kit/src/eval.rs GUARDS), never a recorded expectation.
       printed=1
-      printf '{"ok": false, "detail": "%s"}\n' "divergence-probes.txt: $label expects rust-laxer: the judge returns a value where the node fails; add a guard (Ruling K16) instead of recording it"
+      printf '{"ok": false, "detail": "%s"}\n' "divergence-probes.txt: $label expects rust-laxer: the judge returns a value where the node fails; add a guard (GUARDS in kit/src/eval.rs) instead of recording it"
       exit 1
       ;;
     *) fail "divergence-probes.txt: $label expects '${expect:-}', not unknown, agree or rust-stricter" ;;
@@ -236,6 +243,9 @@ if [ "$direct_ok" = 1 ]; then
 fi
 
 # ---- 2. a raw sample --------------------------------------------------------
+# [KIT-TOY] The two lines below name the toy's BASE program, its cases a and e
+# and the judge's own results for them; sample/base-case-{a,e}.uplc are the
+# same toy programs. A challenge replaces them with its own.
 echo "== 2. raw sample: BASE (programs/base.flat.hex) on toy cases a (I 2, I 3) and e (B #00, I 1) =="
 echo "  ours: case a returns (con integer 5) at cpu 548004, mem 2068; case e fails at cpu 20844, mem 132"
 if [ "$direct_ok" = 1 ]; then
@@ -321,6 +331,9 @@ divergence row $row $label: report.pl failed on the judge's output"
       if [ "$judge_status" = 3 ]; then record_div 3; else record_div 2; fi
       ;;
   esac
+  # An observed rust-laxer fails the run whatever the expectation: the
+  # judge returned a value where the node fails, which needs a guard.
+  [ "${observed:-}" != rust-laxer ] || record_div 1
   [ "$probe_timed_out" = 0 ] || div_stopped=1
   if [ "$run_direct" = 1 ] && [ "$direct_ok" = 1 ]; then
     direct "$label" "$tmp/$label.hex" 12
@@ -348,7 +361,8 @@ record() {
   esac
 }
 
-# compare <name> <program-hex> <cases-json>: one differential run, printed and recorded.
+# compare <name> <program-hex> <cases-json>: one differential run, printed
+# and recorded.
 compare() {
   local out status
   echo "-- $1"
@@ -389,7 +403,7 @@ for probe in "$here"/probes/*.uplc; do
   fi
 done
 
-# ---- 4b. the wrapper (Task 12) ----------------------------------------------
+# ---- 4b. the wrapper --------------------------------------------------------
 # The baseline inside the challenge's wrapper on wrapper-cases --seed 1 (the
 # contexts bench uses for seed 1), one agreement run. wrapper-cases sits beside
 # uplc-judge; paths resolve from this script (judge/differential/). No

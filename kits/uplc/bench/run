@@ -4,7 +4,14 @@
 # prints the one JSON object ({"metrics": {...}, ...} or {"error": ...}) and
 # sets the exit code: 0 scored, 1 the candidate failed, 2 the judge or its
 # environment failed ("infra": true).
-# This script prints an object of the same shape when it cannot start it.
+# This script runs the judge and waits for it, its stdout held in a
+# temporary file. A judge killed by a signal (a stack overflow aborts it;
+# the kernel can kill it) prints nothing whole: then this script prints
+# the candidate's failure, code judge-died, and exits 1, whichever phase
+# it died in (the wrapper's included). Otherwise it prints what the judge
+# printed and exits with the judge's status. It prints an object of the
+# same shape when it cannot start the judge: one JSON object on stdout on
+# every path.
 set -euo pipefail
 infra() {
     printf '{"error": "bench/run: %s", "infra": true}\n' "$1"
@@ -13,8 +20,23 @@ infra() {
 CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null || infra "cannot enter the challenge directory"
 [ -f judge/bin/bench ] && [ -x judge/bin/bench ] ||
     infra "judge/bin/bench is missing or not executable: run ./setup.sh first"
-# With execfail and without -e, a failed exec returns here instead of exiting.
-shopt -s execfail
+out=$(mktemp "${TMPDIR:-/tmp}/uplc-bench.XXXXXX" 2>/dev/null) ||
+    infra "cannot create a temporary file"
+trap 'rm -f -- "$out"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 set +e
-exec ./judge/bin/bench
-infra "judge/bin/bench could not be started"
+./judge/bin/bench >"$out"
+status=$?
+set -e
+if [ "$status" -ge 128 ]; then
+    printf '{"error": "judge-died: the judge was killed by signal %d while running the program"}\n' \
+        "$((status - 128))"
+    exit 1
+fi
+case $status in
+126 | 127) infra "judge/bin/bench could not be started" ;;
+esac
+cat -- "$out" || infra "cannot read the judge's output"
+exit "$status"

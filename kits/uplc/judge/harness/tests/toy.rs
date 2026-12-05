@@ -57,7 +57,7 @@ fn a_program_right_only_on_the_fixed_cases_fails_the_salted_ones() {
     assert!(v.get("infra").is_none(), "{v}");
 }
 
-// Ruling K3. Every workload case costs what (I 2, I 3) costs: BASE 548,004
+// The score is the mainnet fee of a run. Every workload case costs what (I 2, I 3) costs: BASE 548,004
 // cpu / 2,068 mem, FAST 382,796 / 1,666. In 1e-7 lovelace:
 //   exec fee:  BASE 2,068·577,000 + 548,004·721 = 1,588,346,884
 //              FAST 1,666·577,000 + 382,796·721 = 1,237,277,916
@@ -408,14 +408,14 @@ fn past_a_time_limit_the_binaries_print_one_object() {
     // The limits can be lowered only in a debug build; release ignores them.
     // Every assertion holds at any machine speed: the slow program's single
     // case runs to the evaluation cap (19 s in a release build, longer in
-    // debug), far past the 2 s limits used, and the toy's other cases take
-    // milliseconds.
+    // debug), far past the 10 s limits used (2 s was too close for slow CI
+    // runners), and the toy's other cases take milliseconds.
     if !cfg!(debug_assertions) {
         return;
     }
     let slow = cons_forever();
     let d = Dir::new("slow", Some(&slow), Some(BASE));
-    for limits in ["2000,600000", "600000,2000"] {
+    for limits in ["10000,600000", "600000,10000"] {
         let env = [("CB_SEED", "1"), ("UPLC_KIT_TEST_LIMITS_MS", limits)];
         let (code, v) = run(VERIFY, &d, &env);
         assert_eq!(code, 1, "{limits}: {v}");
@@ -434,7 +434,10 @@ fn past_a_time_limit_the_binaries_print_one_object() {
     }
     // A reference past the limit is infra.
     let d = Dir::new("slowref", Some(BASE), Some(&slow));
-    let env = [("CB_SEED", "1"), ("UPLC_KIT_TEST_LIMITS_MS", "2000,600000")];
+    let env = [
+        ("CB_SEED", "1"),
+        ("UPLC_KIT_TEST_LIMITS_MS", "10000,600000"),
+    ];
     let (code, v) = run(BENCH, &d, &env);
     assert_eq!(code, 2, "{v}");
     assert_eq!(
@@ -511,7 +514,7 @@ fn evaluator_panic() -> String {
     hex(&p.to_flat().unwrap())
 }
 
-#[test] // Task 7 review, Important 2
+#[test]
 fn an_evaluator_panic_is_never_an_expected_error() {
     let c = mainnet().unwrap();
     let p = evaluator_panic();
@@ -534,10 +537,11 @@ fn an_evaluator_panic_is_never_an_expected_error() {
     assert_eq!(v["detail"], "edge[0]: expected 5, got an evaluator panic");
 }
 
-#[test] // Ruling K13
+#[test] // the crate's own limits are never an expected error
 fn the_evaluators_own_overflow_is_never_an_expected_error() {
     // constrData with tag -1: the crate's "overflow" (a tag must fit a u64);
-    // the node fails too (PR #125, run 47484665294), with another error.
+    // the node fails too (run 47484665294 of PR #125 of
+    // Ryun1/auto-research-challenge-builder), with another error.
     let src = "(program 1.1.0 (lam a (lam b \
                [[(builtin constrData) (con integer -1)] (con (list data) [])])))";
     let p = uplc::parser::program(src).unwrap().to_debruijn().unwrap();
@@ -563,7 +567,7 @@ fn the_evaluators_own_overflow_is_never_an_expected_error() {
     }
 }
 
-#[test] // Ruling K16: node-rejects is never an expected error, end to end
+#[test] // node-rejects is never an expected error, end to end
 fn a_call_the_node_rejects_is_never_an_expected_error() {
     // The program slices with a start of 2^63: the pinned evaluator returns a
     // bytestring, the node fails converting the start to an Int. The judge
@@ -611,7 +615,7 @@ fn labels_count_within_each_class_in_one_pass() {
     }
 }
 
-// The template's toy files (Task 8). The patches name the slug in
+// The template's toy files. The patches name the slug in
 // challenge.toml: the slug token (SLUG between two at-signs) in the kit, the
 // challenge's own once `cb new` has substituted it, so this test passes in
 // both.
@@ -684,7 +688,7 @@ fn the_shipped_files_are_the_toy() {
     }
 }
 
-// ---- the wrapper (Task 12): fidelity_wrapper_fee, reported, never ranked ----
+// ---- the wrapper: fidelity_wrapper_fee, reported, never ranked ----
 
 /// The toy wrapper, located from this crate's directory (never the working
 /// directory).
@@ -757,7 +761,7 @@ fn wrapper_fee_on_the_toy() {
     );
 }
 
-// Ruling K3: the fee of a wrapped run is its execution fee plus the
+// The fee of a wrapped run is its execution fee plus the
 // reference-script fee of the candidate's bytes and the wrapper's, each
 // wrapped once as a CBOR bytestring (as `uplc-judge eval --wrapper` charges):
 //   FAST:    14 + 1 = 15 bytes × 15 = 225 lovelace
@@ -986,7 +990,7 @@ fn a_wrapper_past_its_time_limit_is_a_null_fee_not_a_failure() {
     );
     let d = Dir::new("slow-wrapper", Some(FAST), Some(BASE));
     put_wrapper(&d, slow.as_bytes());
-    for limits in ["2000,600000", "600000,2000"] {
+    for limits in ["10000,600000", "600000,10000"] {
         let env = [("CB_SEED", "1"), ("UPLC_KIT_TEST_LIMITS_MS", limits)];
         let (code, v) = run(BENCH, &d, &env);
         assert_eq!(code, 0, "{limits}: {v}");
@@ -1017,7 +1021,7 @@ fn the_wrapper_has_its_own_time_limit_within_cbs_hour() {
     assert!(all(2_135) <= 3_600.0 && all(2_136) > 3_600.0);
 }
 
-// Review of Task 12, Minor 3: the ledger prices a transaction's reference
+// The ledger prices a transaction's reference
 // scripts by their total size, so the first tier (25,600 bytes) applies to
 // the candidate's and the wrapper's bytes together, each counted with its
 // CBOR header (3 bytes from 256 bytes of flat on).
@@ -1065,7 +1069,7 @@ fn the_wrapper_fee_tier_counts_both_scripts_together() {
     assert_eq!(v["metrics"]["fee_ratio"].as_f64(), Some(1.2727253149616768));
 }
 
-// Review of Task 12, Minor 5: the wrapper's cases are built inside the
+// The wrapper's cases are built inside the
 // third phase; a panic in the challenge's wrapper_cases is a null fee.
 #[test]
 fn a_panicking_wrapper_cases_is_a_null_fee_not_a_failure() {
@@ -1107,7 +1111,7 @@ fn a_panicking_wrapper_cases_is_a_null_fee_not_a_failure() {
     );
 }
 
-// Review of Task 12, Minor 6: what the differential and a maker do by hand,
+// What the differential and a maker do by hand,
 // through the binaries: wrapper-cases --seed 1 into uplc-judge eval
 // --wrapper, BASE inside the toy wrapper.
 #[test]
@@ -1152,4 +1156,14 @@ fn wrapper_cases_output_is_a_cases_file_for_eval_wrapper() {
     // (18 + 1) + (62 + 2) bytes at 15 lovelace.
     assert_eq!(s["ref_script_fee_lovelace"].as_f64(), Some(1_245.0));
     assert_eq!(s["total_fee_mean_lovelace"].as_f64(), Some(2_006.7635535));
+    // bench's wrapper metric on the same cases prints the same digits (one
+    // mean, `Costs::mean_lovelace`).
+    let m = wrapper_metric(
+        BASE.as_bytes(),
+        &wrapper_hex(),
+        &iface::wrapper_cases(1),
+        &mainnet().unwrap(),
+    );
+    assert_eq!(m["fidelity_wrapper_fee"], s["total_fee_mean_lovelace"]);
+    assert_eq!(m["fidelity_wrapper_exec_fee"], s["fee_mean_lovelace"]);
 }

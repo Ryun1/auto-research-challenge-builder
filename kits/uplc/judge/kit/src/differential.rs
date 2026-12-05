@@ -263,7 +263,7 @@ pub const NOT_COMPARABLE: &str = "result is too long or not plain ASCII to compa
 ///   token;
 /// - both fail: Haskell must have evaluated (printed both budget lines);
 ///   when ours failed with an error other than running out of budget or
-///   `node-rejects` (Ruling K16: ours then carries the unguarded run's cost,
+///   `node-rejects` (ours then carries the unguarded run's cost,
 ///   the node stops at the rejected call), the budgets must also be equal;
 /// - ours ran out of budget: Haskell evaluated and either failed or
 ///   succeeded above the cap;
@@ -1304,7 +1304,7 @@ mod tests {
                 "{missing} missing: {half:?}"
             );
         }
-        // node-rejects (Ruling K16): ours has the unguarded run's cost, the
+        // node-rejects: ours has the unguarded run's cost, the
         // node stops at the rejected call. Against a Haskell failure that
         // evaluated: agreement, whatever the budgets; never against a value,
         // nor against a failure without budget lines.
@@ -1625,7 +1625,7 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
         let mut two = cases.clone();
         two.push(("b".to_string(), cases[0].1.clone()));
         let (p2, c2, cases2) = (p.clone(), c.clone(), two);
-        std::thread::spawn(move || {
+        let running = std::thread::spawn(move || {
             let pin = Pin {
                 sha256: sha,
                 ..pinned()
@@ -1640,10 +1640,18 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
                 Duration::from_millis(500),
             ));
         });
-        let r = rx
-            .recv_timeout(Duration::from_secs(20))
-            .expect("a hung run is killed at its timeout")
-            .unwrap();
+        let r = match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(r) => r.unwrap(),
+            // The run's thread may still spawn its stand-in: a panic here
+            // would release the serial lock while it can, so another test
+            // could write an executable as it forks. End the binary instead.
+            Err(_) => {
+                eprintln!("a hung run was not killed at its timeout");
+                std::process::abort();
+            }
+        };
+        // Its last act was sending: once joined, nothing of it can exec.
+        running.join().unwrap();
         assert_eq!(r["cases"][0]["agree"], Value::Null, "{r}");
         assert!(r["detail"].as_str().unwrap().contains("timeout"), "{r}");
         assert_eq!(r["cases"][1]["agree"], Value::Null, "{r}");

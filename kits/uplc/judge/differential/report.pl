@@ -9,7 +9,8 @@
 #       uncheckable, the next two 0 or 1, observed the outcome below. Then the
 #       probe's line, the Haskell output, and a ::warning:: (unknown)
 #       or ::error:: (contradicted, uncheckable, or rust-laxer whatever the
-#       expectation: the judge returned a value where the node fails).
+#       expectation: the judge returned a value where the node fails;
+#       run-ci.sh exits 1 on it, "unknown" included).
 #   report.pl agreement <name>                      (a report on stdin)
 #       One line per case; the Haskell output of every case that did not agree.
 #
@@ -197,9 +198,9 @@ if ($mode eq 'divergence') {
     raw_lines($h->{raw}, $RAW_LINES, 1) if ref $h eq 'HASH' && defined $h->{raw};
     my $title = "Divergence row $row";
     if ($observed eq 'rust-laxer') {
-        print "::error title=${title}: rust-laxer::", command_text("$label: the judge returned a value where the node fails (add a guard, Ruling K16); expect $expect"), "\n";
+        print "::error title=${title}: rust-laxer::", command_text("$label: the judge returned a value where the node fails (add a guard to GUARDS in kit/src/eval.rs); expect $expect"), "\n";
     }
-    if ($verdict eq 'unknown') {
+    if ($verdict eq 'unknown' && $observed ne 'rust-laxer') {
         print "::warning title=${title}::", command_text("$label: observed $observed (rust $rust; haskell $haskell); expect unknown"), "\n";
     } elsif ($verdict ne 'as-expected') {
         print "::error title=${title}::", command_text("$label: observed $observed, expected $expect"), "\n";

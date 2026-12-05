@@ -9,6 +9,7 @@ pub mod costs;
 pub mod data;
 pub mod differential;
 pub mod eval;
+pub mod memory;
 pub mod program;
 pub mod text;
 pub mod watchdog;

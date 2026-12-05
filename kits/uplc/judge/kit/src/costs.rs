@@ -288,6 +288,15 @@ impl Costs {
         e7 as f64 / FEE_UNITS_PER_LOVELACE as f64
     }
 
+    /// The mean of `n` fees (n > 0) summing to `sum_e7` 1e-7 lovelace, in
+    /// lovelace, for display only: the exact quotient, its integer part and
+    /// its remainder each converted once (never rounded to 1e-7 first).
+    /// The one mean fee the judge prints: `bench`'s wrapper metric and
+    /// `uplc-judge eval`'s summary both use it.
+    pub fn mean_lovelace(sum_e7: u128, n: u128) -> f64 {
+        Costs::e7_to_lovelace(sum_e7 / n) + Costs::e7_to_lovelace(sum_e7 % n) / n as f64
+    }
+
     /// The fee in lovelace, for display only; rank with `fee_e7`.
     pub fn fee_lovelace(&self, u: ExUnits) -> f64 {
         self.fee_e7(u) as f64 / FEE_UNITS_PER_LOVELACE as f64
@@ -305,6 +314,16 @@ mod tests {
     use pallas_primitives::conway::Language;
     use uplc::ast::{NamedDeBruijn, Program};
     use uplc::machine::cost_model::ExBudget;
+
+    #[test]
+    fn the_mean_fee_is_the_exact_quotient_never_rounded_first() {
+        // 10 / 3 = 3.33… units of 1e-7: not 3e-7 (rounded to the unit).
+        let third = Costs::mean_lovelace(10, 3);
+        assert!((third - 10.0 / 3e7).abs() < 1e-20, "{third}");
+        assert_ne!(third, 3e-7);
+        assert!((Costs::mean_lovelace(20_000_005, 2) - 1.000_000_25).abs() < 1e-15);
+        assert_eq!(Costs::mean_lovelace(3_268_766_112, 3), 108.958_870_4);
+    }
 
     #[test]
     fn the_pinned_model_loads() {
@@ -330,7 +349,7 @@ mod tests {
         assert_eq!(c.min_fee_ref_script_cost_per_byte, 15);
     }
 
-    #[test] // Ruling K3
+    #[test]
     fn the_reference_script_fee_is_15_lovelace_per_wrapped_byte() {
         let c = mainnet().unwrap();
         // The CBOR bytestring header: 1 byte below 24, 2 below 256, 3 below 65,536.
