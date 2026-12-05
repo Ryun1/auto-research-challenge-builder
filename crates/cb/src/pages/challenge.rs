@@ -1600,7 +1600,8 @@ mod tests {
             "{s}"
         );
         assert!(s.contains(crate::pages::hub::NO_ONE_YET), "{s}");
-        assert!(!s.contains('♛') || !s.contains("♛ <bdi>"), "{s}");
+        // Only a baseline: no crown anywhere, as in `only_a_baseline_is_not_a_held_record`.
+        assert!(!s.contains('♛'), "{s}");
         assert_eq!(
             section_ids(&s),
             ["hero", "stands", "progress", "records", "enter"],
@@ -1653,8 +1654,24 @@ mod tests {
                 assert!(!t.contains(bad), "{bad} in {name}");
             }
         }
+        // In place, the page's sections in order; "budget" only when the data gives one.
         let ledger = read(&out, "ledger-cbor/index.html");
-        assert_eq!(section_ids(&ledger)[..2], ["hero", "stands"], "{ledger}");
+        let lc = data["challenges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["slug"] == "ledger-cbor")
+            .unwrap();
+        let budget = lc["budget"].as_array().is_some_and(|b| {
+            b.iter()
+                .any(|e| e["limit"].is_number() && e["now"].is_number())
+        });
+        let mut want = vec!["hero", "stands", "progress"];
+        if budget {
+            want.push("budget");
+        }
+        want.extend(["records", "enter"]);
+        assert_eq!(section_ids(&ledger), want, "{ledger}");
         let _ = std::fs::remove_dir_all(&out);
     }
 
