@@ -127,13 +127,47 @@ pub(crate) fn is_repo(s: &str) -> bool {
 }
 
 /// A `https://github.com/` URL of at most `MAX_LINK` characters with nothing
-/// that could end an attribute or a URL early.
+/// that could end an attribute or a URL early, and no `patch::is_invisible`
+/// character (bidi, zero-width): the page renders exactly what this accepts.
 pub(crate) fn is_link(s: &str) -> bool {
     s.starts_with(LINK_PREFIX)
         && s.chars().count() <= MAX_LINK
-        && !s
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'))
+        && !s.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || crate::patch::is_invisible(c)
+                || matches!(c, '"' | '<' | '>' | '\\')
+        })
+}
+
+/// A parsed `#rrggbb` colour: three channels, so no string from `site.toml`
+/// reaches the page's CSS.
+#[allow(dead_code)] // wired in Task 6
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Rgb(pub [u8; 3]);
+
+#[allow(dead_code)] // wired in Task 6
+impl Rgb {
+    pub fn parse(s: &str) -> Option<Rgb> {
+        rgb(s).map(Rgb)
+    }
+}
+
+#[allow(dead_code)] // wired in Task 6
+impl SiteConfig {
+    /// (light, dark) accents as colours; each falls back to `DEFAULT_ACCENT`
+    /// (it cannot fail to parse: `parse` refuses a value that is not `#rrggbb`).
+    pub fn accents(&self) -> (Rgb, Rgb) {
+        let or = |v: &str, d: &str| {
+            Rgb::parse(v)
+                .or_else(|| Rgb::parse(d))
+                .unwrap_or(Rgb([0; 3]))
+        };
+        (
+            or(&self.accent, DEFAULT_ACCENT.0),
+            or(&self.accent_dark, DEFAULT_ACCENT.1),
+        )
+    }
 }
 
 /// `#rrggbb` as its three channels.
@@ -257,7 +291,7 @@ pub(crate) fn parse(src: &str) -> Result<SiteConfig, Vec<String>> {
             if let Some(l) = &u.link {
                 if !is_link(l) {
                     p.push(format!(
-                        "{}: a {LINK_PREFIX} URL of at most {MAX_LINK} characters, with no whitespace, \", <, > or \\",
+                        "{}: a {LINK_PREFIX} URL of at most {MAX_LINK} characters, with no whitespace, invisible characters, \", <, > or \\",
                         f("link")
                     ));
                 }

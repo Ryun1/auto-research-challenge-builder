@@ -1,36 +1,50 @@
 //! The one way the site turns text into markup and strings into links.
 //!
 //! Every page shows text written by strangers (a submission's summary, model, harness, id,
-//! login, notes and diff), so rendering code never builds markup or a URL from a `String`:
+//! login, notes and diff), so rendering code never builds markup, CSS, script data or a URL
+//! from a `String`. Everything here is an allowlist:
 //!
-//! - [`Html`] is markup. Its field is private and it has no `From`, `FromStr`, `Deref` or
-//!   `Extend`; the only ways to make one are [`lit`] (a `&'static str` written in `cb`'s
-//!   source), [`text`] / [`untrusted`] / [`visible`] (escaping), [`el`] / [`el_url`] / [`a`]
-//!   (elements whose attribute values are escaped) and joining `Html` values. Displaying one is
-//!   fine; turning the displayed string back into `Html` needs `lit`, which only takes a
-//!   `&'static str`. Minting a `&'static str` at run time (leaking a `Box`, a `String` or a
-//!   `Vec`) to get one into `lit` is forbidden: a test below greps the `pages` sources for it.
-//! - [`Href`] is a URL that passed an allowlist: a relative path of `[a-z0-9._/-]`, a
-//!   `https://github.com/` pull request, commit, user, blob or `site.toml` link, a page under
-//!   `--base-url`, or a static `#fragment`. It too has a private field and no conversions.
+//! - [`Html`] is markup that is always complete: it never ends inside a tag, an attribute
+//!   value, a comment, a `<script>` or a `<style>`, so joining `Html` values can only place
+//!   text in element content. Its field is private and it has no `From`, `FromStr`, `Deref`,
+//!   `Extend` or `FromIterator`. It is made only by:
+//!   - [`lit`]: a `&'static str` written in `cb`'s source, checked on every call by a strict
+//!     scanner: only allowlisted tags and attributes, every value double-quoted and passing
+//!     its attribute's value rule, nothing left open. Minting a `&'static str` at run time
+//!     (leaking a `Box`, `String` or `Vec`, a lazily-initialised static, `include_str!`) to get
+//!     one into `lit` is forbidden; a test greps the `pages` sources for it, and the scanner
+//!     refuses incomplete or non-allowlisted markup whatever its origin.
+//!   - [`text`] (cb's own words), [`untrusted`] / [`untrusted_plain`] (submission text) and
+//!     [`visible`] (notes and diff lines): escaping.
+//!   - [`el`]: an element whose tag and attribute names are on the allowlists below and whose
+//!     values are escaped and double-quoted.
+//!   - [`a`] / [`a_attrs`], [`script`], [`link`], [`blank_icon`]: the only elements that carry
+//!     a URL, each taking an [`Href`] of the kind it needs.
+//!   - [`accent_style`] (the one `<style>`: numbers in, fixed CSS around them) and
+//!     [`json_script`] (the one inline `<script>`, JSON data with `<`, `>`, `&` escaped).
+//!     Any other data a script needs goes in `data-*` attributes through `el`; never an inline
+//!     script, never an inline `style=`.
+//! - [`Href`] is a URL that passed an allowlist and remembers its kind: an `asset` (a file
+//!   `cb` ships under `assets/`, named in its source), a relative `internal` path of
+//!   `[a-z0-9._/-]`, a GitHub pull request, commit, user, blob or `site.toml` link, a page
+//!   under `--base-url`, or a static `#fragment`. Only an asset can be loaded as a script, a
+//!   style sheet or a font; any kind can be a link (`<a>`); `internal` and `absolute` can be a
+//!   `<link rel="alternate">`.
 //!
-//! `el` takes attribute names and tags as `&'static str` and checks them against
-//! `[A-Za-z][A-Za-z0-9-]*`: in a debug build a bad one panics (a programming error, never
-//! data); in a release build the attribute is dropped (or the element is left out and only its
-//! body kept). `el` also refuses, the same way:
-//! - URL-bearing attributes (`href`, `src`, `srcset`, `srcdoc`, `action`, `formaction`,
-//!   `poster`, `background`, `cite`, `data`, `codebase`, `ping`, `manifest`, `longdesc`,
-//!   `xmlns`, `http-equiv`): a URL only ever comes from an `Href`, through [`el_url`] or [`a`];
-//! - event handlers (any name starting with `on`, except `open`) and `style`: no attribute
-//!   value is ever code;
-//! - tags whose body or attributes are code or load something (`script`, `style`, `iframe`,
-//!   `object`, `embed`, `base`, `form`, `template`, SVG animation and `use`, ...). `el_url`
-//!   allows `<script src>` with an empty body.
+//! Every check that depends only on names written in `cb`'s source (tags, attribute names,
+//! which `Href` kind goes where, `lit`'s text) is an `assert!`, on in every build profile. So is
+//! the value rule of the restricted attributes (`id`, `class`, `name`, `for`, `headers`, the
+//! `aria-` id references; `fill`/`stroke`; enumerated ones like `type`): those values must
+//! never hold submission text. A value derived from data (e.g. an anchor from a submission
+//! id) is checked first with [`ident`], which returns an `Option` for the caller to handle.
+//! Everything else that depends on data (`Href` builders, `ident`) returns an `Option`.
 //!
-//! Attribute values are always double-quoted, with invisible characters dropped and
-//! `& < > " '` escaped.
+//! Attribute values have whitespace controls turned into spaces and other invisible
+//! characters dropped, then `& < > " '` escaped.
 
+use super::config::Rgb;
 use crate::patch::{is_invisible, strip_invisible};
+use serde_json::Value;
 use std::fmt;
 
 /// Markup. Only this module's functions make one; there is no `From<String>`.
@@ -67,9 +81,13 @@ impl fmt::Display for Html {
     }
 }
 
-/// Fixed markup written in `cb`'s source: a `&'static str` only. Never pass a leaked string.
+/// Fixed markup written in `cb`'s source: a `&'static str` only, and complete (see
+/// [`scan`]). Panics, in every build, on anything else: a programming error, never data.
 #[allow(dead_code)] // wired in Task 6
 pub(crate) fn lit(s: &'static str) -> Html {
+    if let Err(e) = scan(s) {
+        panic!("lit: {e}: {s:?}");
+    }
     Html(s.to_string())
 }
 
@@ -92,28 +110,52 @@ fn escape(s: &str) -> String {
     out
 }
 
+/// Whitespace controls (`\n`, `\r`, `\t`, U+0085, U+2028, U+2029) as one space each, then
+/// every other `patch::is_invisible` character dropped.
+fn spaced(s: &str) -> String {
+    let mapped: String = s
+        .chars()
+        .map(|c| match c {
+            '\n' | '\r' | '\t' | '\u{85}' | '\u{2028}' | '\u{2029}' => ' ',
+            c => c,
+        })
+        .collect();
+    strip_invisible(&mapped)
+}
+
 /// Escapes `& < > " '` (trusted text: `cb`'s own words, maintainer files).
 #[allow(dead_code)] // wired in Task 6
 pub(crate) fn text(s: &str) -> Html {
     Html(escape(s))
 }
 
-/// Submission text: `strip_invisible`, then escape, then `<bdi>…</bdi>` (in that order, so
-/// the text can neither reorder what follows it nor close the `<bdi>`).
+/// Submission text in page content: whitespace controls as spaces, invisible characters
+/// dropped, escaped, then `<bdi>…</bdi>` (in that order, so the text can neither reorder what
+/// follows it nor close the `<bdi>`).
 #[allow(dead_code)] // wired in Tasks 7-10
 pub(crate) fn untrusted(s: &str) -> Html {
-    Html(format!("<bdi>{}</bdi>", escape(&strip_invisible(s))))
+    Html(format!("<bdi>{}</bdi>", escape(&spaced(s))))
 }
 
-/// Notes and diff lines: escaped, and each `patch::is_invisible` character (tab and newline
-/// included) shown as `<span class="inv" title="U+XXXX">U+XXXX</span>` instead of itself.
-/// Every such character is at most U+FEFF, so the marker is always 46 bytes: the output is at
-/// most 46 times the input's size (46 for a one-byte control character such as U+0000).
+/// `untrusted` without the `<bdi>`, for elements whose content is text only (`<title>`,
+/// `<option>`, an SVG `<title>`), where a tag would show as text.
+#[allow(dead_code)] // wired in Task 6
+pub(crate) fn untrusted_plain(s: &str) -> Html {
+    Html(escape(&spaced(s)))
+}
+
+/// One line of notes or a diff: escaped; a tab stays a tab (whitespace inside `<pre>`); each
+/// other `patch::is_invisible` character is shown as
+/// `<span class="inv" title="U+XXXX">U+XXXX</span>` instead of itself. Callers split lines
+/// first: a `\n` is a debug-build panic and is marked in a release build. Every marked
+/// character is at most U+FEFF, so the marker is always 46 bytes: the output is at most 46
+/// times the input's size (one-byte control characters such as U+0000 are the worst case).
 #[allow(dead_code)] // wired in Task 11
 pub(crate) fn visible(s: &str) -> Html {
+    debug_assert!(!s.contains('\n'), "visible: one line at a time");
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if is_invisible(c) {
+        if c != '\t' && is_invisible(c) {
             let code = format!("U+{:04X}", u32::from(c));
             out.push_str(&format!(
                 "<span class=\"inv\" title=\"{code}\">{code}</span>"
@@ -125,98 +167,430 @@ pub(crate) fn visible(s: &str) -> Html {
     Html(out)
 }
 
-/// A tag or attribute name: an ASCII letter, then ASCII letters, digits and `-`.
-fn is_name(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.first().is_some_and(u8::is_ascii_alphabetic)
-        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
-}
-
-/// Attributes `el` never sets: URL-bearing ones (those come from an `Href`), and `style`.
-const REFUSED_ATTRS: [&str; 17] = [
-    "href",
-    "src",
-    "srcset",
-    "srcdoc",
-    "action",
-    "formaction",
-    "poster",
-    "background",
-    "cite",
-    "data",
-    "codebase",
-    "ping",
-    "manifest",
-    "longdesc",
-    "xmlns",
-    "http-equiv",
-    "style",
+/// Tags `el` and `lit` accept. `script`, `style` and `link` are made only by their typed
+/// builders; anything that loads, embeds, submits or runs something is absent. Adding a name
+/// is a one-line, reviewed change.
+const TAGS: [&str; 81] = [
+    // document
+    "html",
+    "head",
+    "body",
+    "title",
+    "meta",
+    // sections
+    "header",
+    "nav",
+    "main",
+    "footer",
+    "section",
+    "article",
+    "aside",
+    "div",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "p",
+    "hr",
+    "br",
+    "wbr",
+    "figure",
+    "figcaption",
+    "blockquote",
+    // lists and tables
+    "ul",
+    "ol",
+    "li",
+    "dl",
+    "dt",
+    "dd",
+    "table",
+    "caption",
+    "colgroup",
+    "col",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "th",
+    "td",
+    // phrasing
+    "a",
+    "span",
+    "pre",
+    "code",
+    "kbd",
+    "samp",
+    "em",
+    "strong",
+    "b",
+    "i",
+    "small",
+    "sub",
+    "sup",
+    "abbr",
+    "time",
+    "bdi",
+    "mark",
+    "del",
+    "ins",
+    "s",
+    "q",
+    // interactive (scripts wire them; nothing submits)
+    "details",
+    "summary",
+    "button",
+    "label",
+    "select",
+    "option",
+    // SVG charts
+    "svg",
+    "g",
+    "path",
+    "line",
+    "polyline",
+    "polygon",
+    "rect",
+    "circle",
+    "ellipse",
+    "text",
+    "tspan",
+    "desc",
 ];
-
-/// Tags whose body or attributes are code, load something, or change how the page resolves.
-const REFUSED_TAGS: [&str; 21] = [
-    "script",
-    "style",
-    "iframe",
-    "frame",
-    "frameset",
-    "object",
-    "embed",
-    "applet",
-    "base",
-    "form",
-    "template",
-    "noscript",
-    "noembed",
-    "noframes",
-    "plaintext",
-    "xmp",
-    "animate",
-    "animatemotion",
-    "animatetransform",
-    "set",
-    "use",
+/// The SVG tags (and `title`, which SVG shares with HTML): where `On::Svg` attributes go.
+const SVG: [&str; 13] = [
+    "svg", "g", "path", "line", "polyline", "polygon", "rect", "circle", "ellipse", "text",
+    "tspan", "desc", "title",
 ];
 
 /// Elements with no end tag.
-const VOID: [&str; 13] = [
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
-    "wbr",
+const VOID: [&str; 5] = ["meta", "hr", "br", "wbr", "col"];
+
+fn tag_allowed(tag: &str) -> bool {
+    TAGS.contains(&tag)
+}
+
+/// What an attribute's value may be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Val {
+    /// Anything: escaped. Never a URL, code or CSS, because no such attribute is listed.
+    Any,
+    /// `[A-Za-z0-9_ -]+`: ids, classes and id references. Never submission text.
+    Ident,
+    /// `[A-Za-z0-9 .,%-]*`: numbers, lengths, lists of numbers, keywords, SVG path data.
+    Plain,
+    /// `Plain` plus `(` `)`: SVG `transform`.
+    Transform,
+    /// A colour: `none`, `currentColor`, a keyword, `#hex` or `var(--name)`; never `url(`.
+    Paint,
+    /// Exactly one of these.
+    OneOf(&'static [&'static str]),
+}
+
+/// Which tags an attribute is allowed on.
+#[derive(Clone, Copy, Debug)]
+enum On {
+    Any,
+    Svg,
+    Tags(&'static [&'static str]),
+}
+
+const FLAG: Val = Val::OneOf(&[""]);
+
+/// Attributes `el` and `lit` accept, besides `data-*` (any value) and `aria-*` (any value,
+/// except the id references below, which are `Ident`). No URL-bearing attribute, no event
+/// handler, no `style`. Adding a name is a one-line, reviewed change.
+const ATTRS: [(&str, On, Val); 61] = [
+    // global
+    ("id", On::Any, Val::Ident),
+    ("class", On::Any, Val::Ident),
+    ("title", On::Any, Val::Any),
+    ("lang", On::Any, Val::Ident),
+    ("dir", On::Any, Val::OneOf(&["ltr", "rtl", "auto"])),
+    ("hidden", On::Any, FLAG),
+    ("tabindex", On::Any, Val::OneOf(&["0", "-1"])),
+    ("role", On::Any, Val::Ident),
+    ("translate", On::Any, Val::OneOf(&["yes", "no"])),
+    // document
+    ("charset", On::Tags(&["meta"]), Val::OneOf(&["utf-8"])),
+    ("name", On::Tags(&["meta", "select"]), Val::Ident),
+    ("content", On::Tags(&["meta"]), Val::Any),
+    // phrasing and tables
+    ("datetime", On::Tags(&["time", "del", "ins"]), Val::Any),
+    (
+        "scope",
+        On::Tags(&["th"]),
+        Val::OneOf(&["row", "col", "rowgroup", "colgroup"]),
+    ),
+    ("colspan", On::Tags(&["th", "td"]), Val::Plain),
+    ("rowspan", On::Tags(&["th", "td"]), Val::Plain),
+    ("headers", On::Tags(&["th", "td"]), Val::Ident),
+    ("span", On::Tags(&["col", "colgroup"]), Val::Plain),
+    ("start", On::Tags(&["ol"]), Val::Plain),
+    ("reversed", On::Tags(&["ol"]), FLAG),
+    ("value", On::Tags(&["option", "li"]), Val::Any),
+    ("selected", On::Tags(&["option"]), FLAG),
+    ("open", On::Tags(&["details"]), FLAG),
+    ("type", On::Tags(&["button"]), Val::OneOf(&["button"])),
+    ("disabled", On::Tags(&["button", "select", "option"]), FLAG),
+    ("for", On::Tags(&["label"]), Val::Ident),
+    // SVG
+    ("viewBox", On::Tags(&["svg"]), Val::Plain),
+    ("preserveAspectRatio", On::Tags(&["svg"]), Val::Plain),
+    (
+        "focusable",
+        On::Tags(&["svg"]),
+        Val::OneOf(&["true", "false"]),
+    ),
+    ("width", On::Svg, Val::Plain),
+    ("height", On::Svg, Val::Plain),
+    ("x", On::Svg, Val::Plain),
+    ("y", On::Svg, Val::Plain),
+    ("x1", On::Svg, Val::Plain),
+    ("y1", On::Svg, Val::Plain),
+    ("x2", On::Svg, Val::Plain),
+    ("y2", On::Svg, Val::Plain),
+    ("cx", On::Svg, Val::Plain),
+    ("cy", On::Svg, Val::Plain),
+    ("r", On::Svg, Val::Plain),
+    ("rx", On::Svg, Val::Plain),
+    ("ry", On::Svg, Val::Plain),
+    ("dx", On::Svg, Val::Plain),
+    ("dy", On::Svg, Val::Plain),
+    ("d", On::Svg, Val::Plain),
+    ("points", On::Svg, Val::Plain),
+    ("transform", On::Svg, Val::Transform),
+    ("fill", On::Svg, Val::Paint),
+    ("stroke", On::Svg, Val::Paint),
+    ("opacity", On::Svg, Val::Plain),
+    ("fill-opacity", On::Svg, Val::Plain),
+    ("stroke-opacity", On::Svg, Val::Plain),
+    ("stroke-width", On::Svg, Val::Plain),
+    ("stroke-dasharray", On::Svg, Val::Plain),
+    ("stroke-linecap", On::Svg, Val::Plain),
+    ("stroke-linejoin", On::Svg, Val::Plain),
+    ("vector-effect", On::Svg, Val::Plain),
+    ("shape-rendering", On::Svg, Val::Plain),
+    ("text-anchor", On::Svg, Val::Plain),
+    ("dominant-baseline", On::Svg, Val::Plain),
+    ("font-size", On::Svg, Val::Plain),
 ];
 
-fn attr_ok(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    is_name(name)
-        && !REFUSED_ATTRS.contains(&lower.as_str())
-        && !(lower.starts_with("on") && lower != "open")
-}
+/// `aria-*` attributes whose value is an id reference.
+const ARIA_IDREFS: [&str; 5] = [
+    "aria-controls",
+    "aria-labelledby",
+    "aria-describedby",
+    "aria-owns",
+    "aria-activedescendant",
+];
 
-fn tag_ok(tag: &str) -> bool {
-    is_name(tag) && !REFUSED_TAGS.contains(&tag.to_ascii_lowercase().as_str())
-}
-
-/// `<tag` + ` url_attr="url"` + the checked attributes + `>body</tag>` (or `>` for a void
-/// element). The tag is checked by the caller.
-fn element(
-    tag: &'static str,
-    url: Option<(&'static str, &Href)>,
-    attrs: &[(&'static str, &str)],
-    body: Html,
-) -> Html {
-    let mut out = format!("<{tag}");
-    if let Some((name, href)) = url {
-        out.push_str(&format!(" {name}=\"{}\"", escape(&href.0)));
+/// The value rule for `name` on `tag`, or None if the attribute is not allowed there.
+fn attr_rule(tag: &str, name: &str) -> Option<Val> {
+    let suffix_ok = |rest: &str| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    if let Some(rest) = name.strip_prefix("data-") {
+        return suffix_ok(rest).then_some(Val::Any);
     }
-    for (name, value) in attrs {
-        let ok = attr_ok(name);
-        debug_assert!(ok, "el: attribute {name:?} is not allowed on <{tag}>");
-        if ok {
-            out.push_str(&format!(" {name}=\"{}\"", escape(&strip_invisible(value))));
+    if let Some(rest) = name.strip_prefix("aria-") {
+        let idref = ARIA_IDREFS.contains(&name);
+        return suffix_ok(rest).then_some(if idref { Val::Ident } else { Val::Any });
+    }
+    ATTRS.iter().find_map(|(n, on, val)| {
+        let here = match on {
+            On::Any => true,
+            On::Svg => SVG.contains(&tag),
+            On::Tags(tags) => tags.contains(&tag),
+        };
+        (*n == name && here).then_some(*val)
+    })
+}
+
+/// `[A-Za-z0-9_ -]+`
+fn is_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b' ' | b'-'))
+}
+
+/// `s` if it may be the value of an `id`, `class`, `for` or other id reference:
+/// `[A-Za-z0-9_ -]+`. For values derived from data (a submission id is `[a-z0-9-]`).
+#[allow(dead_code)] // wired in Task 9
+pub(crate) fn ident(s: &str) -> Option<&str> {
+    is_ident(s).then_some(s)
+}
+
+fn is_paint(s: &str) -> bool {
+    let hex =
+        |h: &str| matches!(h.len(), 3 | 4 | 6 | 8) && h.bytes().all(|b| b.is_ascii_hexdigit());
+    match s {
+        "none" | "currentColor" | "transparent" => true,
+        _ if s.starts_with('#') => hex(&s[1..]),
+        _ if s.starts_with("var(--") => s[6..].strip_suffix(')').is_some_and(|n| {
+            !n.is_empty()
+                && n.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }),
+        _ => (1..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase()),
+    }
+}
+
+fn value_ok(rule: Val, v: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b',' | b'%' | b'-');
+    match rule {
+        Val::Any => true,
+        Val::Ident => is_ident(v),
+        Val::Plain => v.bytes().all(plain),
+        Val::Transform => {
+            v.bytes().all(|b| plain(b) || matches!(b, b'(' | b')'))
+                && !v.to_ascii_lowercase().contains("url")
         }
+        Val::Paint => is_paint(v),
+        Val::OneOf(set) => set.contains(&v),
     }
-    out.push('>');
-    if VOID.contains(&tag.to_ascii_lowercase().as_str()) {
-        debug_assert!(body.is_empty(), "el: <{tag}> has no body");
+}
+
+/// Checks one attribute of `tag`; the message says what is wrong.
+fn check_attr(tag: &str, name: &str, value: &str) -> Result<(), String> {
+    let rule = attr_rule(tag, name).ok_or_else(|| format!("attribute {name:?} on <{tag}>"))?;
+    if value_ok(rule, value) {
+        Ok(())
+    } else {
+        Err(format!(
+            "value {value:?} for {name:?} on <{tag}> ({rule:?})"
+        ))
+    }
+}
+
+/// A name at the start of `s`: an ASCII letter, then ASCII letters, digits and `-`.
+fn name_at(s: &str) -> Option<&str> {
+    let b = s.as_bytes();
+    if !b.first().is_some_and(u8::is_ascii_alphabetic) {
+        return None;
+    }
+    let n = b
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || **c == b'-')
+        .count();
+    Some(&s[..n])
+}
+
+/// `lit`'s scanner: `s` is text and complete tags only. Text may hold `>` and `&` but no `<`
+/// that does not start a tag. A start tag is an allowlisted name, then attributes separated
+/// by spaces or newlines, each allowlisted on that tag, either bare (a flag) or `="value"`
+/// with a value that passes its rule and holds no `<`; then `>` or `/>`. No name twice. An end
+/// tag is `</name>`. `<!doctype html>` and closed `<!-- -->` comments are allowed. Anything
+/// else (including the end of `s` inside any of these) is refused.
+fn scan(s: &str) -> Result<(), String> {
+    let mut i = 0;
+    while let Some(off) = s[i..].find('<') {
+        i += off;
+        let rest = &s[i..];
+        if let Some(body) = rest.strip_prefix("<!--") {
+            let end = body.find("-->").ok_or("unclosed comment")?;
+            i += 4 + end + 3;
+            continue;
+        }
+        if rest.len() >= 15 && rest[..15].eq_ignore_ascii_case("<!doctype html>") {
+            i += 15;
+            continue;
+        }
+        if let Some(body) = rest.strip_prefix("</") {
+            let name = name_at(body).ok_or("a `</` that is not an end tag")?;
+            if !tag_allowed(name) {
+                return Err(format!("tag </{name}>"));
+            }
+            if !body[name.len()..].starts_with('>') {
+                return Err(format!("end tag </{name} not closed by >"));
+            }
+            i += 2 + name.len() + 1;
+            continue;
+        }
+        let tag = name_at(&rest[1..]).ok_or("a `<` that does not start a tag: write &lt;")?;
+        if !tag_allowed(tag) {
+            return Err(format!("tag <{tag}>"));
+        }
+        let mut j = i + 1 + tag.len();
+        let mut seen: Vec<&str> = Vec::new();
+        loop {
+            let ws = s[j..]
+                .bytes()
+                .take_while(|b| matches!(b, b' ' | b'\n'))
+                .count();
+            j += ws;
+            let at = &s[j..];
+            if at.is_empty() {
+                return Err(format!("ends inside <{tag}>"));
+            }
+            if let Some(n) = [">", "/>"].iter().find(|e| at.starts_with(**e)) {
+                j += n.len();
+                break;
+            }
+            if ws == 0 {
+                return Err(format!("attributes of <{tag}> not separated by a space"));
+            }
+            let name = name_at(at).ok_or_else(|| format!("bad attribute in <{tag}>"))?;
+            if seen.contains(&name) {
+                return Err(format!("attribute {name:?} twice"));
+            }
+            seen.push(name);
+            j += name.len();
+            let value = if let Some(v) = s[j..].strip_prefix("=\"") {
+                let end = v.find('"').ok_or("ends inside an attribute value")?;
+                let value = &v[..end];
+                if value.contains('<') {
+                    return Err(format!("`<` in the value of {name:?}"));
+                }
+                j += 2 + end + 1;
+                value
+            } else if s[j..].starts_with('=') {
+                return Err(format!("{name:?}: values are double-quoted"));
+            } else {
+                ""
+            };
+            check_attr(tag, name, value)?;
+        }
+        i = j;
+    }
+    Ok(())
+}
+
+/// ` name="value"` for each attribute, after checking it on `tag` (panics on a refusal).
+fn attrs_markup(tag: &str, attrs: &[(&'static str, &str)]) -> String {
+    let mut out = String::new();
+    for (k, (name, value)) in attrs.iter().enumerate() {
+        if let Err(e) = check_attr(tag, name, value) {
+            panic!("el: {e}");
+        }
+        assert!(
+            !attrs[..k].iter().any(|(n, _)| n == name),
+            "el: attribute {name:?} twice on <{tag}>"
+        );
+        out.push_str(&format!(" {name}=\"{}\"", escape(&spaced(value))));
+    }
+    out
+}
+
+/// An element. The tag and attribute names must be on the allowlists (`TAGS`, `ATTRS`,
+/// `data-*`, `aria-*`) and each value must pass its attribute's rule: `id`, `class`, `name`,
+/// `for`, `headers` and the `aria-` id references take `[A-Za-z0-9_ -]+` (check a value
+/// derived from data with [`ident`] first; never pass submission text), `fill`/`stroke` a
+/// colour, flags `""`. Values are escaped and double-quoted. `body` is markup; a void element
+/// (`meta`, `br`, `hr`, `wbr`, `col`) takes an empty one. Panics, in every build, on a
+/// refusal: a programming error, never data. URLs, `<script>`, `<style>` and `<link>` come only
+/// from the typed builders.
+#[allow(dead_code)] // wired in Task 6
+pub(crate) fn el(tag: &'static str, attrs: &[(&'static str, &str)], body: Html) -> Html {
+    assert!(tag_allowed(tag), "el: tag <{tag}>");
+    let mut out = format!("<{tag}{}>", attrs_markup(tag, attrs));
+    if VOID.contains(&tag) {
+        assert!(body.is_empty(), "el: <{tag}> has no body");
     } else {
         out.push_str(&body.0);
         out.push_str(&format!("</{tag}>"));
@@ -224,51 +598,131 @@ fn element(
     Html(out)
 }
 
-/// An element. Attribute names are `&'static str`; values are escaped. `body` is markup.
-/// See the module docs for the names it refuses.
-#[allow(dead_code)] // wired in Task 6
-pub(crate) fn el(tag: &'static str, attrs: &[(&'static str, &str)], body: Html) -> Html {
-    let ok = tag_ok(tag);
-    debug_assert!(ok, "el: <{tag}> is not allowed");
-    if !ok {
-        return body;
-    }
-    element(tag, None, attrs, body)
-}
-
-/// An element whose one URL comes from an `Href`: `<a href>`, `<link href>`, `<img src>` or
-/// `<script src>` (empty body). `<a>` to an absolute URL gets `rel="noopener noreferrer"`.
-#[allow(dead_code)] // wired in Task 6
-pub(crate) fn el_url(
-    tag: &'static str,
-    url_attr: &'static str,
-    url: &Href,
-    attrs: &[(&'static str, &str)],
-    body: Html,
-) -> Html {
-    let ok = matches!(
-        (tag, url_attr),
-        ("a" | "link", "href") | ("img", "src") | ("script", "src")
-    ) && (tag != "script" || body.is_empty())
-        && (tag != "a" || !attrs.iter().any(|(n, _)| n.eq_ignore_ascii_case("rel")));
-    debug_assert!(ok, "el_url: <{tag} {url_attr}> is not allowed");
-    if !ok {
-        return body;
-    }
-    let mut attrs = attrs.to_vec();
-    if tag == "a" && url.is_absolute() {
-        attrs.push(("rel", "noopener noreferrer"));
-    }
-    element(tag, Some((url_attr, url)), &attrs, body)
-}
-
-/// `<a href>` when `Some` (with `rel="noopener noreferrer"` for an absolute URL), else `<span>`.
+/// `<a href>` when `Some`, with `rel="noopener noreferrer"` for a link off the site, else
+/// `<span>`. Any kind of `Href` may be a link.
 #[allow(dead_code)] // wired in Task 6
 pub(crate) fn a(href: Option<&Href>, body: Html) -> Html {
-    match href {
-        Some(h) => el_url("a", "href", h, &[], body),
-        None => el("span", &[], body),
-    }
+    a_attrs(href, &[], body)
+}
+
+/// `a` with more attributes (as `el` checks them on `<a>`: `href` and `rel` are not among
+/// them), e.g. the skip link's `class`.
+#[allow(dead_code)] // wired in Task 6
+pub(crate) fn a_attrs(href: Option<&Href>, attrs: &[(&'static str, &str)], body: Html) -> Html {
+    let Some(h) = href else {
+        return el("span", attrs, body);
+    };
+    let rel = if matches!(h.kind, Kind::Absolute | Kind::GitHub) {
+        " rel=\"noopener noreferrer\""
+    } else {
+        ""
+    };
+    Html(format!(
+        "<a href=\"{}\"{}{rel}>{}</a>",
+        escape(&h.url),
+        attrs_markup("a", attrs),
+        body.0
+    ))
+}
+
+/// `<script src defer>` for a script `cb` ships: an `Href::asset` ending in `.js` only.
+#[allow(dead_code)] // wired in Task 6
+pub(crate) fn script(src: &Href) -> Html {
+    assert!(
+        src.kind == Kind::Asset && src.url.ends_with(".js"),
+        "script: not a .js asset: {src:?}"
+    );
+    Html(format!(
+        "<script src=\"{}\" defer></script>",
+        escape(&src.url)
+    ))
+}
+
+/// What a `<link>` is for. Each fixes its own `rel`, `type`, `as` and `crossorigin`.
+#[allow(dead_code)] // wired in Task 6
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum LinkRel {
+    /// A `.css` asset.
+    Stylesheet,
+    /// A `.woff2` asset.
+    FontPreload,
+    /// Another form of this page's data: an `internal` or `absolute` href.
+    Alternate(Mime),
+}
+
+#[allow(dead_code)] // wired in Task 6
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Mime {
+    Json,
+    Markdown,
+}
+
+/// A `<link>`; panics, in every build, if `href`'s kind does not fit `rel`.
+#[allow(dead_code)] // wired in Task 6
+pub(crate) fn link(rel: LinkRel, href: &Href) -> Html {
+    let url = escape(&href.url);
+    let asset = |ext: &str| href.kind == Kind::Asset && href.url.ends_with(ext);
+    let out = match rel {
+        LinkRel::Stylesheet => {
+            assert!(
+                asset(".css"),
+                "link: a style sheet is a .css asset: {href:?}"
+            );
+            format!("<link rel=\"stylesheet\" href=\"{url}\">")
+        }
+        LinkRel::FontPreload => {
+            assert!(asset(".woff2"), "link: a font is a .woff2 asset: {href:?}");
+            format!(
+                "<link rel=\"preload\" href=\"{url}\" as=\"font\" type=\"font/woff2\" crossorigin>"
+            )
+        }
+        LinkRel::Alternate(mime) => {
+            assert!(
+                matches!(href.kind, Kind::Internal | Kind::Absolute),
+                "link: an alternate is an internal or absolute href: {href:?}"
+            );
+            let mime = match mime {
+                Mime::Json => "application/json",
+                Mime::Markdown => "text/markdown",
+            };
+            format!("<link rel=\"alternate\" type=\"{mime}\" href=\"{url}\">")
+        }
+    };
+    Html(out)
+}
+
+/// `<link rel="icon" href="data:,">`: no favicon request.
+#[allow(dead_code)] // wired in Task 6
+pub(crate) fn blank_icon() -> Html {
+    Html("<link rel=\"icon\" href=\"data:,\">".to_string())
+}
+
+/// The accent colours as the page's one `<style>`: three numbers each, in fixed CSS.
+#[allow(dead_code)] // wired in Task 6
+pub(crate) fn accent_style(light: Rgb, dark: Rgb) -> Html {
+    let hex = |Rgb([r, g, b]): Rgb| format!("#{r:02x}{g:02x}{b:02x}");
+    let (l, d) = (hex(light), hex(dark));
+    Html(format!(
+        "<style>:root{{--accent:{l}}}\
+         @media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{--accent:{d}}}}}\
+         :root[data-theme=dark]{{--accent:{d}}}</style>"
+    ))
+}
+
+/// Data for the page's scripts, as `<script id="…" type="application/json">`, with `<`, `>`
+/// and `&` written as `<`, `>`, `&` so no string in it can close the element.
+/// The one inline script; anything small goes in `data-*` attributes instead.
+#[allow(dead_code)] // wired in Task 6
+pub(crate) fn json_script(id: &'static str, v: &Value) -> Html {
+    assert!(is_ident(id) && !id.contains(' '), "json_script: id {id:?}");
+    let json = serde_json::to_string(v)
+        .unwrap_or_else(|_| "null".to_string())
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026");
+    Html(format!(
+        "<script id=\"{id}\" type=\"application/json\">{json}</script>"
+    ))
 }
 
 /// A GitHub repository, `owner/name`, by the same rule as `site.toml`'s `repo`.
@@ -285,16 +739,31 @@ impl Repo {
     }
 }
 
+/// Where an `Href` came from, which decides where it may be used.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Asset,
+    Internal,
+    Absolute,
+    GitHub,
+    Fragment,
+}
+
 /// A URL that passed the allowlist. Only the constructors below make one.
 #[allow(dead_code)] // wired in Task 6
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Href(String);
+pub(crate) struct Href {
+    url: String,
+    kind: Kind,
+}
 
 const GITHUB: &str = "https://github.com/";
 /// Longest path `internal`, `blob` and `absolute` take, in bytes.
 const MAX_PATH: usize = 512;
-/// Deepest page `internal` links from.
+/// Deepest page `internal` and `asset` link from.
 const MAX_DEPTH: usize = 16;
+/// The kinds of file `cb` ships under `assets/`.
+const ASSET_EXTS: [&str; 3] = [".css", ".js", ".woff2"];
 
 /// A relative path made of `ok` bytes, at most `MAX_PATH` long, not starting with `/`, with no
 /// empty segment and no segment that ends with `.` (so no `.` or `..`).
@@ -312,16 +781,34 @@ fn internal_byte(b: u8) -> bool {
 
 #[allow(dead_code)] // wired in Task 6
 impl Href {
+    fn new(url: String, kind: Kind) -> Href {
+        Href { url, kind }
+    }
+
+    /// A file `cb` ships, named in its source: `assets/<path>` ending in `.css`, `.js` or
+    /// `.woff2`, by `internal`'s path rule, seen from a page `depth` dirs deep. The only kind
+    /// `script` and `link` (style sheet, font) accept. Panics, in every build, on anything else.
+    pub fn asset(path: &'static str, depth: usize) -> Href {
+        assert!(
+            path.starts_with("assets/")
+                && is_path(path, internal_byte)
+                && ASSET_EXTS.iter().any(|e| path.ends_with(e))
+                && depth <= MAX_DEPTH,
+            "Href::asset: {path:?}"
+        );
+        Href::new(format!("{}{path}", "../".repeat(depth)), Kind::Asset)
+    }
+
     /// A path from the site root ("aiken-lms/s/x.html", "feeds/x.json"), seen from a page
     /// `depth` dirs deep. Some only if every char is `[a-z0-9._/-]`, no segment is "" "." or
     /// ".." (nor ends with "."), and it doesn't start with "/".
     pub fn internal(path: &str, depth: usize) -> Option<Href> {
         (depth <= MAX_DEPTH && is_path(path, internal_byte))
-            .then(|| Href(format!("{}{path}", "../".repeat(depth))))
+            .then(|| Href::new(format!("{}{path}", "../".repeat(depth)), Kind::Internal))
     }
 
     pub fn pr(repo: &Repo, n: u64) -> Href {
-        Href(format!("{GITHUB}{}/pull/{n}", repo.0))
+        Href::new(format!("{GITHUB}{}/pull/{n}", repo.0), Kind::GitHub)
     }
 
     /// 40 lower-case hex digits only (git's own spelling).
@@ -330,7 +817,7 @@ impl Href {
             && sha
                 .bytes()
                 .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
-        .then(|| Href(format!("{GITHUB}{}/commit/{sha}", repo.0)))
+        .then(|| Href::new(format!("{GITHUB}{}/commit/{sha}", repo.0), Kind::GitHub))
     }
 
     /// `^[A-Za-z0-9-]{1,39}$`
@@ -339,52 +826,46 @@ impl Href {
             && login
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-        .then(|| Href(format!("{GITHUB}{login}")))
+        .then(|| Href::new(format!("{GITHUB}{login}"), Kind::GitHub))
     }
 
     /// A file on the repository's `main` branch; the path as in `internal`, upper case allowed.
     pub fn blob(repo: &Repo, path: &str) -> Option<Href> {
         is_path(path, |b| internal_byte(b) || b.is_ascii_uppercase())
-            .then(|| Href(format!("{GITHUB}{}/blob/main/{path}", repo.0)))
+            .then(|| Href::new(format!("{GITHUB}{}/blob/main/{path}", repo.0), Kind::GitHub))
     }
 
-    /// A `site.toml` link: `config`'s rule, and no invisible or bidi character.
+    /// A `site.toml` link, by `config::is_link` (the rule `site.toml` is loaded with).
     pub fn github(url: &str) -> Option<Href> {
-        (super::config::is_link(url) && !url.chars().any(is_invisible))
-            .then(|| Href(url.to_string()))
+        super::config::is_link(url).then(|| Href::new(url.to_string(), Kind::GitHub))
     }
 
     /// `path` (as in `internal`) under the site's `--base-url`, checked again here by
-    /// `pages::base_url` (http or https with a host, no query or fragment), with no
-    /// credentials (`@`) and no invisible or bidi character either.
+    /// `pages::base_url` (http or https with a host, no credentials, query, fragment or
+    /// invisible character), and with no `@` anywhere in it.
     pub fn absolute(base_url: &str, path: &str) -> Option<Href> {
         let base = super::base_url(base_url).ok()?;
-        (!base.contains('@') && !base.chars().any(is_invisible) && is_path(path, internal_byte))
-            .then(|| Href(format!("{base}/{path}")))
+        (!base.contains('@') && is_path(path, internal_byte))
+            .then(|| Href::new(format!("{base}/{path}"), Kind::Absolute))
     }
 
-    /// `#id` on the same page, for an id written in `cb`'s source.
+    /// `#id` on the same page, for an id written in `cb`'s source. Panics, in every build, if
+    /// `id` is not `[A-Za-z][A-Za-z0-9-]*`.
     pub fn fragment(id: &'static str) -> Href {
-        let ok = is_name(id);
-        debug_assert!(ok, "Href::fragment: {id:?} is not an id");
-        Href(if ok {
-            format!("#{id}")
-        } else {
-            "#".to_string()
-        })
+        assert!(name_at(id) == Some(id), "Href::fragment: {id:?}");
+        Href::new(format!("#{id}"), Kind::Fragment)
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    fn is_absolute(&self) -> bool {
-        self.0.starts_with("https://") || self.0.starts_with("http://")
+        &self.url
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::config::Rgb;
+    use crate::pages::fixture::{HOSTILE_NOTES, HOSTILE_SUMMARY, LONG_TOKEN_LEN};
 
     #[test]
     fn html_escapes_and_links_only_through_the_allowlist() {
@@ -450,8 +931,6 @@ mod tests {
         assert!(Repo::parse("a/b/c").is_none());
     }
 
-    use crate::pages::fixture::{HOSTILE_NOTES, HOSTILE_SUMMARY, LONG_TOKEN_LEN};
-
     const MARKER_LEN: usize = 46;
 
     /// Undoes `escape`; None if the text holds a raw `< > " '` or an `&` that `escape` did not write.
@@ -494,7 +973,7 @@ mod tests {
                         return None;
                     }
                     let c = char::from_u32(u32::from_str_radix(code, 16).ok()?)?;
-                    if !is_invisible(c) {
+                    if !is_invisible(c) || c == '\t' {
                         return None;
                     }
                     out.push(c);
@@ -513,11 +992,24 @@ mod tests {
         Some(out)
     }
 
+    /// What `untrusted` and attribute values keep of `s`: whitespace controls as one space each,
+    /// other invisible characters dropped.
+    fn spaced_ref(s: &str) -> String {
+        s.chars()
+            .map(|c| match c {
+                '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' | '\u{85}' => ' ',
+                c => c,
+            })
+            .filter(|c| !is_invisible(*c))
+            .collect()
+    }
+
     /// Deterministic strings over a hostile alphabet (no new dependency for property tests).
     fn hostile_strings() -> Vec<String> {
-        const ALPHABET: [char; 24] = [
+        const ALPHABET: [char; 26] = [
             '<', '>', '"', '\'', '&', '/', '=', ';', '#', ':', 'a', 'Z', '0', ' ', '\t', '\n',
-            '\r', '\0', '\u{202E}', '\u{200B}', '\u{FEFF}', '\u{0085}', 'é', '日',
+            '\r', '\0', '\u{202E}', '\u{200B}', '\u{FEFF}', '\u{0085}', '\u{2028}', '\\', 'é',
+            '日',
         ];
         let mut seed: u64 = 0x5eed;
         let mut next = || {
@@ -560,15 +1052,22 @@ mod tests {
                 .strip_prefix("<bdi>")
                 .and_then(|x| x.strip_suffix("</bdi>"))
                 .unwrap();
-            assert_eq!(unescape(inner), Some(strip_invisible(s)), "untrusted {s:?}");
+            assert_eq!(unescape(inner), Some(spaced_ref(s)), "untrusted {s:?}");
             assert!(!inner.chars().any(is_invisible), "untrusted {s:?}");
-            let v = visible(s);
-            assert_eq!(
-                unvisible(v.as_str()).as_deref(),
-                Some(s.as_str()),
-                "visible {s:?}"
-            );
-            assert!(!v.as_str().chars().any(is_invisible), "visible {s:?}");
+            assert_eq!(untrusted_plain(s).as_str(), inner, "untrusted_plain {s:?}");
+            // `visible` takes one line: callers split on '\n' first.
+            for line in s.split('\n') {
+                let v = visible(line);
+                assert_eq!(
+                    unvisible(v.as_str()).as_deref(),
+                    Some(line),
+                    "visible {line:?}"
+                );
+                assert!(
+                    !v.as_str().chars().any(|c| is_invisible(c) && c != '\t'),
+                    "visible {line:?}"
+                );
+            }
             let e = el("td", &[("data-label", s), ("title", s)], untrusted(s));
             let rest = e.as_str().strip_prefix("<td data-label=\"").unwrap();
             let (label, rest) = rest.split_once('"').unwrap();
@@ -577,18 +1076,19 @@ mod tests {
                 .unwrap()
                 .split_once('"')
                 .unwrap();
-            assert_eq!(unescape(label), Some(strip_invisible(s)), "el {s:?}");
-            assert_eq!(unescape(title), Some(strip_invisible(s)), "el {s:?}");
+            assert_eq!(unescape(label), Some(spaced_ref(s)), "el {s:?}");
+            assert_eq!(unescape(title), Some(spaced_ref(s)), "el {s:?}");
             assert_eq!(rest, format!(">{u}</td>"), "el {s:?}");
         }
     }
 
     #[test]
     fn hostile_fixture_text_stays_text() {
+        let notes = Html::concat(HOSTILE_NOTES.split('\n').map(visible));
         for h in [
             untrusted(HOSTILE_SUMMARY),
             text(HOSTILE_SUMMARY),
-            visible(HOSTILE_NOTES),
+            notes.clone(),
         ] {
             for bad in ["<img", "<script", "</pre"] {
                 assert!(!h.as_str().contains(bad), "{bad}");
@@ -596,23 +1096,19 @@ mod tests {
         }
         // `text` is for trusted text and keeps what it is given; the other two drop or mark bidi.
         assert!(!untrusted(HOSTILE_SUMMARY).as_str().contains('\u{202E}'));
-        assert!(!visible(HOSTILE_NOTES).as_str().contains('\u{202E}'));
+        assert!(!notes.as_str().contains('\u{202E}'));
         assert!(untrusted(HOSTILE_SUMMARY)
             .as_str()
             .contains("&lt;img src=x onerror=alert(1)&gt;"));
         assert!(untrusted(HOSTILE_SUMMARY)
             .as_str()
             .ends_with(&format!("{}</bdi>", "A".repeat(LONG_TOKEN_LEN))));
-        let notes = visible(HOSTILE_NOTES);
         assert!(notes
             .as_str()
             .contains("&lt;/pre&gt;&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(notes
             .as_str()
             .contains("see <span class=\"inv\" title=\"U+202E\">U+202E</span>txt.exe"));
-        assert!(notes
-            .as_str()
-            .contains("<span class=\"inv\" title=\"U+000A\">U+000A</span>"));
     }
 
     #[test]
@@ -630,7 +1126,24 @@ mod tests {
     }
 
     #[test]
-    fn visible_marks_every_invisible_character() {
+    fn whitespace_controls_become_spaces() {
+        assert_eq!(
+            untrusted("line one\nline two").as_str(),
+            "<bdi>line one line two</bdi>"
+        );
+        assert_eq!(
+            untrusted("a\r\nb\tc\u{2028}d\u{2029}e\u{85}f\u{200B}g").as_str(),
+            "<bdi>a  b c d e fg</bdi>"
+        );
+        assert_eq!(untrusted_plain("<t>\nx\u{202E}").as_str(), "&lt;t&gt; x");
+        assert_eq!(
+            el("p", &[("title", "a\nb\u{202E}")], Html::default()).as_str(),
+            "<p title=\"a b\"></p>"
+        );
+    }
+
+    #[test]
+    fn visible_marks_every_invisible_character_but_tab() {
         let m = |code: &str| format!("<span class=\"inv\" title=\"U+{code}\">U+{code}</span>");
         assert_eq!(visible("\u{202E}").as_str(), m("202E"));
         assert_eq!(
@@ -639,9 +1152,10 @@ mod tests {
         );
         assert_eq!(visible("x\0").as_str(), format!("x{}", m("0000")));
         assert_eq!(
-            visible("\u{0085}\u{2029}\t").as_str(),
-            format!("{}{}{}", m("0085"), m("2029"), m("0009"))
+            visible("\u{0085}\u{2029}\r").as_str(),
+            format!("{}{}{}", m("0085"), m("2029"), m("000D"))
         );
+        assert_eq!(visible("\tif x {\t").as_str(), "\tif x {\t");
         // Escaped spellings of characters stay text: the browser never decodes them.
         assert_eq!(
             visible("&#x202E;\\uD800&#xD800;").as_str(),
@@ -654,12 +1168,27 @@ mod tests {
         assert_eq!(visible(&worst).as_str().len(), MARKER_LEN * worst.len());
         let all: String = (0..=0x10FFFFu32)
             .filter_map(char::from_u32)
-            .filter(|c| is_invisible(*c))
+            .filter(|c| is_invisible(*c) && !matches!(c, '\t' | '\n'))
             .collect();
         assert!(all.chars().all(|c| u32::from(c) <= 0xFFFF));
         assert_eq!(
             visible(&all).as_str().len(),
             MARKER_LEN * all.chars().count()
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn visible_takes_one_line_in_debug() {
+        assert!(std::panic::catch_unwind(|| visible("a\nb")).is_err());
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn visible_marks_a_newline_in_release() {
+        assert_eq!(
+            visible("a\nb").as_str(),
+            "a<span class=\"inv\" title=\"U+000A\">U+000A</span>b"
         );
     }
 
@@ -674,6 +1203,73 @@ mod tests {
             "<p>a&amp;b</p>"
         );
         assert_eq!(format!("{h}"), "<p>a&amp;b");
+    }
+
+    /// Runs `f` and says whether it panicked (both build profiles: these are `assert!`s).
+    fn panics<T>(f: impl FnOnce() -> T + std::panic::UnwindSafe) -> bool {
+        std::panic::catch_unwind(f).is_err()
+    }
+
+    #[test]
+    fn lit_takes_complete_markup_only() {
+        for ok in [
+            "",
+            "plain words &amp; &mdash; > ok",
+            "<!doctype html>",
+            "<!DOCTYPE html><html lang=\"en\">",
+            "<p>",
+            "</p>",
+            "<p class=\"a b\">x</p>",
+            "<details open><summary>All</summary>",
+            "<button type=\"button\" class=\"copy\" data-copy=\"enter-cmds\" hidden>Copy</button>",
+            "<svg viewBox=\"0 0 10 10\" preserveAspectRatio=\"none\" role=\"img\" aria-label=\"x\">",
+            "<rect x=\"1\" y=\"2\" width=\"3\" height=\"4\" fill=\"var(--accent)\" stroke=\"none\"/>",
+            "<path d=\"M0 0L1.5 -2\" fill=\"#fff\" stroke=\"currentColor\" stroke-width=\"1\"/>",
+            "<!-- a comment --><br>",
+            "<meta charset=\"utf-8\">",
+            "<th scope=\"col\">",
+        ] {
+            assert!(!panics(|| lit(ok)), "{ok:?}");
+        }
+        // The reviewer's splices, and the other ways a literal can leave a context open.
+        for bad in [
+            "<script>var a=\"",
+            "\";</script>",
+            "<script>",
+            "<style>",
+            "</style>",
+            "<td class=",
+            "<td class=\"",
+            "<a href=\"",
+            "<a href=\"x\">",
+            "<p title=\"",
+            "<p",
+            "<p class=\"x\"",
+            "<!-- ",
+            "<p onclick=\"x\">",
+            "<p OnClick=\"x\">",
+            "<p style=\"x\">",
+            "<p class=x>",
+            "<p class='x'>",
+            "<p class=\"a\"class=\"b\">",
+            "<p class=\"a\" class=\"b\">",
+            "a < b",
+            "<",
+            "</",
+            "</p",
+            "<svg><use href=\"#x\"/></svg>",
+            "<rect fill=\"url(#x)\"/>",
+            "<meta http-equiv=\"refresh\" content=\"0\">",
+            "<link rel=\"stylesheet\">",
+            "<img src=\"x\">",
+            "<iframe>",
+            "<marquee>",
+            "<p id=\"a&quot;b\">",
+            "<?xml?>",
+            "<!doctype html",
+        ] {
+            assert!(panics(|| lit(bad)), "{bad:?}");
+        }
     }
 
     #[test]
@@ -699,62 +1295,74 @@ mod tests {
                 Html::default()
             )
             .as_str(),
-            "<meta name=\"description\" content=\"a&quot;b\">"
+            "<meta name=\"description\" content=\"a&quot;b \">"
         );
         assert_eq!(
             el("td", &[("data-x", "' onmouseover='x")], Html::default()).as_str(),
             "<td data-x=\"&#39; onmouseover=&#39;x\"></td>"
         );
+        assert_eq!(
+            el(
+                "circle",
+                &[("fill", "#5b3fd1"), ("r", "2")],
+                Html::default()
+            )
+            .as_str(),
+            "<circle fill=\"#5b3fd1\" r=\"2\"></circle>"
+        );
+        assert_eq!(ident("alice-x"), Some("alice-x"));
+        for bad in ["", "a\"b", "a<b", "a\u{202E}", "a:b", "a.b"] {
+            assert_eq!(ident(bad), None, "{bad:?}");
+        }
     }
 
-    #[cfg(debug_assertions)]
     #[test]
-    fn el_refuses_names_that_are_not_plain_or_are_code_or_urls() {
-        let refused: [(&'static str, &'static str); 17] = [
-            ("x y", "id"),
-            ("", "id"),
-            ("1p", "id"),
-            ("p>", "id"),
-            ("script", "id"),
-            ("STYLE", "id"),
-            ("iframe", "id"),
-            ("base", "id"),
-            ("set", "id"),
-            ("p", "on click"),
-            ("p", "onclick"),
-            ("p", "OnLoad"),
-            ("p", "style"),
-            ("a", "href"),
-            ("img", "src"),
-            ("p", "x:y"),
-            ("p", "srcdoc"),
+    fn el_takes_only_allowlisted_names_and_values() {
+        let refused: [(&'static str, &'static str, &'static str); 26] = [
+            ("x y", "id", "a"),
+            ("", "id", "a"),
+            ("P", "id", "a"),
+            ("script", "id", "a"),
+            ("style", "id", "a"),
+            ("iframe", "id", "a"),
+            ("link", "id", "a"),
+            ("marquee", "id", "a"),
+            ("use", "id", "a"),
+            ("p", "on click", "a"),
+            ("p", "onclick", "a"),
+            ("p", "style", "a"),
+            ("a", "href", "a"),
+            ("p", "src", "a"),
+            ("link", "imagesrcset", "a"),
+            ("p", "attributionsrc", "a"),
+            ("p", "x:y", "a"),
+            ("p", "data-", "a"),
+            ("p", "viewBox", "0 0 1 1"),
+            ("rect", "fill", "url(#x)"),
+            ("rect", "stroke", "var(--a);x"),
+            ("p", "id", "a\"b"),
+            ("p", "class", "a<b"),
+            ("label", "for", ""),
+            ("button", "type", "submit"),
+            ("p", "tabindex", "5"),
         ];
-        for (tag, attr) in refused {
-            let r = std::panic::catch_unwind(|| el(tag, &[(attr, "v")], Html::default()));
-            assert!(r.is_err(), "<{tag} {attr}>");
+        for (tag, attr, value) in refused {
+            assert!(
+                panics(|| el(tag, &[(attr, value)], Html::default())),
+                "<{tag} {attr}={value:?}>"
+            );
         }
-        let h = Href::internal("index.html", 0).unwrap();
-        for (tag, attr, body) in [
-            ("a", "src", ""),
-            ("script", "src", "x"),
-            ("iframe", "src", ""),
-            ("img", "href", ""),
-        ] {
-            let r = std::panic::catch_unwind(|| el_url(tag, attr, &h, &[], text(body)));
-            assert!(r.is_err(), "<{tag} {attr}>");
-        }
-        let r = std::panic::catch_unwind(|| {
-            el_url("a", "href", &h, &[("rel", "opener")], Html::default())
-        });
-        assert!(r.is_err());
-        let r = std::panic::catch_unwind(|| el("br", &[], text("x")));
-        assert!(r.is_err());
-        let r = std::panic::catch_unwind(|| Href::fragment("a b"));
-        assert!(r.is_err());
+        assert!(panics(|| el(
+            "p",
+            &[("id", "a"), ("id", "b")],
+            Html::default()
+        )));
+        assert!(panics(|| el("br", &[], text("x"))));
+        assert!(panics(|| Href::fragment("a b")));
     }
 
     #[test]
-    fn urls_come_only_from_an_href() {
+    fn urls_come_only_from_an_href_of_the_right_kind() {
         let gh = Href::github("https://github.com/a/b?x='&y").unwrap();
         assert_eq!(
             a(Some(&gh), text("t")).as_str(),
@@ -766,10 +1374,8 @@ mod tests {
             "<a href=\"../index.html\">hub</a>"
         );
         assert_eq!(
-            el_url(
-                "a",
-                "href",
-                &Href::fragment("main"),
+            a_attrs(
+                Some(&Href::fragment("main")),
                 &[("class", "skip")],
                 text("Skip")
             )
@@ -777,33 +1383,123 @@ mod tests {
             "<a href=\"#main\" class=\"skip\">Skip</a>"
         );
         assert_eq!(
-            el_url(
-                "script",
-                "src",
-                &Href::internal("assets/lib.js", 2).unwrap(),
-                &[("defer", "")],
-                Html::default()
-            )
-            .as_str(),
-            "<script src=\"../../assets/lib.js\" defer=\"\"></script>"
+            a_attrs(None, &[("class", "who")], text("x")).as_str(),
+            "<span class=\"who\">x</span>"
+        );
+        let js = Href::asset("assets/lib.js", 2);
+        assert_eq!(js.as_str(), "../../assets/lib.js");
+        assert_eq!(
+            script(&js).as_str(),
+            "<script src=\"../../assets/lib.js\" defer></script>"
         );
         assert_eq!(
-            el_url(
-                "link",
-                "href",
-                &local,
-                &[("rel", "stylesheet")],
-                Html::default()
+            link(LinkRel::Stylesheet, &Href::asset("assets/style.css", 1)).as_str(),
+            "<link rel=\"stylesheet\" href=\"../assets/style.css\">"
+        );
+        assert_eq!(
+            link(LinkRel::FontPreload, &Href::asset("assets/instrument-sans.woff2", 0)).as_str(),
+            "<link rel=\"preload\" href=\"assets/instrument-sans.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>"
+        );
+        assert_eq!(
+            link(
+                LinkRel::Alternate(Mime::Json),
+                &Href::internal("challenges.json", 1).unwrap()
             )
             .as_str(),
-            "<link href=\"../index.html\" rel=\"stylesheet\">"
+            "<link rel=\"alternate\" type=\"application/json\" href=\"../challenges.json\">"
         );
+        assert_eq!(
+            link(
+                LinkRel::Alternate(Mime::Markdown),
+                &Href::absolute("https://x.io/pq", "agent.md").unwrap()
+            )
+            .as_str(),
+            "<link rel=\"alternate\" type=\"text/markdown\" href=\"https://x.io/pq/agent.md\">"
+        );
+        assert_eq!(blank_icon().as_str(), "<link rel=\"icon\" href=\"data:,\">");
         let abs = Href::absolute("http://localhost:8001", "index.html").unwrap();
         assert_eq!(abs.as_str(), "http://localhost:8001/index.html");
         assert!(a(Some(&abs), Html::default())
             .as_str()
             .contains("rel=\"noopener noreferrer\""));
         assert_eq!(Href::fragment("attempts").as_str(), "#attempts");
+
+        // A run-time href never loads as a script, a style sheet or a font.
+        let diff = Href::internal("diffs/t/mallory-xss.patch", 2).unwrap();
+        let user = Href::user("mallory").unwrap();
+        for h in [&diff, &user, &gh, &abs, &local] {
+            assert!(panics(|| script(h)), "{h:?}");
+            assert!(panics(|| link(LinkRel::Stylesheet, h)), "{h:?}");
+            assert!(panics(|| link(LinkRel::FontPreload, h)), "{h:?}");
+        }
+        assert!(panics(|| link(LinkRel::Alternate(Mime::Json), &user)));
+        assert!(panics(|| link(LinkRel::Alternate(Mime::Json), &js)));
+        assert!(panics(|| script(&Href::asset("assets/style.css", 0))));
+        assert!(panics(|| link(LinkRel::Stylesheet, &js)));
+        for bad in [
+            "diffs/t/x.js",
+            "assets/x.patch",
+            "assets/x.html",
+            "assets/../diffs/x.js",
+            "x.js",
+            "assets/",
+            "/assets/x.js",
+            "assets/X.js",
+        ] {
+            assert!(panics(|| Href::asset(bad, 0)), "{bad:?}");
+        }
+        assert!(panics(|| a_attrs(
+            Some(&local),
+            &[("rel", "opener")],
+            Html::default()
+        )));
+    }
+
+    #[test]
+    fn style_and_script_data_come_from_typed_builders() {
+        let accent = |s: &str| Rgb::parse(s).unwrap();
+        assert_eq!(
+            accent_style(accent("#5b3fd1"), accent("#B4A6FF")).as_str(),
+            "<style>:root{--accent:#5b3fd1}\
+             @media (prefers-color-scheme: dark){:root:not([data-theme=light]){--accent:#b4a6ff}}\
+             :root[data-theme=dark]{--accent:#b4a6ff}</style>"
+        );
+        let cfg = crate::pages::config::SiteConfig::default();
+        let (l, d) = cfg.accents();
+        assert_eq!(l, accent(crate::pages::config::DEFAULT_ACCENT.0));
+        assert_eq!(d, accent(crate::pages::config::DEFAULT_ACCENT.1));
+        assert!(Rgb::parse("red").is_none() && Rgb::parse("#5b3fd1;}").is_none());
+
+        let v = serde_json::json!({"t": "</script><img src=x onerror=alert(1)>&\u{2028}"});
+        let h = json_script("site-data", &v);
+        assert!(h
+            .as_str()
+            .starts_with("<script id=\"site-data\" type=\"application/json\">"));
+        assert!(h.as_str().ends_with("</script>"));
+        assert_eq!(h.as_str().matches("</script").count(), 1);
+        assert!(!h.as_str().contains("<img"));
+        let body = h
+            .as_str()
+            .strip_prefix("<script id=\"site-data\" type=\"application/json\">")
+            .and_then(|x| x.strip_suffix("</script>"))
+            .unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(body).unwrap(), v);
+        assert!(panics(|| json_script("a b", &v)));
+    }
+
+    #[test]
+    fn site_toml_links_and_pages_share_one_rule() {
+        for link in [
+            "https://github.com/x\u{200B}",
+            "https://github.com/x\u{202E}",
+        ] {
+            assert_eq!(Href::github(link), None);
+            let toml = format!(
+                "[site]\ntitle = \"t\"\n\n[[upcoming]]\nslug = \"abc\"\ntitle = \"x\"\none_line = \"x\"\nlink = \"{link}\"\n"
+            );
+            let e = crate::pages::config::parse(&toml).unwrap_err();
+            assert!(e.iter().any(|p| p.contains("link")), "{e:?}");
+        }
     }
 
     /// Inputs every builder that takes free text must refuse.
@@ -1010,6 +1706,7 @@ mod tests {
             "https:///x",
             "https://user:pw@x.io",
             "https://user@x.io/pq",
+            "https://x.io/a@b",
             "https://x.io/?q=1",
             "https://x.io/#f",
             "https://x.io/a b",
@@ -1024,19 +1721,41 @@ mod tests {
         }
     }
 
-    /// `lit` takes a `&'static str`; leaking memory or `unsafe` would mint one at run time.
+    /// `lit` takes a `&'static str`. This greps every `.rs` file under `src/pages/` (code lines,
+    /// not `//` comments) for the ways to mint one at run time or to read one from a file: leaking
+    /// (`::leak`, `.leak`), lazily-initialised statics (`OnceLock`, `LazyLock`), `include_str!` /
+    /// `include_bytes!`, `transmute` and `unsafe` blocks, functions and impls. It does NOT stop a
+    /// `&'static str` minted outside `src/pages/` and handed in; the real guard is `lit`'s own
+    /// scanner, which refuses anything but complete, allowlisted markup whatever its origin.
     #[test]
     fn no_page_source_mints_a_static_str() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = vec![src.join("pages.rs")];
-        for e in std::fs::read_dir(src.join("pages")).unwrap() {
-            files.push(e.unwrap().path());
+        fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    rs_files(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
         }
+        let mut files = Vec::new();
+        rs_files(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pages"),
+            &mut files,
+        );
         assert!(files.len() > 5);
         let needles = [
-            concat!("lea", "k("),
-            concat!("uns", "afe"),
+            concat!("::le", "ak"),
+            concat!(".le", "ak"),
+            concat!("Once", "Lock"),
+            concat!("Lazy", "Lock"),
+            concat!("include_", "str!"),
+            concat!("include_", "bytes!"),
             concat!("trans", "mute"),
+            concat!("uns", "afe {"),
+            concat!("uns", "afe fn"),
+            concat!("uns", "afe impl"),
         ];
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap();
@@ -1044,19 +1763,8 @@ mod tests {
                 if line.trim_start().starts_with("//") {
                     continue;
                 }
-                let at = format!("{}:{}", f.display(), n + 1);
                 for needle in needles {
-                    assert!(!line.contains(needle), "{at}: {line}");
-                }
-                for (i, _) in line.match_indices(concat!("lit", "(")) {
-                    let word = line[..i]
-                        .chars()
-                        .next_back()
-                        .is_some_and(|c| c.is_alphanumeric() || c == '_');
-                    assert!(
-                        word || !line[i + 4..].trim_start().starts_with('&'),
-                        "{at}: {line}"
-                    );
+                    assert!(!line.contains(needle), "{}:{}: {line}", f.display(), n + 1);
                 }
             }
         }
