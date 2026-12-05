@@ -89,8 +89,6 @@ pre code { font-size: 1em; }
 .num, .bar-value, .rec-value, .activity td:last-child {
   font-stretch: 75%; font-weight: 650; font-variant-numeric: tabular-nums;
 }
-/* Thousands: a third-of-a-digit gap made by a margin, so the text stays plain digits */
-.grp { margin-left: .3ch; }
 time { font-variant-numeric: tabular-nums; }
 .empty, .note, .how-note, .enter-note, .lineage-note, .chart-note, .block-note,
 .builds-on-note, .threat-link, .research-state, .research-nojs, .diff-total, .unit, .sub { color: var(--muted); }
@@ -420,7 +418,7 @@ div.dl { white-space: pre; min-width: max-content; padding: 0 var(--s2) 0 calc(v
 /* Motion: the record line draws once, and nothing moves when motion is reduced */
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; scroll-behavior: auto !important } }
 @media (prefers-reduced-motion: no-preference) {
-  .chart .rec-line { stroke-dasharray: 1200; stroke-dashoffset: 1200; animation: draw 900ms ease-out forwards; }
+  .chart .rec-line { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 900ms ease-out forwards; }
   @keyframes draw { to { stroke-dashoffset: 0; } }
 }
 

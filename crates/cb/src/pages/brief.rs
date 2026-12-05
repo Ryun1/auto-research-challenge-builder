@@ -17,7 +17,7 @@
 
 use super::config::SiteConfig;
 use super::data::submission_id;
-use super::num::{target_text, value_text};
+use super::num::{minus, target_text, value_text};
 use super::MAX_PROMPT;
 use serde_json::Value;
 
@@ -61,6 +61,11 @@ fn lead(c: &Value) -> String {
     }
 }
 
+/// The first command line: the id, set once and used as `"$ID"` after. Every line pastes
+/// into a shell as it is (no `<placeholder>` a shell would read as a redirection).
+pub(crate) const ID_LINE: &str =
+    "ID=yourlogin-short-name   # your GitHub login, a hyphen, a short name";
+
 /// The shell commands that take a participant from nothing to a pull request. Patch mode
 /// only; in-place and research challenges have none (their steps are `submit_steps`).
 pub(crate) fn enter_commands(c: &Value, cfg: &SiteConfig) -> Vec<String> {
@@ -68,20 +73,23 @@ pub(crate) fn enter_commands(c: &Value, cfg: &SiteConfig) -> Vec<String> {
         return Vec::new();
     }
     let slug = str_of(&c["slug"]);
-    let mut out = Vec::new();
+    let mut out = vec![ID_LINE.to_string()];
     // A private repository is never named: its fork line could only be wrong for a stranger.
     if let Some(repo) = cfg.repo.as_ref().filter(|_| cfg.public_repo) {
         let name = repo.split_once('/').map_or(repo.as_str(), |(_, n)| n);
         out.push(format!("gh repo fork {repo} --clone && cd {name}"));
     }
     out.extend(cfg.setup.iter().cloned());
-    let file = format!("challenges/{slug}/submissions/<your-login>-<name>.patch");
+    let file = format!("\"challenges/{slug}/submissions/$ID.patch\"");
     out.extend([
+        "git switch -c \"$ID\"".into(),
         format!("cb work {slug}"),
-        format!("# edit work/{slug}/, then write and check the patch:"),
-        format!("cb patch {slug} --id <your-login>-<name> --summary \"what you changed\""),
+        format!("# edit work/{slug}/, then write and check the patch (--model and --harness are optional):"),
+        format!(
+            "cb patch {slug} --id \"$ID\" --summary \"what you changed\" --model \"your model\" --harness \"your harness\""
+        ),
         format!("cb score {slug} --patch {file}"),
-        format!("git add {file} && git commit -m \"{slug}: <name>\" && git push"),
+        format!("git add {file} && git commit -m \"{slug}: $ID\" && git push -u origin \"$ID\""),
         "gh pr create --fill".into(),
     ]);
     out
@@ -116,7 +124,10 @@ fn record_line(c: &Value) -> Option<String> {
         None if c["submission_mode"] == "patch" => format!(" {SEE_PAGE}"),
         None => String::new(),
     };
-    Some(format!("Record: {} by {by}{id}", value_text(c, Some(v))))
+    Some(format!(
+        "Record: {} by {by}{id}",
+        minus(&value_text(c, Some(v)))
+    ))
 }
 
 /// The lines that say where the challenge stands: record, bar, or why there is none.
@@ -135,7 +146,10 @@ fn standing(c: &Value) -> Vec<String> {
         None => {
             let base = c["baseline"]["value"].as_f64();
             out.push(match base {
-                Some(b) => format!("Record: none yet (baseline {})", value_text(c, Some(b))),
+                Some(b) => format!(
+                    "Record: none yet (baseline {})",
+                    minus(&value_text(c, Some(b)))
+                ),
                 None => "Record: none yet. The bar is set by the first run on main.".into(),
             });
         }
@@ -149,8 +163,9 @@ fn standing(c: &Value) -> Vec<String> {
             "lower"
         };
         out.push(format!(
-            "To set a record: {} {t} ({better} is better)",
-            one_line(str_of(&c["metric"]))
+            "To set a record: {} {} ({better} is better)",
+            one_line(str_of(&c["metric"])),
+            minus(&t)
         ));
         if let Some(note) = super::num::paired_bar_note(c) {
             out.push(note);
@@ -186,20 +201,21 @@ pub(crate) fn limit_rows(c: &Value) -> Vec<(&'static str, String)> {
         out.push((
             "Patch file",
             format!(
-                "one file, `challenges/{}/submissions/<id>.patch`, at most {n} bytes",
-                str_of(&c["slug"])
+                "one file, `challenges/{}/submissions/<id>.patch`, at most {}",
+                str_of(&c["slug"]),
+                super::num::bytes_text(n)
             ),
         ));
     }
     if let Some(n) = c["max_bytes"].as_u64() {
         let what = if patch { "Patched tree" } else { "Tree" };
-        out.push((what, format!("at most {n} bytes")));
+        out.push((what, format!("at most {}", super::num::bytes_text(n))));
     }
     if patch {
         out.extend([
             (
                 "Ids",
-                "`<your-login>-<name>`, lower-case letters, digits and hyphens, 3 to 63 characters"
+                "your GitHub login, a hyphen and a short name (`alice-unrolled`): lower-case letters, digits and hyphens, 3 to 63 characters"
                     .to_string(),
             ),
             (
@@ -481,7 +497,7 @@ mod tests {
         // Public, the fork line and the list are back.
         let mut public = cfg();
         assert!(
-            enter_commands(&json!({"slug": "s", "submission_mode": "patch"}), &public)[0]
+            enter_commands(&json!({"slug": "s", "submission_mode": "patch"}), &public)[1]
                 .starts_with("gh repo fork Ryun1/cardano-pq-challenges ")
         );
         public.public_repo = false;
@@ -546,17 +562,26 @@ mod tests {
     }
 
     /// Every `cb` line the page and the brief tell a participant to run parses against the
-    /// real CLI (`crate::Cli`, the clap definition in main.rs), and the patch it scores and
-    /// commits is the file `cb patch` writes.
+    /// real CLI (`crate::Cli`, the clap definition in main.rs), every flag included, and the
+    /// patch it scores and commits is the file `cb patch` writes.
     #[test]
     fn enter_commands_are_true_of_this_cb() {
         use clap::Parser;
         let c = json!({"slug": "aiken-lms", "submission_mode": "patch"});
         let lines = enter_commands(&c, &cfg());
+        assert_eq!(lines[0], ID_LINE);
+        // Nothing the Copy button copies has a `<` or `>` (a shell reads them as redirections).
+        assert!(
+            lines.iter().all(|l| !l.contains('<') && !l.contains('>')),
+            "{lines:?}"
+        );
+        // The branch is made before the working copy is edited.
+        let at = |p: &str| lines.iter().position(|l| l.starts_with(p)).unwrap();
+        assert!(at("git switch -c \"$ID\"") < at("cb work "));
         let cb: Vec<&String> = lines.iter().filter(|l| l.starts_with("cb ")).collect();
         assert_eq!(cb.len(), 3, "{lines:?}");
         for line in cb {
-            let concrete = line.replace("<your-login>-<name>", "alice-unrolled");
+            let concrete = line.replace("$ID", "alice-unrolled");
             let words = shell_words(&concrete);
             if let Err(e) = crate::Cli::try_parse_from(&words) {
                 panic!("{line:?} does not parse: {e}");
@@ -579,7 +604,7 @@ mod tests {
         for line in [
             work_from,
             format!("{patch_line} --builds-on <id>")
-                .replace("<your-login>-<name>", "bob-next")
+                .replace("$ID", "bob-next")
                 .replace("<id>", "alice-unrolled"),
         ] {
             if let Err(e) = crate::Cli::try_parse_from(shell_words(&line)) {
@@ -596,8 +621,10 @@ mod tests {
         }
         // `cb patch <slug> --id <id>` writes challenges/<slug>/submissions/<id>.patch
         // (workdir::write_patch_listed, root `challenges`): the file scored and committed.
-        let file = "challenges/aiken-lms/submissions/<your-login>-<name>.patch";
+        let file = "\"challenges/aiken-lms/submissions/$ID.patch\"";
         assert!(lines.contains(&format!("cb score aiken-lms --patch {file}")));
+        assert!(lines.iter().any(|l| l
+            == "cb patch aiken-lms --id \"$ID\" --summary \"what you changed\" --model \"your model\" --harness \"your harness\""));
         assert!(lines
             .iter()
             .any(|l| l.starts_with(&format!("git add {file} "))));
@@ -605,6 +632,36 @@ mod tests {
             shell_words("cb patch s --summary \"what you changed\""),
             ["cb", "patch", "s", "--summary", "what you changed"]
         );
+    }
+
+    /// The command block, as the page's Copy button copies it (one line each), is a shell
+    /// script `bash -n` accepts: it pastes cleanly.
+    #[test]
+    fn the_command_block_pastes_into_bash() {
+        let mut private = cfg();
+        private.public_repo = false;
+        private.setup = vec!["cargo install --path crates/cb".into()];
+        for cfg in [cfg(), private] {
+            let block = enter_commands(
+                &json!({"slug": "aiken-lms", "submission_mode": "patch"}),
+                &cfg,
+            )
+            .join("\n");
+            let dir = crate::paths::scratch("brief-bash-n");
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = dir.join("enter.sh");
+            std::fs::write(&f, format!("{block}\n")).unwrap();
+            let out = std::process::Command::new("bash")
+                .arg("-n")
+                .arg(&f)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{block}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     #[test]

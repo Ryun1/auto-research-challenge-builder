@@ -278,25 +278,69 @@ only once the `cb` your workflows install has this support.
 
 `index.html`: the title and intro, "How entering works", the open challenges
 (each with its record or baseline and the bar), the upcoming ones from
-`site.toml`, the closed ones, and the recent activity.
+`site.toml`, the closed ones, and the recent activity. The hub has no
+breadcrumb: a trail of one item would only repeat its title.
+
+With no record yet, a challenge's line says what the first record needs: "No
+record yet: the first record needs ≥ 1.0100, 1% past the baseline." (without
+the step when there is none; "No record yet." with no baseline either). The
+challenge page says the same under its bar, and its step row reads "1% past the
+baseline" until there is a record.
 
 "How entering works" appears when a challenge is open or pending. It lists the
 patch-mode steps when any of them is in patch mode, else the in-place steps
 when any is in place. When the steps shown do not cover every open challenge
 (a research challenge, or an in-place one beside a patch-mode one), it adds
 "Each challenge page says how to enter it."; with no steps to show, that
-sentence is all it says.
+sentence is all it says. The steps say "with fresh seeds" only when every open
+challenge they describe salts its inputs (`judging.salted_inputs`); one with
+fixed inputs drops it.
 
 ### The challenge page
 
-`<slug>/index.html`, in this order: the bar to beat; Enter (commands or the
-steps from `SUBMITTING.md`, the agent prompt from `PROMPT.md`, the limits);
-Progress (the ruler and the chart); the Leaderboard; Measured; then every
-attempt, the Lineage (patch mode), how it is judged, what it does not check,
-why it matters, reference points and the data links. A research challenge's
-page instead holds the map, tree and panel drawn by `research.js`, the accepted
-submissions, the rules at a glance, the taxonomy, Enter, why it matters, what it
-does not check, reference points and the data links.
+`<slug>/index.html`, in this order: the bar to beat, with the ruler under it;
+Enter (commands or the steps from `SUBMITTING.md`, the agent prompt from
+`PROMPT.md`, the limits); Progress (the chart); the Leaderboard; Measured (its
+column "Improvement" is the change from the baseline to the record, signed so
+that better is `+`); then every attempt, the Lineage (patch mode), how it is
+judged, "What is checked, and what is not", why it matters, reference points
+and the data links. A closed challenge that never had a run on main says
+"Closed without a result." where the bar would be. A research challenge's page
+instead holds the map, tree and panel drawn by `research.js`, the submissions
+(the accepted ones, then a "Not accepted" table of every other submission with
+its outcome: failed checks, run failed, or valid and not yet accepted), the
+rules at a glance, the taxonomy, Enter, why it matters, what is checked and
+what is not, reference points and the data links.
+
+In "How it is judged", the Pairing row is the pipeline's rule, not the
+maintainer's text: "A record needs two independent runs on main with fresh
+seeds, and both must clear the bar. If one clears it and the other does not,
+the decision is recorded as a failed run and sets no record." (without "with
+fresh seeds" when the inputs are fixed).
+
+#### The Enter commands
+
+Patch mode. Every line pastes into a shell as it is: nothing the Copy button
+copies holds a `<` or `>`, and a test runs the block through `bash -n`. The
+first line sets the id once, and the others use `"$ID"`:
+
+```sh
+ID=yourlogin-short-name   # your GitHub login, a hyphen, a short name
+gh repo fork <repo> --clone && cd <name>     # public repository only
+<the setup lines from site.toml>
+git switch -c "$ID"
+cb work <slug>
+# edit work/<slug>/, then write and check the patch (--model and --harness are optional):
+cb patch <slug> --id "$ID" --summary "what you changed" --model "your model" --harness "your harness"
+cb score <slug> --patch "challenges/<slug>/submissions/$ID.patch"
+git add "challenges/<slug>/submissions/$ID.patch" && git commit -m "<slug>: $ID" && git push -u origin "$ID"
+gh pr create --fill
+```
+
+A test parses every `cb` line, each flag included, against the CLI's own
+definition. The brief carries the same lines. Steps taken from `SUBMITTING.md`
+keep a list under a step (its items joined into the step's text), and a step
+over 400 characters is cut at a word, ending `…`.
 
 #### The chart and the ruler
 
@@ -334,8 +378,8 @@ the number of records. An open challenge's time axis ends at `--at`; a closed
 one's ends at its last point. The record line draws itself once on load; when the
 visitor asks for reduced motion it appears without the animation.
 
-The ruler sets the bar on a scale with the baseline (a hollow mark) and each
-record. Better is always to the right. While the challenge is open, the bar has
+The ruler, in the bar section under the bar, sets the bar on a scale with the
+baseline (a hollow mark) and each record. Better is always to the right. While the challenge is open, the bar has
 its own mark and the band beyond it, where a new record would fall, is hatched.
 
 #### The lineage
@@ -379,6 +423,10 @@ landed) shows only its summary, its outcome, its author, its pull request and
 when: "Not on main: only the summary is public." It has no diff: its patch is
 not published anywhere on the site.
 
+Each runs table sits in its own region, named by its caption (`aria-labelledby`),
+so the regions of a page with several runs tables have distinct names. A paired
+ratio prints with four decimals (`1.0000`).
+
 #### What a verdict sentence means
 
 A verdict sentence states the rule the pipeline applied to that entry, with the
@@ -421,7 +469,8 @@ The other verdicts:
 - "Failed checks at the pull request: <reason>. Not on main." (in place, without
   "Not on main.")
 - In place, at the pull request: "Claims a record at the pull request; only the
-  two runs on main decide." and "Valid at the pull request, but not past the
+  two runs on main decide. Decisions on main are separate rows in Attempts."
+  (Attempts links to the challenge page's attempts table) and "Valid at the pull request, but not past the
   record by the minimum step."
 - A run that failed for reasons outside the submission (`infra_failed`):
   - at the pull request (either mode): "The last run failed for reasons outside
@@ -499,15 +548,13 @@ The notes and the diff are rendered on the server as text, with no script: a
   step; `at most …` when lower is better). The page knows this only from the
   entries, so a challenge with no decision on main yet does not say it.
 - A headline value (a record, the baseline, the bar, a chart label) of 1000 or
-  more is printed as a whole number grouped with commas (`3,383,000,000`).
-- A measured value of a million or more is shown in groups of three digits,
-  with no separator character: each group after the first is a
-  `<span class="grp">` that the style sheet sets apart by a third of a digit.
-  (U+202F, the narrow no-break space, is not used on a page: the site's font has
-  no glyph for it, and browsers draw a gap of about a pixel.) The text is plain
-  digits (`3383000000`), so it copies as one number. The groups are
-  `aria-hidden`, and a screen reader reads the number from a visually hidden
-  copy that is not selected or copied.
+  more is printed as a whole number.
+- One grouping style on every page and brief: a number of five or more digits
+  is grouped with commas (`12,345`, `3,383,000,000`); four digits are not
+  (`4950`). A measured value is a whole number from a million.
+- A byte limit reads `262,144 bytes (256 KiB)` (the KiB or MiB only for an
+  exact multiple).
+- The briefs print negatives with U+2212, as the pages do.
 
 ## What is public
 
@@ -678,8 +725,10 @@ A challenge brief holds:
 
 - the title and the one line from `context.toml` (else the README summary);
 - the record (value, login and patch id) and the bar to beat, or "none yet";
-- Enter: the patch-mode commands (fork, the `setup` lines, `cb work`,
-  `cb patch`, `cb score`, commit and push, `gh pr create`) and how to declare
+- Enter: the patch-mode commands (the `ID=` line, the fork line for a public
+  repository, the `setup` lines, `git switch -c`, `cb work`, `cb patch`,
+  `cb score`, commit and push, `gh pr create`; the same lines as the page's
+  Enter box) and how to declare
   `Builds-on`, or the steps from `SUBMITTING.md`;
 - the limits: editable paths, patch file and tree sizes, the id format, and
   that `Builds-on` is attribution only;
@@ -711,12 +760,13 @@ public.
 What only the scripts add:
 
 - the theme button (system, light, dark; kept in `localStorage` under
-  `cb-theme`);
+  `cb-theme`); its accessible name starts with its visible text ("Theme: …");
 - the Copy buttons for the commands and the agent prompt;
 - relative times (`2 days ago`; the UTC time moves to the tooltip);
 - the attempts filter (by outcome and by author, kept in the URL as
   `#attempts?by=…&status=…`);
-- the list of open pull requests that touch the challenge, from `state.json`;
+- the list of open pull requests that touch the challenge, from `state.json`,
+  with how old the list is ("as of 2 h ago", from its `generated_at`);
 - the redirect of an old `index.html#<slug>` link to `<slug>/index.html`;
 - on a research challenge, the trade-off map, the direction tree, the
   submission panel and its diff view. Without scripts, that page says what only
@@ -744,21 +794,25 @@ challenges:
 - every `<select>` and `<input>` has a `<label for>`;
 - an outcome glyph is `aria-hidden` and followed by its word;
 - `<html lang="en">`, and a `<title>` that ends with the site title;
-- no `tabindex` above 0, no `autofocus`, no `<noscript>`.
+- no `tabindex` above 0, no `autofocus`, no `<noscript>`;
+- every `role="region"` has a name, and no two on a page share it.
 
 Other tests hold every text colour of both schemes, and a configured accent, to
 at least 4.5:1 on the paper and the surface. Colour is never the only signal:
 each outcome has a glyph and a word. Focus shows as a 2 px outline in the
-accent. The only animation is the record line drawing once; under
+accent. The only animation is the record line drawing once (the line has
+`pathLength="1"`, so the dash covers it whatever its length); under
 `prefers-reduced-motion: reduce` no animation or transition runs.
 
 On a phone, the leaderboard, measured, attempts, activity and runs tables stack
 their cells, with the column name before each value. The stacked tables keep
 their ARIA table roles, and the column name is generated content with empty
 alternative text, so it is not read twice. A table that can be wider than its
-column (the runs, reference points, all measured values, accepted research
-submissions) sits in a box that scrolls sideways, takes keyboard focus (so the
-arrow keys scroll it) and is named after the table.
+column (the leaderboard, the runs, reference points, all measured values,
+research submissions) sits in a box that scrolls sideways, takes keyboard focus
+(so the arrow keys scroll it) and is named after the table. The structure test
+also holds that every `role="region"` has a name and that no two regions on a
+page share one.
 
 What has been checked by hand, in headless Chrome only: the accessibility tree
 of a challenge page at desktop and phone width and of a submission page, the

@@ -310,7 +310,7 @@ const FLAG: Val = Val::OneOf(&[""]);
 /// Attributes `el` and `lit` accept, besides `data-*` (any value) and `aria-*` (any value,
 /// except the id references below, which are `Ident`). No URL-bearing attribute, no event
 /// handler, no `style`. Adding a name is a one-line, reviewed change.
-const ATTRS: [(&str, On, Val); 66] = [
+const ATTRS: [(&str, On, Val); 67] = [
     // global
     ("id", On::Any, Val::Ident),
     ("class", On::Any, Val::Ident),
@@ -385,6 +385,7 @@ const ATTRS: [(&str, On, Val); 66] = [
     ("dx", On::Svg, Val::Plain),
     ("dy", On::Svg, Val::Plain),
     ("d", On::Svg, Val::Plain),
+    ("pathLength", On::Svg, Val::Plain),
     ("points", On::Svg, Val::Plain),
     ("transform", On::Svg, Val::Transform),
     ("fill", On::Svg, Val::Paint),
@@ -950,6 +951,13 @@ impl Href {
 
     /// `#id` on the same page, for an id written in `cb`'s source. Panics, in every build, if
     /// `id` is not `[A-Za-z][A-Za-z0-9-]*`.
+    /// An internal page's section: `<path>#<id>`, `id` a fixed section name.
+    pub fn internal_at(path: &str, depth: usize, id: &'static str) -> Option<Href> {
+        assert!(name_at(id) == Some(id), "Href::internal_at: {id:?}");
+        let h = Href::internal(path, depth)?;
+        Some(Href::new(format!("{}#{id}", h.url), Kind::Internal))
+    }
+
     pub fn fragment(id: &'static str) -> Href {
         assert!(name_at(id) == Some(id), "Href::fragment: {id:?}");
         Href::new(format!("#{id}"), Kind::Fragment)
@@ -1011,6 +1019,22 @@ pub(crate) fn table_wrap(name: &'static str, table: Html) -> Html {
             ("tabindex", "0"),
             ("role", "region"),
             ("aria-label", &label),
+        ],
+        table,
+    )
+}
+
+/// [`table_wrap`] for a table of which a page may have several alike (a submission's runs):
+/// the region is named by the table's own caption, `aria-labelledby` its id, so every region
+/// on the page has a distinct name.
+pub(crate) fn table_wrap_by(caption_id: &str, table: Html) -> Html {
+    el(
+        "div",
+        &[
+            ("class", "table-wrap"),
+            ("tabindex", "0"),
+            ("role", "region"),
+            ("aria-labelledby", caption_id),
         ],
         table,
     )

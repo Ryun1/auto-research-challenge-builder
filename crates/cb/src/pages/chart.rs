@@ -633,6 +633,8 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
         &[
             ("class", "rec-line"),
             ("d", &d),
+            // The draw animation's dash is the whole line, however long it is.
+            ("pathLength", "1"),
             ("fill", "none"),
             ("stroke", "currentColor"),
             ("stroke-width", "2"),

@@ -23,8 +23,9 @@
 //! the object store (ruling S21); for a research challenge, a builds-on submission's change
 //! from its parent.
 //!
-//! `state.json` (open PRs, written by the deploy workflow; a placeholder until then) is fetched by `enhance.js` for a challenge's open pull requests; without it
-//! the page is complete.
+//! `state.json` (open PRs, written by the deploy workflow; a placeholder until then) is
+//! fetched by `enhance.js` for a challenge's open pull requests; without it the page is
+//! complete.
 
 use crate::challenge::Spec;
 use crate::pipeline::{current_record, read_results};
@@ -242,6 +243,57 @@ fn readme(dir: &Path, slug: &str) -> (Option<String>, Option<String>) {
     ((!title.is_empty()).then(|| plain(&title)), summary)
 }
 
+/// `s` cut to at most `max` characters at a word boundary, with `…` when cut: never mid-word,
+/// and no dangling opening bracket or separator before the mark.
+fn clip_words(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(max).collect();
+    // The next character decides whether the cut fell inside a word.
+    let inside = s.chars().nth(max).is_some_and(|c| !c.is_whitespace());
+    let kept = match cut.rfind(char::is_whitespace).filter(|_| inside) {
+        Some(i) => &cut[..i],
+        None => cut.as_str(),
+    };
+    let kept = kept.trim_end_matches(|c: char| c.is_whitespace() || "([{,;:-–".contains(c));
+    format!("{kept}…")
+}
+
+/// A Markdown list paragraph as running text: each item's marker dropped, its lines joined.
+fn list_text(para: &str) -> String {
+    let mut items: Vec<String> = Vec::new();
+    for line in para.lines() {
+        let t = line.trim();
+        let marker = t
+            .strip_prefix("- ")
+            .or_else(|| t.strip_prefix("* "))
+            .or_else(|| {
+                t.split_once(". ")
+                    .filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+                    .map(|(_, b)| b)
+            });
+        match (marker, items.last_mut()) {
+            (Some(body), _) => items.push(body.to_string()),
+            (None, Some(last)) => {
+                last.push(' ');
+                last.push_str(t);
+            }
+            (None, None) => items.push(t.to_string()),
+        }
+    }
+    items.join(" ")
+}
+
+/// Whether a paragraph is a Markdown list (`- `, `* ` or `1. `).
+fn is_list(para: &str) -> bool {
+    para.starts_with("- ")
+        || para.starts_with("* ")
+        || para
+            .split_once(". ")
+            .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// `## 3. Title` -> `Title`.
 fn numbered_heading(para: &str) -> Option<&str> {
     let (n, title) = para.strip_prefix("## ")?.split_once(". ")?;
@@ -258,13 +310,21 @@ fn submit_sections(text: &str) -> Vec<String> {
         let Some(title) = numbered_heading(p) else {
             continue;
         };
+        // The first paragraph of prose; a section that opens with a list uses the list's text.
         let lead = paras
             .get(i + 1)
-            .filter(|n| !n.starts_with(['#', '|', '-', '*', '`', '<', '>']))
-            .filter(|n| !n.starts_with(|c: char| c.is_ascii_digit()))
-            .map(|n| match plain(n).strip_suffix(':') {
+            .and_then(|n| {
+                if is_list(n) {
+                    Some(list_text(n))
+                } else {
+                    (!n.starts_with(['#', '|', '-', '*', '`', '<', '>'])
+                        && !n.starts_with(|c: char| c.is_ascii_digit()))
+                    .then(|| n.to_string())
+                }
+            })
+            .map(|n| match plain(&n).strip_suffix(':') {
                 Some(lead) => format!("{lead}."),
-                None => plain(n),
+                None => plain(&n),
             });
         steps.push(match lead {
             Some(lead) => format!("{}. {lead}", plain(title).trim_end_matches('.')),
@@ -282,7 +342,11 @@ fn submit_steps(dir: &Path) -> Vec<String> {
     };
     let sections = submit_sections(&text);
     if sections.len() >= 2 {
-        return sections.iter().map(|s| clip(s, 400)).take(8).collect();
+        return sections
+            .iter()
+            .map(|s| clip_words(s, 400))
+            .take(8)
+            .collect();
     }
     let mut steps: Vec<String> = Vec::new();
     let mut in_list = false;
@@ -304,7 +368,11 @@ fn submit_steps(dir: &Path) -> Vec<String> {
             in_list = false;
         }
     }
-    steps.iter().map(|s| clip(&plain(s), 400)).take(8).collect()
+    steps
+        .iter()
+        .map(|s| clip_words(&plain(s), 400))
+        .take(8)
+        .collect()
 }
 
 /// `PROMPT.md`: the text a participant pastes into their coding agent to start
@@ -796,6 +864,10 @@ fn research_challenge(
         })
         .collect();
     entry.insert("submissions".into(), Value::Array(subs));
+    entry.insert(
+        "outcomes".into(),
+        research_outcomes(&read_results(root, slug)?),
+    );
     entry.insert("slug".into(), json!(slug));
     entry.insert("title".into(), json!(title));
     entry.insert("summary".into(), json!(summary));
@@ -809,6 +881,37 @@ fn research_challenge(
         json!(has_feed.then(|| format!("feeds/{slug}.json"))),
     );
     Ok(Value::Object(entry))
+}
+
+/// A research challenge's every submission (an addition to its entry): one item per id, in
+/// order of first appearance, with its login, the time of its newest row, and its outcome:
+/// `accepted` once any row accepted it, else the newest pull-request row's status (`valid`,
+/// `rejected`, `infra_failed`). The baseline is left out; an id that fails the id check is
+/// left out; text has invisible characters dropped.
+fn research_outcomes(results: &[Value]) -> Value {
+    let mut out: Vec<Value> = Vec::new();
+    for r in results.iter().filter(|r| r["stage"] != "baseline") {
+        let Some(id) = data::submission_id(&r["submission"]) else {
+            continue;
+        };
+        let status = str_of(&r["status"]);
+        let i = match out.iter().position(|o| o["id"] == id) {
+            Some(i) => i,
+            None => {
+                out.push(json!({"id": id, "status": status}));
+                out.len() - 1
+            }
+        };
+        let o = &mut out[i];
+        o["by"] = json!(text_of(&r["by"]));
+        o["at"] = json!(text_of(&r["at"]));
+        if o["status"] != "accepted"
+            && matches!(status, "accepted" | "valid" | "rejected" | "infra_failed")
+        {
+            o["status"] = json!(status);
+        }
+    }
+    Value::Array(out)
 }
 
 /// Every challenge directory (one with a `challenge.toml`), sorted.
@@ -1760,10 +1863,23 @@ mod tests {
             submit_steps(&dir),
             vec![
                 "Branch, don't fork. Push a branch here.",
-                "What you may change",
-                "Read the result"
+                "What you may change. Only .hs files.",
+                "Read the result. Gate, a minute. Score."
             ]
         );
+        // A long step is cut at a word, never mid-word, with no bracket left open before `…`.
+        let long = format!(
+            "## 1. Long\n\n{} (binaries and more)\n\n## 2. B\n\nb.\n",
+            "word ".repeat(78)
+        );
+        std::fs::write(dir.join("SUBMITTING.md"), long).unwrap();
+        let steps = submit_steps(&dir);
+        assert!(steps[0].ends_with("word…"), "{}", steps[0]);
+        assert!(steps[0].chars().count() <= 401);
+        assert_eq!(clip_words("one two three", 9), "one two…");
+        assert_eq!(clip_words("one (two three", 6), "one…");
+        assert_eq!(clip_words("one two", 7), "one two");
+        assert_eq!(clip_words("onetwothree", 5), "onetw…");
     }
 
     #[test]
@@ -2422,6 +2538,21 @@ mod tests {
             "# Threat model\n\n## What is not checked\n\n- the wall clock\n",
         )
         .unwrap();
+        // Submissions that were not accepted: one rejected, one whose run failed, one valid
+        // and later accepted (listed once, as accepted).
+        let mut results = std::fs::read_to_string(root.join("t/results.jsonl")).unwrap();
+        for (id, status, at) in [
+            ("nope", "rejected", "2026-01-04T00:00:00Z"),
+            ("flaky", "infra_failed", "2026-01-05T00:00:00Z"),
+            ("a", "valid", "2026-01-01T12:00:00Z"),
+        ] {
+            results.push_str(&format!(
+                "{}\n",
+                json!({"schema": 2, "type": "research", "at": at, "stage": "pr", "status": status,
+                       "slug": "t", "submission": id, "by": "<b>z</b>", "checks": []})
+            ));
+        }
+        std::fs::write(root.join("t/results.jsonl"), results).unwrap();
         let out = root.parent().unwrap().join("out");
         // A stale app.js from an older build goes.
         std::fs::create_dir_all(out.join("assets")).unwrap();
@@ -2444,6 +2575,16 @@ mod tests {
         ] {
             assert!(p[subs..].contains(cell), "{cell}");
         }
+        // Every research submission is listed without script, the ones not accepted with
+        // their outcome; an accepted one is listed once.
+        let not = &p[p.find("<h3>Not accepted</h3>").unwrap()..];
+        assert!(
+            not.contains("<bdi>nope</bdi>") && not.contains("Failed checks"),
+            "{not}"
+        );
+        assert!(not.contains("<bdi>flaky</bdi>") && not.contains("Run failed"));
+        assert!(not.contains("&lt;b&gt;z&lt;/b&gt;") && !not.contains("<bdi>a</bdi>"));
+        assert!(p.contains(">Submissions</h2>") && !p.contains("Accepted submissions</h2>"));
         assert!(
             p.contains("id=\"enter\"")
                 && p.contains("adds one directory under <code>challenges/t/submissions/</code>")

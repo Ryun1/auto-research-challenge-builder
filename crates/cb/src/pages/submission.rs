@@ -17,8 +17,8 @@ use serde_json::Value;
 
 use super::config::SiteConfig;
 use super::html::{
-    a, caption, el, stack_cell, stack_col, stack_note_row, stack_row, stack_row_head, stack_table,
-    table_wrap, text, untrusted, Href, Html, Repo,
+    a, el, stack_cell, stack_col, stack_note_row, stack_row, stack_row_head, stack_table,
+    table_wrap_by, text, untrusted, Href, Html, Repo,
 };
 use super::hub::{outcome_badge, time_html};
 use super::lineage::verdict_badge;
@@ -44,7 +44,7 @@ fn finite(v: &Value) -> Option<f64> {
 /// A dash for an empty string, else the string as untrusted text.
 fn or_dash(s: &str) -> Html {
     if s.trim().is_empty() {
-        text("—")
+        text("–")
     } else {
         untrusted(s)
     }
@@ -71,7 +71,7 @@ fn vt(c: &Value, v: Option<f64>) -> String {
 /// The login, linked to its GitHub profile when it is one; a dash when empty.
 fn author(login: &str) -> Html {
     if login.trim().is_empty() {
-        return text("—");
+        return text("–");
     }
     a(Href::user(login).as_ref(), untrusted(login))
 }
@@ -144,18 +144,6 @@ fn entry_bips(e: &Value) -> Option<u64> {
     e["min_improvement_bips"].as_u64()
 }
 
-/// The step in percent: `1%`, `2.5%`; None when it is 0.
-fn step_pct(bips: u64) -> Option<String> {
-    if bips == 0 {
-        return None;
-    }
-    let pct = format!("{:.2}", bips as f64 / 100.0);
-    Some(format!(
-        "{}%",
-        pct.trim_end_matches('0').trim_end_matches('.')
-    ))
-}
-
 /// The bar a paired mean ratio had to clear with step `bips`: the record's own bar
 /// (`num::bar_for`) with the record at 1.
 fn ratio_bar(c: &Value, bips: u64) -> (f64, bool) {
@@ -193,7 +181,7 @@ fn ratio_needed(c: &Value, bips: u64) -> String {
 fn record_and_step(c: &Value, record: f64, bips: u64, by: &str) -> String {
     let rec = vt(c, Some(record));
     let strict = num::bar_for(c["direction"] == "maximise", record, bips).is_none_or(|b| b.1);
-    match step_pct(bips).filter(|_| !strict) {
+    match num::step_pct(bips).filter(|_| !strict) {
         Some(pct) => format!("{rec}, by {by}{pct}"),
         None => rec,
     }
@@ -392,7 +380,15 @@ fn inplace_verdict(c: &Value, newest: usize) -> Html {
         }
         ("pr", "rejected") => with_reason("Failed checks at the pull request", reason, ""),
         ("pr", "valid_claim_better") => {
-            text("Claims a record at the pull request; only the two runs on main decide.")
+            let mut s = text(
+                "Claims a record at the pull request; only the two runs on main decide. \
+                 Decisions on main are separate rows in ",
+            );
+            let slug = str_of(&c["slug"]);
+            let href = Href::internal_at(&format!("{slug}/index.html"), DEPTH, "attempts");
+            s.push(a(href.as_ref(), text("Attempts")));
+            s.push(text("."));
+            s
         }
         ("pr", "valid_not_promoted") => {
             text("Valid at the pull request, but not past the record by the minimum step.")
@@ -464,7 +460,7 @@ fn metric_cell(c: &Value, key: &str, v: &Value) -> Html {
 }
 
 /// One entry's runs: `<stage word>, <UTC time>: <outcome word>` as the caption, a row a run.
-fn runs_table(c: &Value, e: &Value) -> Html {
+fn runs_table(c: &Value, e: &Value, n: usize) -> Html {
     let stage = str_of(&e["stage"]);
     let (_, word, _) = num::outcome(stage, str_of(&e["status"]));
     let mut cap = stage_word(stage);
@@ -493,7 +489,9 @@ fn runs_table(c: &Value, e: &Value) -> Html {
                 Some(false) => "no",
                 None => "–",
             };
-            let ratio = finite(&r["paired_ratio"]).map_or("–".into(), num::measure_text);
+            // Four decimals, as the verdict sentences print ratios (`1.0000`, never `1`).
+            let ratio =
+                finite(&r["paired_ratio"]).map_or("–".into(), |x| num::minus(&format!("{x:.4}")));
             let num_td = |label: &str, body: Html| stack_cell(label, "num", body);
             let mut tr = stack_row_head(text(&(i + 1).to_string()));
             tr.push(num_td("Value", text(&vt(c, finite(&r["value"])))));
@@ -509,7 +507,10 @@ fn runs_table(c: &Value, e: &Value) -> Html {
             stack_row(&[], tr)
         }))
     };
-    table_wrap("Runs", stack_table("runs", caption(cap, true), head, body))
+    // Several runs tables on one page: each region is named by its own caption.
+    let id = format!("runs-{n}");
+    let cap = el("caption", &[("id", &id)], cap);
+    table_wrap_by(&id, stack_table("runs", cap, head, body))
 }
 
 fn runs_section(c: &Value, entries: &[(usize, &Value)]) -> Html {
@@ -517,8 +518,8 @@ fn runs_section(c: &Value, entries: &[(usize, &Value)]) -> Html {
     if entries.is_empty() {
         body.push(el("p", &[("class", "empty")], text("No runs recorded.")));
     }
-    for (_, e) in entries {
-        body.push(runs_table(c, e));
+    for (n, (_, e)) in entries.iter().enumerate() {
+        body.push(runs_table(c, e, n + 1));
     }
     el("section", &[("id", "runs")], body)
 }
@@ -600,7 +601,7 @@ fn patch_page(
     if on_main {
         let parent = str_of(&item["builds_on"]);
         let builds_on = match parent {
-            "" => text("—"),
+            "" => text("–"),
             "baseline" => text("baseline"),
             p if p != id && patch_item(c, p).is_some() => id_link(c, p),
             p => untrusted(p),
@@ -618,7 +619,7 @@ fn patch_page(
             by.push(id_link(c, child));
         }
         if children.is_empty() {
-            by = text("—");
+            by = text("–");
         }
         facts.push(dl_row("Built on by", by));
     }
@@ -798,11 +799,7 @@ mod tests {
         let pr = h.find("No runs recorded.").unwrap();
         assert!(pr < h.find("Decision on main, ").unwrap());
         assert!(h.contains("PR check, <bdi>nope</bdi>: Claims a record"));
-        assert!(
-            h.contains("−1.5")
-                && h.contains("−0.25")
-                && h.contains("−3<span class=\"grp\">383</span><span class=\"grp\">000</span><span class=\"grp\">000</span>")
-        );
+        assert!(h.contains("−1.5") && h.contains("−0.25") && h.contains("−3,383,000,000"));
         assert!(h.contains("&lt;b&gt;k&lt;/b&gt;") && h.contains("&lt;script&gt;x&lt;/script&gt;"));
         assert!(!h.contains("<script") && !h.contains("<b>"));
         assert!(h.contains(">no<"));
@@ -947,7 +944,7 @@ mod tests {
             "https://github.com/Ryun1/cardano-pq-challenges/commit/{commit}"
         )));
         assert_eq!(h.matches("<table").count(), 2);
-        assert!(h.contains("75<span class=\"grp\">784</span><span class=\"grp\">854</span>"));
+        assert!(h.contains("75,784,854"));
         assert!(h.contains(&format!("../../diffs/t/{commit}.patch")));
         let r = render(&c, &"0".repeat(40));
         assert!(
@@ -1038,6 +1035,21 @@ mod tests {
             .unwrap();
         let h = render(&c, at_pr);
         assert!(h.contains("Claims a record at the pull request") && !h.contains("retried"));
+        // An in-place claim points at where main's decisions are: the challenge's Attempts.
+        assert!(
+            h.contains("Decisions on main are separate rows in <a href=\"../../ledger-cbor/index.html#attempts\">Attempts</a>."),
+            "{h}"
+        );
+        // Each runs table is its own region, named by its own caption.
+        assert!(
+            h.contains("role=\"region\" aria-labelledby=\"runs-1\"")
+                && h.contains("<caption id=\"runs-1\">")
+        );
+        let regions: Vec<String> = crate::pages::layout::structure_problems(&h)
+            .into_iter()
+            .filter(|p| p.contains("region"))
+            .collect();
+        assert_eq!(regions, Vec::<String>::new());
     }
 
     /// Found by eye (Task 16): a replaced in-place record's page said "Was the record until …"

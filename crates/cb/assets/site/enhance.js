@@ -250,8 +250,10 @@
         if (p.draft === true) add(item, " (draft)");
         add(list, item);
       });
-      var head = el("p", null, prs.length === 1 ? "1 open pull request touches this challenge:"
-        : prs.length + " open pull requests touch this challenge:");
+      // state.json is written at deploy time: say how old the list is
+      var asOf = CB.relTime(s.generated_at, Date.now());
+      var head = el("p", null, (prs.length === 1 ? "1 open pull request touches" : prs.length + " open pull requests touch")
+        + " this challenge" + (asOf ? " (as of " + asOf + ")" : "") + ":");
       box.insertBefore(list, box.firstChild);
       box.insertBefore(head, list);
     }).catch(function () { /* no state: the link to GitHub stays */ });

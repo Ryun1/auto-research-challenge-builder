@@ -11,8 +11,8 @@ use serde_json::Value;
 use super::chart::{self, ChartSize};
 use super::config::SiteConfig;
 use super::html::{
-    a, caption, el, stack_cell, stack_col, stack_row, stack_row_head, stack_table, text, untrusted,
-    untrusted_plain, wrapped_table, Href, Html,
+    a, caption, el, stack_cell, stack_col, stack_row, stack_row_head, stack_table, table_wrap,
+    text, untrusted, untrusted_plain, wrapped_table, Href, Html,
 };
 use super::hub::time_html;
 use super::num;
@@ -143,18 +143,6 @@ fn vt(c: &Value, v: Option<f64>) -> String {
     num::minus(&num::value_text(c, v))
 }
 
-/// `1% past the record` from `min_improvement_bips`; `any improvement` when 0.
-fn min_step(c: &Value) -> String {
-    match c["min_improvement_bips"].as_u64().unwrap_or(0) {
-        0 => "any improvement".into(),
-        b => {
-            let pct = format!("{:.2}", b as f64 / 100.0);
-            let pct = pct.trim_end_matches('0').trim_end_matches('.');
-            format!("{pct}% past the record")
-        }
-    }
-}
-
 /// `#bar`: the number to beat first, what it measures, who holds the record, the ruler.
 fn bar_section(c: &Value) -> Html {
     let state = str_of(&c["state"]);
@@ -171,6 +159,12 @@ fn bar_section(c: &Value) -> Html {
             "p",
             &[("class", "bar-lead")],
             text("The bar is set by the first run on main."),
+        )),
+        // Closed before any run on main: nothing to call a record.
+        "closed" if base.is_none() && rec_value.is_none() => body.push(el(
+            "p",
+            &[("class", "bar-lead")],
+            text("Closed without a result."),
         )),
         "closed" if on_baseline => body.push(el(
             "p",
@@ -232,14 +226,14 @@ fn bar_section(c: &Value) -> Html {
         }
     }
     if state != "closed" {
-        facts.push(dl_row("Minimum step", text(&min_step(c))));
+        facts.push(dl_row("Minimum step", text(&num::min_step(c))));
     }
     body.push(el("dl", &[("class", "bar-facts")], facts));
     if on_baseline && state != "closed" {
         body.push(el(
             "p",
             &[("class", "bar-note")],
-            text("No record yet: the baseline is the bar."),
+            text(&num::no_record_note(c)),
         ));
     }
     if let Some(r) = chart::ruler(c) {
@@ -264,7 +258,7 @@ fn progress_section(c: &Value, generated_at: &str) -> Option<Html> {
 fn opt_text(v: &Value) -> Html {
     match v.as_str().filter(|s| !s.trim().is_empty()) {
         Some(s) => untrusted(s),
-        None => text("—"),
+        None => text("–"),
     }
 }
 
@@ -283,7 +277,7 @@ fn board_section(c: &Value) -> Option<Html> {
             .map_or("–".to_string(), |n| n.to_string());
         let gain = v.map_or("–".to_string(), |v| num::gain_text(c, v, base));
         let mut tr = stack_cell("Rank", "", text(&rank));
-        tr.push(stack_cell("Value", "num", text(&vt(c, v))));
+        tr.push(stack_cell("Value", "num", value_html(c, v)));
         tr.push(stack_cell("On the baseline", "num", text(&gain)));
         tr.push(stack_cell("Who", "", opt_text(&r["solver"])));
         tr.push(stack_cell("Submission", "", submission_link(c, r)));
@@ -303,10 +297,11 @@ fn board_section(c: &Value) -> Option<Html> {
         "Date",
     ]);
     let cap = caption(text("Leaderboard"), false);
+    // Wrapped: a long id or model scrolls the table, never the page.
     Some(section(
         "board",
         "Leaderboard",
-        stack_table("board", cap, cols, body),
+        table_wrap("Leaderboard", stack_table("board", cap, cols, body)),
     ))
 }
 
@@ -417,7 +412,7 @@ fn measured_section(c: &Value) -> Option<Html> {
             let mut tr = stack_row_head(name);
             tr.push(stack_cell("Baseline", "num", cell(&b)));
             tr.push(stack_cell("Record", "num", cell(&r)));
-            tr.push(stack_cell("Change", "num", text(&change)));
+            tr.push(stack_cell("Improvement", "num", text(&change)));
             let better = match better {
                 "higher" | "lower" => better,
                 _ => "–",
@@ -425,7 +420,7 @@ fn measured_section(c: &Value) -> Option<Html> {
             tr.push(stack_cell("Better", "", text(better)));
             Some(stack_row(&[], tr))
         });
-        let cols = stack_cols(&["Measure", "Baseline", "Record", "Change", "Better"]);
+        let cols = stack_cols(&["Measure", "Baseline", "Record", "Improvement", "Better"]);
         let cap = caption(text("Measured on the baseline and the record"), false);
         return Some(section(
             "measured",
@@ -563,7 +558,7 @@ fn enter_lead(c: &Value, cfg: &SiteConfig) -> Html {
             "code",
             &[],
             text(&format!(
-                "challenges/{slug}/submissions/<your-login>-<name>.patch"
+                "challenges/{slug}/submissions/yourlogin-short-name.patch"
             )),
         ));
     } else {
@@ -885,6 +880,11 @@ const INPLACE_JUDGING: [&str; 6] = [
     "A change that does not become the record is reverted.",
 ];
 
+/// What the two runs on main must do (`pipeline::record`: runs that disagree on clearing the bar
+/// are recorded as `infra_failed`, which sets no record).
+const PAIRING: &str = "A record needs two independent runs on main with fresh seeds, and both must clear the bar. If one clears it and the other does not, the decision is recorded as a failed run and sets no record.";
+const PAIRING_FIXED: &str = "A record needs two independent runs on main, and both must clear the bar. If one clears it and the other does not, the decision is recorded as a failed run and sets no record.";
+
 /// The step that runs twice on main; inputs that are not salted have no seeds to draw.
 const FRESH_SEEDS: &str =
     "On main, two independent runs with fresh seeds score it against the current record.";
@@ -896,10 +896,7 @@ const FIXED_INPUTS: &str =
 /// gitlinks, size cap, Rust token policy)") and `pipeline::gate_checks`. Code in backticks.
 fn gate_rules(c: &Value) -> Vec<String> {
     let slug = str_of(&c["slug"]);
-    let bytes = |k: &str| {
-        c[k].as_u64()
-            .map_or("the cap".to_string(), |n| format!("{n} bytes"))
-    };
+    let bytes = |k: &str| c[k].as_u64().map_or("the cap".to_string(), num::bytes_text);
     if c["submission_mode"] == "patch" {
         vec![
             format!("The pull request adds exactly one file, `challenges/{slug}/submissions/<id>.patch`, and changes nothing else."),
@@ -960,14 +957,21 @@ fn judging_section(c: &Value) -> Html {
     ));
     let j = &c["judging"];
     let mut facts = Html::default();
-    for (term, key) in [
-        ("Statistic", "statistic"),
-        ("Pairing", "pairing"),
-        ("Runner", "runner"),
-    ] {
-        if let Some(v) = j[key].as_str().filter(|v| !v.trim().is_empty()) {
-            facts.push(dl_row(term, untrusted_plain(v)));
-        }
+    if let Some(v) = j["statistic"].as_str().filter(|v| !v.trim().is_empty()) {
+        facts.push(dl_row("Statistic", untrusted_plain(v)));
+    }
+    // What `pipeline::record` does with the two runs; the feed's `bar.pairing` says it in its
+    // own (stable) words.
+    facts.push(dl_row(
+        "Pairing",
+        text(if j["salted_inputs"] == false {
+            PAIRING_FIXED
+        } else {
+            PAIRING
+        }),
+    ));
+    if let Some(v) = j["runner"].as_str().filter(|v| !v.trim().is_empty()) {
+        facts.push(dl_row("Runner", untrusted_plain(v)));
     }
     if let Some(salted) = j["salted_inputs"].as_bool() {
         facts.push(dl_row(
@@ -1028,7 +1032,11 @@ fn not_checked_section(c: &Value, cfg: &SiteConfig) -> Option<Html> {
             ));
         }
     }
-    Some(section("not-checked", "What this does not check", body))
+    Some(section(
+        "not-checked",
+        "What is checked, and what is not",
+        body,
+    ))
 }
 
 /// A `<p class=…>` of repository text, when it is not blank.
@@ -1308,10 +1316,29 @@ fn state_words(state: &str) -> &'static str {
     }
 }
 
-/// `#submissions`: every accepted submission, the baseline first, as the data lists them.
+/// A research submission's outcome (`pages::research_outcomes`) as a badge.
+fn research_outcome(status: &str) -> Html {
+    let (glyph, word, class) = match status {
+        "accepted" => ("▲", "Accepted", "good"),
+        "valid" => ("◌", "Valid, not yet accepted", "wait"),
+        "rejected" => ("✕", "Failed checks", "bad"),
+        "infra_failed" => ("!", "Run failed", "warn"),
+        _ => ("?", "Unrecognised", "plain"),
+    };
+    super::hub::badge((glyph, word, class))
+}
+
+/// `#submissions`: every accepted submission, the baseline first, as the data lists them;
+/// then every submission that was not accepted, with its outcome, so the page without script
+/// lists every attempt.
 fn research_subs_section(c: &Value) -> Html {
     let subs = arr(&c["submissions"]);
-    if subs.is_empty() {
+    let others: Vec<&Value> = arr(&c["outcomes"])
+        .iter()
+        .filter(|o| o["status"] != "accepted")
+        .filter(|o| !subs.iter().any(|s| s["id"] == o["id"]))
+        .collect();
+    if subs.is_empty() && others.is_empty() {
         let p = el(
             "p",
             &[("class", "empty")],
@@ -1321,7 +1348,7 @@ fn research_subs_section(c: &Value) -> Html {
     }
     let dash_or = |s: &str| {
         if s.trim().is_empty() {
-            text("—")
+            text("–")
         } else {
             untrusted(s)
         }
@@ -1347,11 +1374,33 @@ fn research_subs_section(c: &Value) -> Html {
     }));
     let mut table = thead(&["Submission", "Direction", "Novelty", "Accepted", "By"]);
     table.push(el("tbody", &[], rows));
-    section(
-        "submissions",
-        "Accepted submissions",
-        wrapped_table("research-subs", "Accepted submissions", table),
-    )
+    let mut body = if subs.is_empty() {
+        el(
+            "p",
+            &[("class", "empty")],
+            text("No submissions have been accepted yet."),
+        )
+    } else {
+        wrapped_table("research-subs", "Accepted submissions", table)
+    };
+    if !others.is_empty() {
+        let rows = Html::concat(others.iter().map(|o| {
+            let mut tr = el("th", &[("scope", "row")], dash_or(str_of(&o["id"])));
+            tr.push(td(research_outcome(str_of(&o["status"]))));
+            tr.push(td(time_html(str_of(&o["at"]))));
+            tr.push(td(dash_or(str_of(&o["by"]))));
+            el("tr", &[], tr)
+        }));
+        let mut t = thead(&["Submission", "Outcome", "Latest", "By"]);
+        t.push(el("tbody", &[], rows));
+        body.push(el("h3", &[], text("Not accepted")));
+        body.push(wrapped_table(
+            "research-subs",
+            "Submissions not accepted",
+            t,
+        ));
+    }
+    section("submissions", "Submissions", body)
 }
 
 /// `#targets` for a research challenge: each reference point's value on each axis it reports.
@@ -1712,11 +1761,11 @@ mod tests {
                 && board.contains("<bdi>gpt-6</bdi>")
                 && board.contains("<bdi>codex</bdi>")
         );
-        // measured: big numbers with narrow no-break spaces, booleans without a change
+        // measured: big numbers grouped with commas, booleans without a change
         let m = &p[at("id=\"measured\"")..];
-        assert!(m.contains("3<span class=\"grp\">383</span><span class=\"grp\">000</span><span class=\"grp\">000</span>"), "{m}");
+        assert!(m.contains("3,383,000,000"), "{m}");
         assert!(
-            m.contains("<td class=\"num\" role=\"cell\" data-label=\"Baseline\">1852</td><td class=\"num\" role=\"cell\" data-label=\"Record\">1672</td><td class=\"num\" role=\"cell\" data-label=\"Change\">+9.72%</td>"),
+            m.contains("<td class=\"num\" role=\"cell\" data-label=\"Baseline\">1852</td><td class=\"num\" role=\"cell\" data-label=\"Record\">1672</td><td class=\"num\" role=\"cell\" data-label=\"Improvement\">+9.72%</td>"),
             "{m}"
         );
         // mallory's declared parent is shown as text in the lineage; never in an attribute.
@@ -1769,13 +1818,16 @@ mod tests {
             let s = render(&c);
             assert!(s.contains("<p class=\"bar-value\">≥ 1.0100</p>"), "{s}");
             assert!(s.contains("<dt>Baseline</dt>") && !s.contains("<dt>Record</dt>"));
-            assert!(s.contains("No record yet: the baseline is the bar."));
+            assert!(
+                s.contains("No record yet: the first record needs ≥ 1.0100, 1% past the baseline.")
+            );
+            assert!(s.contains("<dd>1% past the baseline</dd>"), "{s}");
             assert!(!s.contains("Held by") && !s.contains("maint"), "{s}");
             assert!(s.contains("No records yet.") && s.contains("no record yet"));
             // measured: the record column is a dash, so is every change; the own metric
             // prints as the bar does
             assert!(
-                s.contains("<th scope=\"row\" role=\"rowheader\">Fee ratio</th><td class=\"num\" role=\"cell\" data-label=\"Baseline\">1.0000</td><td class=\"num\" role=\"cell\" data-label=\"Record\">–</td><td class=\"num\" role=\"cell\" data-label=\"Change\">–</td>"),
+                s.contains("<th scope=\"row\" role=\"rowheader\">Fee ratio</th><td class=\"num\" role=\"cell\" data-label=\"Baseline\">1.0000</td><td class=\"num\" role=\"cell\" data-label=\"Record\">–</td><td class=\"num\" role=\"cell\" data-label=\"Improvement\">–</td>"),
                 "{s}"
             );
             assert!(s.contains("<td class=\"num\" role=\"cell\" data-label=\"Baseline\">1852</td><td class=\"num\" role=\"cell\" data-label=\"Record\">–</td>"));
@@ -1812,10 +1864,10 @@ mod tests {
                                     {"key": "n", "label": "En", "better": "", "unit": ""}]}});
         let s = render(&c);
         assert!(
-            s.contains("<th scope=\"row\" role=\"rowheader\">En</th><td class=\"num\" role=\"cell\" data-label=\"Baseline\">5</td><td class=\"num\" role=\"cell\" data-label=\"Record\">7</td><td class=\"num\" role=\"cell\" data-label=\"Change\">–</td><td role=\"cell\" data-label=\"Better\">–</td>"),
+            s.contains("<th scope=\"row\" role=\"rowheader\">En</th><td class=\"num\" role=\"cell\" data-label=\"Baseline\">5</td><td class=\"num\" role=\"cell\" data-label=\"Record\">7</td><td class=\"num\" role=\"cell\" data-label=\"Improvement\">–</td><td role=\"cell\" data-label=\"Better\">–</td>"),
             "{s}"
         );
-        assert!(s.contains("<td class=\"num\" role=\"cell\" data-label=\"Baseline\">−2.0000</td><td class=\"num\" role=\"cell\" data-label=\"Record\">−3.5000</td><td class=\"num\" role=\"cell\" data-label=\"Change\">+75.00%</td>"), "{s}");
+        assert!(s.contains("<td class=\"num\" role=\"cell\" data-label=\"Baseline\">−2.0000</td><td class=\"num\" role=\"cell\" data-label=\"Record\">−3.5000</td><td class=\"num\" role=\"cell\" data-label=\"Improvement\">+75.00%</td>"), "{s}");
         assert!(
             s.contains("<p class=\"bar-value\">&lt; −3.6000</p>")
                 || s.contains("<p class=\"bar-value\">< −3.6000</p>"),
@@ -1855,15 +1907,11 @@ mod tests {
             "href=\"../g/s/c365181c62898e047ecbeb19f803bac3da8fe6d7.html\"><bdi>c365181</bdi>"
         ));
         assert!(
-            s.contains("<td role=\"cell\" data-label=\"Model\"><span>—</span></td>")
-                || s.contains("<td role=\"cell\" data-label=\"Model\">—</td>"),
+            s.contains("<td role=\"cell\" data-label=\"Model\"><span>–</span></td>")
+                || s.contains("<td role=\"cell\" data-label=\"Model\">–</td>"),
             "{s}"
         );
-        assert!(
-            s.contains("12<span class=\"grp\">345</span><span class=\"grp\">678</span>")
-                && s.contains("&lt;b&gt;")
-                && s.contains("x&lt;y")
-        );
+        assert!(s.contains("12,345,678") && s.contains("&lt;b&gt;") && s.contains("x&lt;y"));
         assert!(!s.contains("<b>"));
     }
 
@@ -1910,8 +1958,13 @@ mod tests {
         assert!(p.contains(
             "gh repo fork Ryun1/cardano-pq-challenges --clone &amp;&amp; cd cardano-pq-challenges"
         ));
-        assert!(p.contains("scripts/get-cb.sh\ncb work aiken-lms"));
-        assert!(p.contains("cb patch aiken-lms --id &lt;your-login&gt;-&lt;name&gt;"));
+        assert!(
+            p.contains("scripts/get-cb.sh\ngit switch -c &quot;$ID&quot;\ncb work aiken-lms"),
+            "{p}"
+        );
+        assert!(p.contains("ID=yourlogin-short-name   # your GitHub login"));
+        assert!(p.contains("cb patch aiken-lms --id &quot;$ID&quot;"));
+        assert!(!p.contains("&lt;your-login&gt;"));
         assert!(
             p.contains("<pre id=\"agent-prompt\">")
                 && p.contains("Read https://ryun1.github.io/cardano-pq-challenges/aiken-lms/agent.md and follow it.")
@@ -2162,8 +2215,25 @@ mod tests {
                 && !s.contains("builds-on-note"),
             "{s}"
         );
+        // The Pairing row is the pipeline's rule, never the maintainer's text.
+        assert!(
+            s.contains(&format!("<dd>{PAIRING_FIXED}</dd>")) && !s.contains("<dd>p</dd>"),
+            "{s}"
+        );
         c["judging"]["salted_inputs"] = true.into();
-        assert!(render(&c).contains("two independent runs with fresh seeds"));
+        let salted = render(&c);
+        assert!(salted.contains("two independent runs with fresh seeds"));
+        assert!(salted.contains(&format!("<dd>{PAIRING}</dd>")), "{salted}");
+        // Closed before any run on main: no "Final record –".
+        let mut never = c.clone();
+        never["state"] = "closed".into();
+        never["baseline"] = Value::Null;
+        never["record"] = Value::Null;
+        let n = render(&never);
+        assert!(
+            n.contains("Closed without a result.") && !n.contains("Final record"),
+            "{n}"
+        );
         assert!(
             !s.contains("id=\"not-checked\"") && !s.contains("id=\"why\""),
             "{s}"

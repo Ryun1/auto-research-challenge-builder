@@ -159,7 +159,7 @@ fn record_lines(c: &Value, closed: bool) -> Html {
         el(
             "strong",
             &[("class", "rec-value")],
-            text(&num::value_text(c, Some(v))),
+            text(&num::minus(&num::value_text(c, Some(v)))),
         )
     };
     let baseline_value = if num::record_is_baseline(c) {
@@ -174,10 +174,10 @@ fn record_lines(c: &Value, closed: bool) -> Html {
             body.push(el(
                 "span",
                 &[("class", "note")],
-                text(if closed {
-                    "No record was set."
+                text(&if closed {
+                    "No record was set.".to_string()
                 } else {
-                    "No record yet: the baseline is the bar."
+                    num::no_record_note(c)
                 }),
             ));
             out.push(line("rec", "Baseline", body));
@@ -296,9 +296,28 @@ fn how(open: &[&Value]) -> Html {
     } else {
         (&[], false)
     };
+    // "with fresh seeds" only when every open challenge it describes salts its inputs (the
+    // challenge page's rule).
+    let fixed = open
+        .iter()
+        .filter(|c| {
+            if steps == PATCH_STEPS {
+                patch(c)
+            } else {
+                inplace(c)
+            }
+        })
+        .any(|c| c["judging"]["salted_inputs"] == false);
     let mut body = Html::default();
     if !steps.is_empty() {
-        let items = steps.iter().map(|s| el("li", &[], text(s)));
+        let items = steps.iter().map(|s| {
+            let s = if fixed {
+                s.replace(" with fresh seeds", "")
+            } else {
+                s.to_string()
+            };
+            el("li", &[], text(&s))
+        });
         body.push(el("ol", &[("class", "steps")], Html::concat(items)));
     }
     if !all {
@@ -362,7 +381,7 @@ fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
             } else {
                 outcome_badge(str_of(&r["stage"]), str_of(&r["status"]))
             },
-            text(&num::value_text(c, r["value"].as_f64())),
+            text(&num::minus(&num::value_text(c, r["value"].as_f64()))),
         ];
         stack_row(
             &[],
@@ -565,6 +584,30 @@ mod tests {
         );
     }
 
+    /// "with fresh seeds" is said only when every challenge the steps describe salts its
+    /// inputs; a challenge of the other mode does not change it.
+    #[test]
+    fn a_hub_with_fixed_inputs_claims_no_fresh_seeds() {
+        let cfg = SiteConfig::default();
+        let salted = |slug: &str, mode: &str, salted: bool| {
+            ch(
+                slug,
+                "open",
+                json!({"submission_mode": mode, "judging": {"salted_inputs": salted}}),
+            )
+        };
+        let h = render(&json!({"challenges": [salted("a", "inplace", true)]}), &cfg);
+        assert!(h.contains("Two runs on main with fresh seeds"), "{h}");
+        let h = render(
+            &json!({"challenges": [salted("a", "inplace", true), salted("b", "inplace", false)]}),
+            &cfg,
+        );
+        assert!(
+            !h.contains("fresh seeds") && h.contains("Two runs on main decide"),
+            "{h}"
+        );
+    }
+
     #[test]
     fn the_hub_reads_with_awkward_data() {
         let cfg = SiteConfig::default();
@@ -574,6 +617,7 @@ mod tests {
             "quiet",
             "open",
             json!({"baseline": {"value": 0.0, "at": "2026-01-02T03:04:05Z"}, "to_beat": 0.0,
+                   "to_beat_strict": true,
                    "record": {"value": 0.0, "by": "Ryun1", "at": "2026-01-02T03:04:05Z",
                               "status": "baseline"},
                    "attempts": [{"stage": "baseline", "status": "baseline", "by": "Ryun1",
@@ -621,20 +665,20 @@ mod tests {
         assert!(h.contains(&format!("</ol>{HOW_NOTE}")));
         // Only a baseline: labelled Baseline, its bar, and no holder (not even the maintainer).
         assert!(h.contains(
-            "<span class=\"label\">Baseline</span> <strong class=\"rec-value\">0</strong> <span class=\"note\">No record yet: the baseline is the bar.</span></p>"
+            "<span class=\"label\">Baseline</span> <strong class=\"rec-value\">0</strong> <span class=\"note\">No record yet: the first record needs &gt; 0.</span></p>"
         ));
         assert!(h.contains(
-            "<span class=\"label\">Baseline</span> <strong class=\"rec-value\">7.0000</strong> <span class=\"note\">No record yet: the baseline is the bar.</span></p>"
+            "<span class=\"label\">Baseline</span> <strong class=\"rec-value\">7.0000</strong> <span class=\"note\">No record yet: the first record needs ≥ 7.0700, 1% past the baseline.</span></p>"
         ));
         assert!(
             !h.contains("Ryun1") && h.matches("held by").count() == 1,
             "{h}"
         );
         assert!(h.contains("No attempts yet · last activity <time datetime=\"2026-01-02T03:04:05Z\">2026-01-02 03:04 UTC</time>"));
-        assert!(h.contains("&gt; 0</strong>") || h.contains("≥ 0</strong>"));
+        assert!(h.contains("&gt; 0</strong>"));
         // A negative record with no holder; an unparsed time is text.
         assert!(
-            h.contains("<strong class=\"rec-value\">-12.5000</strong></p>"),
+            h.contains("<strong class=\"rec-value\">−12.5000</strong></p>"),
             "{h}"
         );
         assert!(h.contains("1 attempt by 1 person · last activity <bdi>t0</bdi>"));
@@ -785,7 +829,7 @@ mod tests {
         assert!(num::record_is_baseline(&data["challenges"][0]));
         let h = std::fs::read_to_string(out.join("index.html")).unwrap();
         assert_eq!(html::dropped_attrs(), 0);
-        assert!(h.contains("<span class=\"label\">Baseline</span> <strong class=\"rec-value\">1.0000</strong> <span class=\"note\">No record yet: the baseline is the bar.</span>"), "{h}");
+        assert!(h.contains("<span class=\"label\">Baseline</span> <strong class=\"rec-value\">1.0000</strong> <span class=\"note\">No record yet: the first record needs ≥ 1.0100, 1% past the baseline.</span>"), "{h}");
         assert!(h.contains("Next record needs"));
         assert!(!h.contains("held by") && !h.contains("<bdi>baseline</bdi>"));
         assert!(h.contains("No attempts yet"));

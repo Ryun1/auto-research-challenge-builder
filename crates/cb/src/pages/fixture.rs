@@ -165,8 +165,8 @@ Make an on-chain check of an LMS (RFC 8554) hash-based signature as cheap as it 
 ";
 
 const PROMPT: &str = "Run `cb work aiken-lms` to get a working copy of the challenge.
-Make the script in `work/aiken-lms/` cheaper while it still verifies every case, and check it with `cb work aiken-lms` again.
-When it is cheaper, write your patch from the `cb work aiken-lms` copy with `cb patch` and open a pull request that adds only that file.
+Make the script in `work/aiken-lms/` cheaper while it still verifies every case.
+When it is cheaper, write your patch with `cb patch`, check it with `cb score aiken-lms --patch` on the file it wrote, and open a pull request that adds only that file.
 ";
 
 const SUBMITTING: &str = "# Submitting to aiken-lms
@@ -866,11 +866,16 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_uses_cb_work_on_every_line() {
+    fn the_prompt_checks_with_cb_score() {
         let p = std::fs::read_to_string(pq_repo().join("challenges").join(SLUG).join("PROMPT.md"))
             .unwrap();
         assert_eq!(p.lines().count(), 3);
-        assert!(p.lines().all(|l| l.contains("cb work aiken-lms")), "{p}");
+        // `cb work` makes the copy; `cb score` checks the patch (a second `cb work` would not).
+        assert_eq!(p.matches("cb work aiken-lms").count(), 1, "{p}");
+        assert!(
+            p.contains("cb score aiken-lms --patch") && !p.contains("again"),
+            "{p}"
+        );
         assert!(p.contains("cheaper") && !p.contains("faster"));
     }
 

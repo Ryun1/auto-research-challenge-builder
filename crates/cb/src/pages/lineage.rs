@@ -74,7 +74,7 @@ fn line(c: &Value, n: &Node, depth: usize, show_parent: bool) -> Html {
     h.push(text(" · "));
     match n.item["by"].as_str().filter(|s| !s.trim().is_empty()) {
         Some(by) => h.push(untrusted(by)),
-        None => h.push(text("—")),
+        None => h.push(text("–")),
     }
     h.push(text(" · "));
     h.push(verdict_badge(n.item["verdict"].as_str().unwrap_or("")));

@@ -97,14 +97,24 @@ fn fixed(v: f64, d: usize) -> String {
     s
 }
 
-/// `v` rounded to a whole number, with `,` between thousands (`en-US`).
+/// `v` rounded to a whole number, with `,` between thousands (`en-US`) from five digits.
 fn grouped(v: f64) -> String {
     let n = v.abs().round();
-    let d = digits(n);
-    let mut out = String::with_capacity(d.len() + d.len() / 3 + 1);
+    let mut out = String::new();
     if v < 0.0 && n != 0.0 {
         out.push('-');
     }
+    out.push_str(&group_digits(&digits(n)));
+    out
+}
+
+/// A run of digits with `,` between thousands when it has five or more (`12,345`, `1234`).
+/// The one grouping style on the site: the same in page text, SVG labels and the briefs.
+fn group_digits(d: &str) -> String {
+    if d.len() < 5 {
+        return d.to_string();
+    }
+    let mut out = String::with_capacity(d.len() + d.len() / 3);
     for (i, c) in d.chars().enumerate() {
         if i > 0 && (d.len() - i).is_multiple_of(3) {
             out.push(',');
@@ -112,6 +122,18 @@ fn grouped(v: f64) -> String {
         out.push(c);
     }
     out
+}
+
+/// A byte count as `262,144 bytes (256 KiB)`; the KiB or MiB part only for an exact multiple.
+pub(crate) fn bytes_text(n: u64) -> String {
+    let unit = if n >= 1 << 20 && n.is_multiple_of(1 << 20) {
+        format!(" ({} MiB)", n >> 20)
+    } else if n >= 1 << 10 && n.is_multiple_of(1 << 10) {
+        format!(" ({} KiB)", n >> 10)
+    } else {
+        String::new()
+    };
+    format!("{} bytes{unit}", group_digits(&n.to_string()))
 }
 
 fn render(v: f64, l: Layout) -> String {
@@ -231,6 +253,51 @@ pub(crate) fn step_frac(bips: u64) -> f64 {
 /// when the numbers overflow.
 pub(crate) fn bar_for(maximise: bool, record: f64, bips: u64) -> Option<(f64, bool)> {
     crate::pipeline::unpaired_bar(record, step_frac(bips), maximise)
+}
+
+/// The step in percent: `1%`, `2.5%`; None when it is 0.
+pub(crate) fn step_pct(bips: u64) -> Option<String> {
+    if bips == 0 {
+        return None;
+    }
+    let pct = format!("{:.2}", bips as f64 / 100.0);
+    Some(format!(
+        "{}%",
+        pct.trim_end_matches('0').trim_end_matches('.')
+    ))
+}
+
+/// `Minimum step`: `1% past the record`, or `… past the baseline` while the baseline is the
+/// standing value; `any improvement` with no step.
+pub(crate) fn min_step(c: &Value) -> String {
+    let past = if record_is_baseline(c) {
+        "the baseline"
+    } else {
+        "the record"
+    };
+    match step_pct(c["min_improvement_bips"].as_u64().unwrap_or(0)) {
+        Some(pct) => format!("{pct} past {past}"),
+        None => "any improvement".into(),
+    }
+}
+
+/// Said while the baseline is the standing value (page and hub): `No record yet: the first
+/// record needs ≥ 1.0100, 1% past the baseline.`, with no step part when there is none and no
+/// bar part when there is no bar.
+pub(crate) fn no_record_note(c: &Value) -> String {
+    let Some(bar) = target_text(c) else {
+        return "No record yet.".into();
+    };
+    let step = challenge_bar(c)
+        .filter(|b| !b.1)
+        .and(step_pct(c["min_improvement_bips"].as_u64().unwrap_or(0)));
+    match step {
+        Some(pct) => format!(
+            "No record yet: the first record needs {}, {pct} past the baseline.",
+            minus(&bar)
+        ),
+        None => format!("No record yet: the first record needs {}.", minus(&bar)),
+    }
 }
 
 /// What a paired promotion's runs had to measure against the record, with step `bips`: `at
@@ -361,8 +428,8 @@ pub(crate) fn change_text(v: f64, base: f64, higher_better: bool) -> String {
 
 /// A measured value (`runs[].metrics`): whole numbers as they are (`1852`), fractions at up to
 /// 4 decimals (5 significant digits below 1) with trailing zeros dropped, U+2212 for minus,
-/// U+202F between thousands from 1e6 (`3 383 000 000`), scientific below 1e-9 and from
-/// 1e15; `–` when not finite.
+/// whole from 1e6, `,` between thousands from five digits (`3,383,000,000`, `615,000`),
+/// scientific below 1e-9 and from 1e15; `–` when not finite.
 pub(crate) fn measure_text(v: f64) -> String {
     if !v.is_finite() {
         return "–".into();
@@ -372,7 +439,7 @@ pub(crate) fn measure_text(v: f64) -> String {
         return minus(&format!("{v:.3e}"));
     }
     if a >= 1e6 {
-        return minus(&grouped(v).replace(',', "\u{202F}"));
+        return minus(&grouped(v));
     }
     // At least 4 decimals; below 1, enough for 5 significant digits.
     let d = if a > 0.0 && a < 1.0 {
@@ -380,34 +447,16 @@ pub(crate) fn measure_text(v: f64) -> String {
     } else {
         4
     };
-    minus(&render(v, Layout::Sig(d)))
+    let s = render(v, Layout::Sig(d));
+    // The whole part grouped as `grouped` does (`12,345.5`).
+    let (sign, rest) = s.split_at(usize::from(s.starts_with('-')));
+    let (whole, frac) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
+    minus(&format!("{sign}{}{frac}", group_digits(whole)))
 }
 
-/// `measure_text` for a page: the digit groups of a large number are `<span class="grp">`s
-/// that style.css sets apart by `.3ch` (about a third of a condensed digit), instead of
-/// U+202F, which Instrument Sans lacks (browsers then synthesise half a space: about a pixel).
-/// The text itself is plain digits (`3383000000`), so it copies as a number. The groups are
-/// separate text runs, which a screen reader may read one by one, so they are `aria-hidden`
-/// and the number is read from a visually hidden copy (`.vh`, which is not selected or
-/// copied). A grouped number is one
-/// `<span>`, so a grid cell (a stacked table's) lays it out whole.
+/// `measure_text` for a page, as text: grouped with `,` like every other number on it.
 pub(crate) fn measure_html(v: f64) -> super::html::Html {
-    use super::html::{el, text};
-    let t = measure_text(v);
-    let mut parts = t.split('\u{202F}');
-    let mut h = text(parts.next().unwrap_or(""));
-    let mut grouped = false;
-    for g in parts {
-        h.push(el("span", &[("class", "grp")], text(g)));
-        grouped = true;
-    }
-    if grouped {
-        let mut whole = el("span", &[("class", "vh")], text(&t.replace('\u{202F}', "")));
-        whole.push(el("span", &[("aria-hidden", "true")], h));
-        el("span", &[], whole)
-    } else {
-        h
-    }
+    super::html::text(&measure_text(v))
 }
 
 /// A printed number with U+2212 for each ASCII minus, as the pages print negatives
@@ -735,11 +784,11 @@ mod tests {
     fn bars_above_a_thousand_round_away_from_the_record() {
         assert_eq!(
             target_text(&ch("minimise", "cycles", 4950.99)).as_deref(),
-            Some("≤ 4,950")
+            Some("≤ 4950")
         );
         assert_eq!(
             target_text(&ch("maximise", "cycles", 1234.4)).as_deref(),
-            Some("≥ 1,235")
+            Some("≥ 1235")
         );
         // Below a thousand, at the challenge's decimals; a value already on the bar stays.
         assert_eq!(
@@ -772,14 +821,16 @@ mod tests {
         assert_eq!(t(&four, -0.0), "0.0000");
         assert_eq!(t(&whole, -0.0), "0");
         // Halves away from zero.
-        assert_eq!(t(&whole, -1234.5), "-1,235");
-        assert_eq!(t(&whole, 1234.5), "1,235");
+        // Grouped from five digits: four stay whole.
+        assert_eq!(t(&whole, -1234.5), "-1235");
+        assert_eq!(t(&whole, 1234.5), "1235");
+        assert_eq!(t(&whole, 12345.4), "12,345");
         assert_eq!(t(&four, 0.00005), "0.00005"); // under one step of 4 decimals: never "0.0000"
         assert_eq!(t(&four, -1.00005), "-1.0001");
         // Fractional at 0 decimals: 5 significant digits.
         assert_eq!(t(&whole, 1.5), "1.5");
         assert_eq!(t(&whole, 2.36363636), "2.3636");
-        assert_eq!(t(&whole, 1234.56), "1,235");
+        assert_eq!(t(&whole, 1234.56), "1235");
         assert_eq!(t(&whole, 3_383_000_000.0), "3,383,000,000");
         // Bounded at both ends.
         assert_eq!(t(&whole, 1e300), "1.000e300");
@@ -855,9 +906,12 @@ mod tests {
             (1.20005, "1.2001"),
             (0.5, "0.5"),
             (0.000123456, "0.00012346"),
-            (999_999.0, "999999"),
-            (3_383_000_000.0, "3\u{202F}383\u{202F}000\u{202F}000"),
-            (-2_500_000.4, "\u{2212}2\u{202F}500\u{202F}000"),
+            (9_999.5, "9999.5"),
+            (12_345.25, "12,345.25"),
+            (999_999.0, "999,999"),
+            (3_383_000_000.0, "3,383,000,000"),
+            (-2_500_000.4, "\u{2212}2,500,000"),
+            (-12_345.5, "\u{2212}12,345.5"),
             (-0.25, "\u{2212}0.25"),
             (0.0, "0"),
             (-0.0, "0"),
@@ -868,15 +922,12 @@ mod tests {
         ] {
             assert_eq!(measure_text(v), t, "{v}");
         }
-        // On a page the groups are spans and the text is plain digits.
-        assert_eq!(
-            measure_html(3_383_000_000.0).as_str(),
-            "<span><span class=\"vh\">3383000000</span><span aria-hidden=\"true\">3<span class=\"grp\">383</span><span class=\"grp\">000</span><span class=\"grp\">000</span></span></span>"
-        );
-        assert_eq!(
-            measure_html(-2_500_000.4).as_str(),
-            "<span><span class=\"vh\">\u{2212}2500000</span><span aria-hidden=\"true\">\u{2212}2<span class=\"grp\">500</span><span class=\"grp\">000</span></span></span>"
-        );
+        // On a page: the same text, one grouping style everywhere.
+        assert_eq!(measure_html(3_383_000_000.0).as_str(), "3,383,000,000");
+        assert_eq!(bytes_text(262_144), "262,144 bytes (256 KiB)");
+        assert_eq!(bytes_text(1 << 20), "1,048,576 bytes (1 MiB)");
+        assert_eq!(bytes_text(64), "64 bytes");
+        assert_eq!(bytes_text(1000), "1000 bytes");
         assert_eq!(measure_html(1852.0).as_str(), "1852");
         assert_eq!(measure_html(f64::NAN).as_str(), "–");
     }

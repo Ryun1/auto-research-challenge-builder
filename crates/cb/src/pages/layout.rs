@@ -86,8 +86,12 @@ fn head(cfg: &SiteConfig, title: &str, description: &str, extra: Html) -> Html {
     )
 }
 
-/// `<nav aria-label="Breadcrumb">`: an ordered list, the current page last.
+/// `<nav aria-label="Breadcrumb">`: an ordered list, the current page last. Nothing for a
+/// trail of one (the hub): it would only repeat the page's title.
 fn breadcrumb(crumbs: &[(String, Option<Href>)]) -> Html {
+    if crumbs.len() < 2 {
+        return Html::default();
+    }
     let items = crumbs.iter().enumerate().map(|(i, (label, href))| {
         let body = if i + 1 == crumbs.len() {
             el("span", &[("aria-current", "page")], untrusted(label))
@@ -161,7 +165,7 @@ fn body_parts(
                     ("type", "button"),
                     ("class", "theme"),
                     ("hidden", ""),
-                    ("aria-label", "Switch light or dark theme"),
+                    ("aria-label", "Theme: switch light or dark"),
                 ],
                 text("Theme"),
             ),
@@ -744,7 +748,9 @@ const GLYPHS: &[char] = &['◆', '▲', '△', '◌', '●', '✕', '!', '?'];
 ///   never as visible text at the start of a `span.out`;
 /// - `<html lang="en">`; a `<title>` that is the site title (the header's `.site-title`), or
 ///   names the page and then ends `: <site title>`;
-/// - no `tabindex` above 0, no `autofocus`, no `<noscript>`.
+/// - no `tabindex` above 0, no `autofocus`, no `<noscript>`;
+/// - every `role="region"` has a name (`aria-label`, or `aria-labelledby` an element with
+///   text), and no two regions on a page share one.
 #[cfg(test)]
 pub(crate) fn structure_problems(html: &str) -> Vec<String> {
     let toks = match tokens(html) {
@@ -777,9 +783,17 @@ pub(crate) fn structure_problems(html: &str) -> Vec<String> {
     let (mut h1, mut level, mut main, mut skip, mut lang) = (0, 0, false, false, false);
     let (mut title, mut site_title) = (None, None);
     let (mut labels, mut controls) = (Vec::new(), Vec::new());
+    // (aria-label, aria-labelledby) of each region; the text of each element with an id.
+    let (mut regions, mut ids) = (Vec::new(), std::collections::HashMap::new());
     for (i, t) in toks.iter().enumerate() {
         let Tok::Open(tag, attrs) = t else { continue };
         let attr = |k: &str| get(attrs, k);
+        if let Some(id) = attr("id") {
+            ids.insert(id, text_of(i, tag));
+        }
+        if attr("role").as_deref() == Some("region") {
+            regions.push((attr("aria-label"), attr("aria-labelledby")));
+        }
         if let Some(n) = tag
             .strip_prefix('h')
             .and_then(|d| d.parse::<u32>().ok())
@@ -894,6 +908,18 @@ pub(crate) fn structure_problems(html: &str) -> Vec<String> {
             p.push(format!("<{tag} id={id:?}> without a <label for>"));
         }
     }
+    let mut names: Vec<String> = Vec::new();
+    for (label, by) in regions {
+        let name = label
+            .or_else(|| by.and_then(|id| ids.get(&id).cloned()))
+            .map(|n| n.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|n| !n.is_empty());
+        match name {
+            None => p.push("a region without a name".into()),
+            Some(n) if names.contains(&n) => p.push(format!("two regions named {n:?}")),
+            Some(n) => names.push(n),
+        }
+    }
     match (title, site_title) {
         (Some(t), Some(s)) => {
             let page = t.strip_suffix(&format!(": {s}"));
@@ -937,6 +963,7 @@ mod tests {
             "<span class=\"out out-bad\"><span aria-hidden=\"true\">✕</span> Failed checks</span>",
             "<span class=\"out out-wait\">this challenge</span>",
             "<pre tabindex=\"0\">x</pre>",
+            "<div role=\"region\" aria-label=\"A\"></div><div role=\"region\" aria-labelledby=\"c\"><table><caption id=\"c\">B <time>1</time></caption></table></div>",
             // Participant text, escaped: never markup.
             "<p>&lt;table&gt;&lt;h3&gt;&lt;button&gt;&lt;noscript&gt;&lt;svg&gt; tabindex=\"9\"</p>",
             "<script type=\"application/json\">{\"x\":\"<h4><table><button>\"}</script>",
@@ -972,6 +999,17 @@ mod tests {
             ),
             ("<form class=\"filters\"></form>", "shown without a script"),
             ("<select id=\"f\"></select>", "without a <label for>"),
+            ("<div role=\"region\"></div>", "a region without a name"),
+            ("<div role=\"region\" aria-label=\" \"></div>", "a region without a name"),
+            ("<div role=\"region\" aria-labelledby=\"nope\"></div>", "a region without a name"),
+            (
+                "<div role=\"region\" aria-label=\"Runs\"></div><div role=\"region\" aria-label=\"Runs\"></div>",
+                "two regions named \"Runs\"",
+            ),
+            (
+                "<div role=\"region\" aria-label=\"X\"></div><div role=\"region\" aria-labelledby=\"c\"><table><caption id=\"c\">X</caption></table></div>",
+                "two regions named \"X\"",
+            ),
             (
                 "<label for=\"g\">G</label><input id=\"f\">",
                 "without a <label for>",
@@ -1322,13 +1360,15 @@ mod tests {
                 "<meta name=\"description\"",
                 "<title>",
                 "<a href=\"#main\" class=\"skip\">Skip to content</a>",
-                "<nav aria-label=\"Breadcrumb\"",
                 "<main id=\"main\" tabindex=\"-1\">",
                 "<time datetime=\"2026-12-05T00:00:00Z\">",
                 "<footer",
             ] {
                 assert!(t.contains(need), "{name}: {need}");
             }
+            // A breadcrumb on every page but the hub, where it would be one item.
+            let hub = f == out.join("index.html");
+            assert_eq!(t.contains("<nav aria-label=\"Breadcrumb\""), !hub, "{name}");
             for (i, _) in t.match_indices("://") {
                 let from = t[..i].rfind('"').unwrap();
                 let url = &t[from + 1..];
