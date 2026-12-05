@@ -25,7 +25,7 @@ use serde_json::Value;
 const SEE_PAGE: &str = "(see the page)";
 
 /// A GitHub login: `^[A-Za-z0-9-]{1,39}$`.
-fn login(v: &Value) -> Option<&str> {
+pub(crate) fn login(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| {
         (1..=39).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     })

@@ -368,10 +368,6 @@ pub(crate) fn term(title: &str, lines: &[(&'static str, String)], typed: bool) -
 }
 
 /// The People page's crown.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pages draw the art from the next change on")
-)]
 pub(crate) const CROWN: &str = "    ·      ✦      ·
    /\\     /\\     /\\
   /  \\   /  \\   /  \\

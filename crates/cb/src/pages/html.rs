@@ -892,7 +892,6 @@ impl Href {
     }
 
     /// `^[A-Za-z0-9-]{1,39}$`
-    #[allow(dead_code)] // wired in Task 10
     pub fn user(login: &str) -> Option<Href> {
         ((1..=39).contains(&login.len())
             && login

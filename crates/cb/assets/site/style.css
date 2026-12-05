@@ -246,6 +246,13 @@ tr.soon td, tr.soon .name { color: var(--dim); }
 .pill.claim { background: color-mix(in srgb, var(--accent) 12%, var(--card)); color: var(--accent); }
 .pill.rej { background: color-mix(in srgb, var(--red) 12%, var(--card)); color: var(--red); }
 main > #new { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: var(--s3) var(--s4); }
+/* People: the crown in the hero, the invitation under the standings */
+.asciiart {
+  font: 20px/1.2 var(--mono); color: var(--bar); white-space: pre; margin: 0; text-align: left;
+  background: none; border: 0; padding: 0; overflow: visible;
+  text-shadow: 0 0 18px color-mix(in srgb, var(--bar) 40%, transparent);
+}
+.invite { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: var(--s3) var(--s4); margin-top: var(--s3); }
 @media (max-width: 880px) {
   main > .hero { grid-template-columns: minmax(0, 1fr); }
   .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }

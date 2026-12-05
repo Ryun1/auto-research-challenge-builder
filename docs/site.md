@@ -37,7 +37,7 @@ For the test fixture (one patch-mode challenge, `aiken-lms`), the output is:
   agent.md                       the brief for coding agents: every challenge
   challenges.json                the data the pages are rendered from
   state.json                     a placeholder (see below)
-  people/index.html              People (the shell only, for now)
+  people/index.html              People: everyone who has entered, and the record holders
   how/index.html                 How it works: how entries are scored, and why it is safe
   join/index.html                Bring your agent (the shell only, for now)
   assets/
@@ -403,8 +403,8 @@ site title as plain text (`p.foottitle`); then, when the repository is public,
 the Licence and Repository links, the "Data: challenges.json" link and the
 build time.
 
-People and Bring your agent are, for now, the shell around their title and a
-link back to the hub. A challenge whose slug is `people`, `how` or
+Bring your agent is, for now, the shell around its title and a link back to
+the hub. A challenge whose slug is `people`, `how` or
 `join` (or `assets`, `feeds`, `diffs`) gets no page.
 
 `404.html` differs only in the menu: it has a plain Challenges link to the hub
@@ -683,6 +683,43 @@ it as `h4`s (`#<section>-<slug>`); the inputs heading of each follows that
 challenge's own inputs. A section with nothing to say is left out, and the
 count of correctness cases (which links to the test-group table) counts only
 `[[checks]]` with a group, the table's rows.
+
+### People
+
+`people/index.html` (`pages/people.rs`): a hero ("People", the `<h1>` "9 people
+have taken part." (or "1 person has", or "No one has taken part yet."), a lede
+on what the ♛ crown means, and `art::CROWN` as `pre.asciiart`, hidden from
+screen readers, over a wire mesh), then `#standings`, "Standings": one table
+(`table.people`) across every listed challenge, a row per person, sorted by
+records, then entries, then who joined first, then login.
+
+- **Who**: the login, linked to its GitHub profile, and for each challenge
+  (not research) whose current record they hold, "Holds the <name> record ♛"
+  (`span.crown`, the challenge's `display.name`). A former holder keeps the
+  records but not the crown.
+- **Records**: their promotions on main that set a record (`promoted`), the
+  beaten ones included.
+- **Entries**: distinct entries: a submission id counts once however many
+  results rows it has (a pull request run and its promotion, a re-run); a row
+  without one counts on its own.
+- **Best**: their best record, on the challenge where it beats the baseline by
+  the most in that challenge's direction, with the challenge's name below.
+- **AI models used**: the distinct `model` of their entries (from `cb submit
+  --model`), sorted, each cut to 60 characters, at most five and then "and N
+  more".
+- **Joined**: the day of their first entry (UTC).
+
+A person is a login that passes the agent briefs' rule
+(`^[A-Za-z0-9-]{1,39}$`, `brief::login`). The baseline's row is no one's, and
+an entry whose `by` fails the rule counts for no one: it is not listed, and a
+record holder whose login fails it wears no crown. Logins and models are
+printed through `untrusted` (escaped, invisible characters dropped, in a
+`<bdi>`).
+
+With fewer than five people, `p.invite` follows: "There's plenty of room on
+the first board. Bring your agent →" (`join/index.html`). When no challenge
+that is not research has a record beyond its baseline, the hero adds "No one
+has beaten the starting program yet." and nobody is crowned.
 
 ### Numbers
 

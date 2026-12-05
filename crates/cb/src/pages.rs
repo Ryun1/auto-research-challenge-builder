@@ -46,6 +46,7 @@ mod hub;
 mod judging;
 mod layout;
 mod num;
+mod people;
 #[cfg(test)]
 mod script_check;
 
@@ -1198,6 +1199,8 @@ pub fn write(
     }
     std::fs::create_dir_all(out.join("how")).map_err(|e| format!("how: {e}"))?;
     w("how/index.html", &how_doc(&data, &cfg, generated_at))?;
+    std::fs::create_dir_all(out.join("people")).map_err(|e| format!("people: {e}"))?;
+    w("people/index.html", &people_doc(&data, &cfg, generated_at))?;
     w("404.html", &layout::not_found(&cfg, &base, generated_at))?;
     w("index.html", &hub_page(&data, &cfg, generated_at))?;
     // A restricted attribute whose value failed its rule was left out: the page is still
@@ -1227,9 +1230,9 @@ fn title_of(c: &Value) -> &str {
 }
 
 /// The pages the header links besides the hub and the challenges: `<dir>/index.html` and its
-/// title. Each is the shell around its title only until its own change writes its body (People,
-/// Bring your agent).
-const SHELL_PAGES: [(&str, &str); 2] = [("people", "People"), ("join", "Bring your agent")];
+/// title. Each is the shell around its title only until its own change writes its body (Bring
+/// your agent).
+const SHELL_PAGES: [(&str, &str); 1] = [("join", "Bring your agent")];
 
 /// One of `SHELL_PAGES`: the shell, its title and a pointer back to the hub.
 fn shell_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str, title: &str) -> String {
@@ -1261,6 +1264,26 @@ fn shell_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str, title:
             generated_at: generated_at.to_string(),
         },
         main,
+    )
+}
+
+/// People, `people/index.html`: its `<main>` is `people::people_page`.
+fn people_doc(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
+    let menu = layout::menu_items(data, cfg, 1);
+    let challenges = data["challenges"].as_array().map_or(&[][..], Vec::as_slice);
+    layout::page(
+        &layout::Shell {
+            cfg,
+            menu: &menu,
+            depth: 1,
+            title: people::TITLE.to_string(),
+            description: Some(people::DESCRIPTION.to_string()),
+            scripts: &[],
+            data: None,
+            alternates: Vec::new(),
+            generated_at: generated_at.to_string(),
+        },
+        people::people_page(challenges, cfg),
     )
 }
 
@@ -1651,7 +1674,7 @@ mod tests {
         // Classes a page carries without a rule of their own: script hooks (a script finds
         // the element by them) and names that say what an element is where the look comes
         // from its other class or its element. Each must still be written and still unstyled.
-        const NAMES: [&str; 17] = [
+        const NAMES: [&str; 18] = [
             // enhance.js: the theme button, <html>, the open-PR list
             "theme",
             "js",
@@ -1669,6 +1692,7 @@ mod tests {
             "research-subs",
             "challenges",
             "activity",
+            "people",
             // a paragraph's role: p's own measure
             "enter-lead",
             "agent-lead",
