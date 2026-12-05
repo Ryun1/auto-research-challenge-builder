@@ -1,5 +1,6 @@
 //! `cb feed` (PLAN.md §5): per-challenge JSON the toolkit reads natively,
-//! plus the public status site (`pages`).
+//! plus the public status site (`pages`): a hub, a page per challenge and per
+//! submission, agent briefs and diffs, described in `docs/site.md`.
 //!
 //! The feed carries the toolkit `Snapshot` fields (auto-research-toolkit
 //! src/autoresearch/challenge.py) so its `builder` source is a field mapping,
@@ -156,11 +157,7 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
     forbidden.sort();
     forbidden.push(".github/**".into());
     let bips = spec.objective.min_improvement_bips;
-    let statistic = match (spec.challenge.kit.as_deref(), spec.challenge.family.as_str()) {
-        (Some("rust"), _) => "callgrind instruction ratio vs frozen reference; paired wall-time guard (mirrored blocks, rel-MAD)",
-        (_, "math") => "exact: certificate checked as data",
-        _ => "the challenge's score command",
-    };
+    let statistic = statistic(&spec);
     Ok(json!({
         "feed_schema_version": FEED_SCHEMA_VERSION,
         "source": "builder",
@@ -177,7 +174,7 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
             "metric": spec.objective.expr,
             "min_improvement_bips": bips,
             "statistic": statistic,
-            "pairing": "two independent runs on main must both clear the bar, or both miss it",
+            "pairing": PAIRING,
             "baseline": baseline,
         },
         "policy": {
@@ -201,6 +198,20 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
     }))
 }
 
+/// The feed's `bar.pairing`, also shown on the challenge page.
+pub(crate) const PAIRING: &str =
+    "two independent runs on main must both clear the bar, or both miss it";
+
+/// The feed's `bar.statistic`: how a challenge's score is computed, by kit and family. Also
+/// shown on the challenge page (`pages::challenge`'s `judging`).
+pub(crate) fn statistic(spec: &crate::challenge::Spec) -> &'static str {
+    match (spec.challenge.kit.as_deref(), spec.challenge.family.as_str()) {
+        (Some("rust"), _) => "callgrind instruction ratio vs frozen reference; paired wall-time guard (mirrored blocks, rel-MAD)",
+        (_, "math") => "exact: certificate checked as data",
+        _ => "the challenge's score command",
+    }
+}
+
 /// Writes `<out>/feeds/<slug>.json` for every challenge with results, and the
 /// status site (`pages`) covering every challenge. `base_url` is where `<out>`
 /// is served.
@@ -217,17 +228,21 @@ pub fn build(
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
     slugs.sort();
+    // Checked before anything is written; `pages::write` takes the same value. A usable URL
+    // comes back with its trailing slashes dropped, as the feed URLs always had them.
+    let base = crate::pages::base_url(base_url)?;
+    crate::pages::out_ok(root, out)?;
     std::fs::create_dir_all(out.join("feeds")).map_err(|e| e.to_string())?;
     let mut feeds = Vec::new();
     for slug in &slugs {
-        let url = format!("{}/feeds/{slug}.json", base_url.trim_end_matches('/'));
+        let url = format!("{base}/feeds/{slug}.json");
         let f = feed(root, slug, &url, generated_at)?;
         let path = out.join("feeds").join(format!("{slug}.json"));
         std::fs::write(&path, serde_json::to_string_pretty(&f).unwrap() + "\n")
             .map_err(|e| format!("{}: {e}", path.display()))?;
         feeds.push(f);
     }
-    crate::pages::write(root, out, &slugs, generated_at)?;
+    crate::pages::write(root, out, &slugs, generated_at, &base)?;
     Ok(slugs)
 }
 
@@ -326,7 +341,7 @@ mod tests {
         let out = crate::paths::scratch("feed-out");
         assert_eq!(build(&root, &out, "https://x", "t").unwrap(), vec!["toy"]);
         let html = std::fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(html.contains("alice") && html.contains("assets/app.js"));
+        assert!(html.contains("alice") && html.contains("assets/style.css"));
         assert!(out.join("assets/style.css").exists());
         let site: Value =
             serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
@@ -458,5 +473,22 @@ mod tests {
                 .any(|p| p.as_str().unwrap().contains("submissions")),
             "{forbidden:?}"
         );
+    }
+
+    #[test]
+    fn an_unusable_base_url_fails_before_anything_is_written() {
+        let dir = crate::pipeline::tests::repo();
+        let root = dir.join("challenges");
+        crate::pipeline::tests::record_baseline(&root);
+        let out = crate::paths::scratch("feed-bad-base");
+        let e = build(&root, &out, "localhost:8000", "t").unwrap_err();
+        assert!(e.contains("--base-url"), "{e}");
+        assert!(!out.exists());
+        // A trailing slash makes the same feed URL as before.
+        build(&root, &out, "https://x/", "t").unwrap();
+        let f: Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("feeds/toy.json")).unwrap())
+                .unwrap();
+        assert_eq!(f["url"], "https://x/feeds/toy.json");
     }
 }

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// `promotion`-stage `infra_failed` entries after which an undecided patch is stuck.
-const STUCK_AFTER: usize = 3;
+pub(crate) const STUCK_AFTER: usize = 3;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Pending {

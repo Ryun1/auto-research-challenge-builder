@@ -842,6 +842,25 @@ fn check_patch_runs(
     Ok(())
 }
 
+/// The bar an unpaired value must clear against the record `rec` with step `m`, by the rule
+/// `record`'s `clears` applies (maximise: `x > rec && x >= rec * (1 + m)`; minimise mirrored):
+/// the threshold, and whether reaching it exactly falls short (strict). When the step term lies
+/// on the near side of the record (a record at or below zero, or a step of 0), the record
+/// itself decides, strictly. None when either number is not finite. The status site states the
+/// bar from this, so the page and the pipeline cannot disagree.
+pub(crate) fn unpaired_bar(rec: f64, m: f64, maximise: bool) -> Option<(f64, bool)> {
+    let t = if maximise {
+        rec * (1.0 + m)
+    } else {
+        rec * (1.0 - m)
+    };
+    if !rec.is_finite() || !t.is_finite() {
+        return None;
+    }
+    let past = if maximise { t > rec } else { t < rec };
+    Some(if past { (t, false) } else { (rec, true) })
+}
+
 /// Decides and appends one attempt. `runs` are score outputs: two independent
 /// runs for promotion and baseline, one claim for a PR.
 pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Value, String> {
@@ -1006,6 +1025,8 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
         "slug": slug, "commit": a.commit, "by": a.by, "model": a.model,
         "expr": spec.objective.expr, "value": if values.iter().all(Option::is_some) { json!(mean) } else { Value::Null },
         "record_before": record_value,
+        // The step this entry was decided with: the spec's, which may change later.
+        "min_improvement_bips": spec.objective.min_improvement_bips,
         "runs": runs.iter().map(|r| json!({"seed": r["seed"], "host": r["host"], "host_policy": r["host_policy"], "value": r["value"], "status": r["status"],
                                            "metrics": r["metrics"], "sandboxed": r["sandboxed"], "paired": r["paired"],
                                            // which inputs were scored (e.g. a fresh pool's provenance)
@@ -1412,6 +1433,55 @@ pub(crate) mod tests {
         assert_eq!(e["status"], "promoted", "{e}");
         assert!(e["reason"].as_str().unwrap().contains("same samples"));
         assert_eq!(e["runs"][0]["paired"]["ratio"], json!(1.2));
+    }
+
+    /// Each entry keeps the step it was decided with, whatever the spec says later.
+    #[test]
+    fn an_entry_records_the_step_it_was_decided_with() {
+        let dir = repo();
+        let root = dir.join("challenges");
+        let at = Attempt {
+            stage: "baseline",
+            commit: "c0",
+            by: "b",
+            model: "",
+            at: "t",
+            submission: None,
+            meta: None,
+        };
+        let v = |x: f64| json!({"slug": "toy", "status": "valid", "value": x});
+        let e = record(&root, "toy", &[v(50.0), v(50.0)], &at).unwrap();
+        assert_eq!(e["min_improvement_bips"], 100, "{e}");
+        let toml = root.join("toy/challenge.toml");
+        let spec = std::fs::read_to_string(&toml).unwrap();
+        assert!(spec.contains("min_improvement_bips = 100"));
+        std::fs::write(
+            &toml,
+            spec.replacen(
+                "min_improvement_bips = 100",
+                "min_improvement_bips = 250",
+                1,
+            ),
+        )
+        .unwrap();
+        let p = Attempt {
+            stage: "promotion",
+            commit: "c1",
+            ..at
+        };
+        let e = record(&root, "toy", &[v(60.0), v(60.0)], &p).unwrap();
+        assert_eq!(
+            (e["status"].as_str(), e["min_improvement_bips"].as_u64()),
+            (Some("promoted"), Some(250)),
+            "{e}"
+        );
+        let all = read_results(&root, "toy").unwrap();
+        assert_eq!(
+            all.iter()
+                .map(|e| e["min_improvement_bips"].as_u64())
+                .collect::<Vec<_>>(),
+            [Some(100), Some(250)]
+        );
     }
 
     /// A bench that prints `{"error": …}` without `"infra": true` blames the

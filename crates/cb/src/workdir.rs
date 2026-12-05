@@ -148,7 +148,7 @@ pub fn write_patch_listed(
     let out = c.dir.join("submissions").join(format!("{}.patch", a.id));
     if std::fs::symlink_metadata(&out).is_ok() {
         return Err(format!(
-            "{} already exists; choose another --id",
+            "{} already exists; delete it to write it again, or choose another --id",
             out.display()
         ));
     }

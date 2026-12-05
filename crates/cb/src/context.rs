@@ -40,6 +40,9 @@ pub struct Context {
     /// Quantified effects of an improvement.
     #[serde(default)]
     pub value_levers: Vec<Lever>,
+    /// Names for the challenge's extra measured values, for the site.
+    #[serde(default)]
+    pub metrics: Vec<MetricLabel>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,6 +78,34 @@ pub struct Lever {
     pub source: String,
     #[serde(default)]
     pub is_estimate: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricLabel {
+    /// The key in a run's `metrics`, `[a-z][a-z0-9_]{0,39}`.
+    pub key: String,
+    /// What it measures, e.g. "Script size".
+    pub label: String,
+    /// e.g. "bytes"; empty when unitless.
+    #[serde(default)]
+    pub unit: String,
+    /// "higher", "lower", or empty when neither is better.
+    #[serde(default)]
+    pub better: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+const MAX_UNIT: usize = 40;
+
+/// `[a-z][a-z0-9_]{0,39}`
+fn is_metric_key(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=40).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
 }
 
 fn text(p: &mut Vec<String>, field: &str, v: &str, max: usize, required: bool) {
@@ -152,6 +183,21 @@ impl Context {
             text(&mut p, &f("statement"), &l.statement, MAX_TEXT, true);
             text(&mut p, &f("quantity"), &l.quantity, MAX_LINE, true);
             text(&mut p, &f("source"), &l.source, MAX_TEXT, true);
+        }
+        items(&mut p, "metrics", &c.metrics);
+        for (i, m) in c.metrics.iter().enumerate() {
+            let f = |k: &str| format!("metrics[{i}].{k}");
+            if !is_metric_key(&m.key) {
+                p.push(format!("{}: [a-z][a-z0-9_]{{0,39}}", f("key")));
+            } else if c.metrics[..i].iter().any(|o| o.key == m.key) {
+                p.push(format!("{}: duplicate key {}", f("key"), m.key));
+            }
+            text(&mut p, &f("label"), &m.label, MAX_LINE, true);
+            text(&mut p, &f("unit"), &m.unit, MAX_UNIT, false);
+            if !matches!(m.better.as_str(), "" | "higher" | "lower") {
+                p.push(format!("{}: \"higher\", \"lower\" or empty", f("better")));
+            }
+            text(&mut p, &f("note"), &m.note, MAX_TEXT, false);
         }
         if p.is_empty() {
             Ok(Some(c))
@@ -308,6 +354,28 @@ is_estimate = true
         std::fs::write(d.join(FILE), "one_line = 1").unwrap();
         assert!(Context::load(&d).unwrap_err().contains("context.toml"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn metric_labels_parse_and_are_checked() {
+        let base = "one_line = \"o\"\nstakes = \"s\"\n";
+        let ok = format!("{base}[[metrics]]\nkey = \"script_bytes\"\nlabel = \"Script size\"\nunit = \"bytes\"\nbetter = \"lower\"\n");
+        let c = Context::parse(&ok).unwrap().unwrap();
+        assert_eq!(c.metrics[0].key, "script_bytes");
+        assert_eq!(c.metrics[0].better, "lower");
+        for (bad, needle) in [
+            ("key = \"Script\"\nlabel = \"l\"", "metrics[0].key"),
+            (
+                "key = \"a\"\nlabel = \"l\"\nbetter = \"up\"",
+                "metrics[0].better",
+            ),
+            ("key = \"a\"\nlabel = \"\"", "metrics[0].label"),
+        ] {
+            let e = Context::parse(&format!("{base}[[metrics]]\n{bad}\n")).unwrap_err();
+            assert!(e.contains(needle), "{e}");
+        }
+        let dup = format!("{base}[[metrics]]\nkey = \"a\"\nlabel = \"l\"\n[[metrics]]\nkey = \"a\"\nlabel = \"m\"\n");
+        assert!(Context::parse(&dup).unwrap_err().contains("metrics[1].key"));
     }
 
     /// Every committed challenge's context.toml loads (CI's preflight skips

@@ -1,22 +1,30 @@
-//! The public status site written by `cb feed` beside the feeds: one static
-//! page (`index.html` + `assets/`) and `challenges.json`, the data it shows.
+//! The public status site written by `cb feed` beside the feeds: a multi-page static site
+//! (the hub `index.html`, `<slug>/index.html` per listed challenge, `<slug>/s/<key>.html`
+//! per submission, `404.html`), the agent briefs (`agent.md`, `<slug>/agent.md`), `assets/`,
+//! `diffs/` and `challenges.json`, the data the pages are rendered from. `docs/site.md`
+//! describes the output, `site.toml`, what is public and the security model.
 //!
-//! Public although the repo is private, so it carries only what the feeds
-//! already expose (results.jsonl), `challenge.toml` metadata, a short README
-//! excerpt, the steps from SUBMITTING.md, the participant prompt (PROMPT.md,
-//! written to be published), the challenge's context.toml (also written to be
-//! published, #101) and a candidate's title. Nothing else
-//! from `candidates/` is read. The page renders every string with
-//! `textContent`; the data is embedded as JSON with `<`, `>` and `&` escaped,
-//! so no file content can close the script element.
+//! Public although the repo may be private, so it carries only allowlisted fields of
+//! results.jsonl (`data::public_runs`, `public_reason`), `challenge.toml` metadata, a short
+//! README excerpt, the steps from SUBMITTING.md, the participant prompt (PROMPT.md, written to
+//! be published), the challenge's context.toml (also written to be published, #101), its
+//! THREAT_MODEL.md bullets, `site.toml` and a candidate's title. Nothing else from
+//! `candidates/` is read. Every page is rendered on the server through `html`, which escapes
+//! every string and makes every link from an allowlisted `Href`; each page carries a
+//! Content-Security-Policy (`html::CSP`). The scripts (`lib.js`, `enhance.js` on every page
+//! but `404.html`, `research.js` on a research challenge's page) only enhance a page that is
+//! complete without them; `script_check` scans them in the tests.
 //!
-//! Each scored submission on the record history (a promotion, or a PR that
-//! claimed a record) also gets its diff, `diffs/<slug>/<commit>.patch`: the
-//! change to the challenge's editable paths, taken from the git history the
-//! site is built in. A commit that isn't in that history gets no diff.
+//! Diffs, `diffs/<slug>/<key>.patch`: in place, the change a scored commit (a promotion, or a
+//! PR that claimed a record) made to the editable paths, from the git history the site is
+//! built in (PR-stage diffs come from the fetched PR head commits; a commit that isn't in
+//! that history gets no diff); in patch mode, each submission's patch file, only the file in
+//! the tree whose blob id equals the entry's `patch_sha` (or with none recorded), never from
+//! the object store (ruling S21); for a research challenge, a builds-on submission's change
+//! from its parent.
 //!
-//! An optional `state.json` (pipeline runs and open PRs, written by the deploy
-//! workflow) is fetched by the page at load time; without it the page is
+//! `state.json` (open PRs, written by the deploy workflow; a placeholder until then) is
+//! fetched by `enhance.js` for a challenge's open pull requests; without it the page is
 //! complete.
 
 use crate::challenge::Spec;
@@ -24,9 +32,31 @@ use crate::pipeline::{current_record, read_results};
 use serde_json::{json, Value};
 use std::path::Path;
 
+mod brief;
+mod challenge;
+mod chart;
+mod config;
+mod data;
+mod diff;
+#[cfg(test)]
+pub(crate) mod fixture;
+mod html;
+mod hub;
+mod layout;
+mod lineage;
+mod num;
+#[cfg(test)]
+mod script_check;
+mod submission;
+
 pub const SITE_SCHEMA_VERSION: u32 = 1;
 const STYLE: &str = include_str!("../assets/site/style.css");
-const SCRIPT: &str = include_str!("../assets/site/app.js");
+/// The research challenge page's map, tree and submission panel.
+const RESEARCH: &str = include_str!("../assets/site/research.js");
+/// Pure functions every page's scripts share (the global `CB`); tested by `test/lib.test.js`.
+const LIB: &str = include_str!("../assets/site/lib.js");
+/// Every page's enhancements: copy buttons, relative times, the attempts filter, the theme.
+const ENHANCE: &str = include_str!("../assets/site/enhance.js");
 /// Instrument Sans (variable weight and width), SIL Open Font License 1.1.
 /// Served from the site itself: the page loads nothing from other origins.
 const FONT: &[u8] = include_bytes!("../assets/site/instrument-sans.woff2");
@@ -36,6 +66,8 @@ const MAX_SUMMARY: usize = 900;
 const MAX_PROMPT: usize = 8000;
 /// A patch past this is cut, with a note saying so.
 const MAX_PATCH: usize = 512 * 1024;
+/// The hub's recent activity: this many attempts, newest first.
+const ACTIVITY: usize = 15;
 
 fn str_of(v: &Value) -> &str {
     v.as_str().unwrap_or("")
@@ -91,12 +123,28 @@ fn landed_patch(dir: &Path, id: &str) -> Option<String> {
         return None;
     }
     let path = dir.join("submissions").join(format!("{id}.patch"));
-    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() {
         return None;
     }
-    String::from_utf8(std::fs::read(&path).ok()?)
-        .ok()
-        .map(cap_patch)
+    // Read no more than is shown: a file past the cap is cut while reading.
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(&path)
+        .ok()?
+        .take(MAX_PATCH as u64 + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() <= MAX_PATCH {
+        return String::from_utf8(buf).ok();
+    }
+    // Past the cap: only a character cut at the very end may be incomplete.
+    let text = match std::str::from_utf8(&buf) {
+        Ok(t) => t,
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&buf[..e.valid_up_to()]).ok()?,
+        Err(_) => return None,
+    };
+    Some(cut_patch(text, meta.len() as usize))
 }
 
 /// Replaces anything shaped like an email address with `[email]`.
@@ -195,6 +243,57 @@ fn readme(dir: &Path, slug: &str) -> (Option<String>, Option<String>) {
     ((!title.is_empty()).then(|| plain(&title)), summary)
 }
 
+/// `s` cut to at most `max` characters at a word boundary, with `…` when cut: never mid-word,
+/// and no dangling opening bracket or separator before the mark.
+fn clip_words(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(max).collect();
+    // The next character decides whether the cut fell inside a word.
+    let inside = s.chars().nth(max).is_some_and(|c| !c.is_whitespace());
+    let kept = match cut.rfind(char::is_whitespace).filter(|_| inside) {
+        Some(i) => &cut[..i],
+        None => cut.as_str(),
+    };
+    let kept = kept.trim_end_matches(|c: char| c.is_whitespace() || "([{,;:-–".contains(c));
+    format!("{kept}…")
+}
+
+/// A Markdown list paragraph as running text: each item's marker dropped, its lines joined.
+fn list_text(para: &str) -> String {
+    let mut items: Vec<String> = Vec::new();
+    for line in para.lines() {
+        let t = line.trim();
+        let marker = t
+            .strip_prefix("- ")
+            .or_else(|| t.strip_prefix("* "))
+            .or_else(|| {
+                t.split_once(". ")
+                    .filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+                    .map(|(_, b)| b)
+            });
+        match (marker, items.last_mut()) {
+            (Some(body), _) => items.push(body.to_string()),
+            (None, Some(last)) => {
+                last.push(' ');
+                last.push_str(t);
+            }
+            (None, None) => items.push(t.to_string()),
+        }
+    }
+    items.join(" ")
+}
+
+/// Whether a paragraph is a Markdown list (`- `, `* ` or `1. `).
+fn is_list(para: &str) -> bool {
+    para.starts_with("- ")
+        || para.starts_with("* ")
+        || para
+            .split_once(". ")
+            .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// `## 3. Title` -> `Title`.
 fn numbered_heading(para: &str) -> Option<&str> {
     let (n, title) = para.strip_prefix("## ")?.split_once(". ")?;
@@ -211,13 +310,21 @@ fn submit_sections(text: &str) -> Vec<String> {
         let Some(title) = numbered_heading(p) else {
             continue;
         };
+        // The first paragraph of prose; a section that opens with a list uses the list's text.
         let lead = paras
             .get(i + 1)
-            .filter(|n| !n.starts_with(['#', '|', '-', '*', '`', '<', '>']))
-            .filter(|n| !n.starts_with(|c: char| c.is_ascii_digit()))
-            .map(|n| match plain(n).strip_suffix(':') {
+            .and_then(|n| {
+                if is_list(n) {
+                    Some(list_text(n))
+                } else {
+                    (!n.starts_with(['#', '|', '-', '*', '`', '<', '>'])
+                        && !n.starts_with(|c: char| c.is_ascii_digit()))
+                    .then(|| n.to_string())
+                }
+            })
+            .map(|n| match plain(&n).strip_suffix(':') {
                 Some(lead) => format!("{lead}."),
-                None => plain(n),
+                None => plain(&n),
             });
         steps.push(match lead {
             Some(lead) => format!("{}. {lead}", plain(title).trim_end_matches('.')),
@@ -235,7 +342,11 @@ fn submit_steps(dir: &Path) -> Vec<String> {
     };
     let sections = submit_sections(&text);
     if sections.len() >= 2 {
-        return sections.iter().map(|s| clip(s, 400)).take(8).collect();
+        return sections
+            .iter()
+            .map(|s| clip_words(s, 400))
+            .take(8)
+            .collect();
     }
     let mut steps: Vec<String> = Vec::new();
     let mut in_list = false;
@@ -257,7 +368,11 @@ fn submit_steps(dir: &Path) -> Vec<String> {
             in_list = false;
         }
     }
-    steps.iter().map(|s| clip(&plain(s), 400)).take(8).collect()
+    steps
+        .iter()
+        .map(|s| clip_words(&plain(s), 400))
+        .take(8)
+        .collect()
 }
 
 /// `PROMPT.md`: the text a participant pastes into their coding agent to start
@@ -310,17 +425,27 @@ fn git(repo: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// `--root`'s own name, which prefixes a challenge's paths in git (`challenges` by default).
+fn root_prefix(root: &Path) -> String {
+    root.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("challenges")
+        .to_string()
+}
+
 /// What a scored commit changed in the challenge's editable paths. A
 /// promotion's commit is the squash merge on main, so its parent is the base;
 /// a PR's commit is the branch head, compared from where it left main.
 fn patch(
     repo: &Path,
+    prefix: &str,
     slug: &str,
     editable: &[String],
     stage: &str,
     commit: &str,
 ) -> Option<String> {
-    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+    // 40 lower-hex only: it names an output file and is a git argument (never an option).
+    if !data::is_commit(commit) {
         return None;
     }
     let base = match stage {
@@ -332,7 +457,7 @@ fn patch(
     };
     let specs: Vec<String> = editable
         .iter()
-        .map(|e| format!("challenges/{slug}/{e}"))
+        .map(|e| format!("{prefix}/{slug}/{e}"))
         .collect();
     let mut args = vec![
         "diff",
@@ -381,18 +506,13 @@ pub fn challenge(
     let spec = Spec::load(&dir)?;
     let results = read_results(root, slug)?;
     let maximise = spec.challenge.direction == "maximise";
-    let m = spec.objective.min_improvement_bips as f64 / 10_000.0;
     let baseline = results.iter().find(|r| r["status"] == "baseline");
     let record = current_record(&results).filter(|r| r["status"] == "promoted");
     let current = current_record(&results).and_then(|r| r["value"].as_f64());
-    // What a promotion must reach (pipeline::record, unpaired form).
-    let to_beat = current.map(|v| {
-        if maximise {
-            v * (1.0 + m)
-        } else {
-            v * (1.0 - m)
-        }
-    });
+    // What a promotion must reach, and whether exactly reaching it falls short (the rule of
+    // pipeline::record, unpaired form).
+    let bar = current
+        .and_then(|v| num::bar_for(maximise, v, u64::from(spec.objective.min_improvement_bips)));
     let state = match (spec.challenge.status.as_str(), baseline.is_some()) {
         ("open", false) => "pending",
         ("open", true) => "open",
@@ -428,31 +548,69 @@ pub fn challenge(
                 .filter(|(_, b)| *b != 0.0)
                 .map(|(v, b)| ((v - b) / b * 10_000.0).round() / 100.0);
             with_fields(
-                json!({"rank": i + 1, "solver": str_of(&r["by"]), "model": text_of(&r["model"]), "value": v,
-                       "delta_pct": pct, "at": str_of(&r["at"]), "commit": str_of(&r["commit"])}),
+                json!({"rank": i + 1, "solver": text_of(&r["by"]), "model": text_of(&r["model"]), "value": v,
+                       "delta_pct": pct, "at": text_of(&r["at"]), "commit": text_of(&r["commit"])}),
                 &submission_fields(r),
             )
         })
         .collect();
     let repo = root.parent().unwrap_or(root);
+    // In place: the editable paths as git names them from `repo`, under `--root`'s own name
+    // (as `submission_patch` and the feed derive it).
+    let prefix = root_prefix(root);
+    // Patch mode: the blob id of each landed file, asked once per id.
+    let mut blob_ids: std::collections::HashMap<String, Option<String>> = Default::default();
+    // The first `git hash-object` failure on a file that is there: the build fails on it.
+    let mut git_failed: Option<String> = None;
     // Newest first.
     let attempts: Vec<Value> = results
         .iter()
         .rev()
         .map(|r| {
-            let commit = str_of(&r["commit"]);
+            let commit = &text_of(&r["commit"]);
             let scored = matches!(str_of(&r["status"]), "promoted" | "valid_claim_better");
-            // In-place: the commit's change to the editable paths. Patch: the
-            // landed patch file, one per submission id.
+            // In-place: a scored commit's change to the editable paths. Patch:
+            // every attempt's patch, one per submission id, only from the file in the tree
+            // being built (ruling S21: never from the object store), and only when it is the
+            // patch the entry recorded (its blob id equals `patch_sha`, when there is one).
             let diff = match spec.patch_mode() {
                 None => scored
-                    .then(|| patch(repo, slug, spec.editable(), str_of(&r["stage"]), commit))
+                    .then(|| {
+                        patch(repo, &prefix, slug, spec.editable(), str_of(&r["stage"]), commit)
+                    })
                     .flatten()
                     .map(|text| (format!("diffs/{slug}/{commit}.patch"), text)),
-                Some(_) => r["submission"]
-                    .as_str()
-                    .filter(|_| scored)
-                    .and_then(|id| landed_patch(&dir, id).map(|text| (format!("diffs/{slug}/{id}.patch"), text))),
+                Some(_) => (r["stage"] != "baseline")
+                    .then(|| data::submission_id(&r["submission"]))
+                    .flatten()
+                    // An entry with no `patch_sha` takes the file as it is. This relies on the
+                    // pipeline recording `patch_sha` (the blob id gate rule 5 finds) on every
+                    // patch-mode entry it writes, so only entries older than the field reach
+                    // this branch; and on gate rule 4 refusing an id already used, so no PR
+                    // replaces a landed file under the same id.
+                    .filter(|id| {
+                        r["patch_sha"].is_null() || {
+                            let blob = blob_ids.entry(id.to_string()).or_insert_with(|| {
+                                match crate::pipeline::patch_blob_id(root, slug, id) {
+                                    Ok(s) => Some(s.trim().to_string()),
+                                    Err(e) => {
+                                        // A file that is not there has no blob id; one that is
+                                        // there and gets none means git itself failed.
+                                        let file = dir.join("submissions").join(format!("{id}.patch"));
+                                        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+                                            git_failed.get_or_insert(e);
+                                        }
+                                        None
+                                    }
+                                }
+                            });
+                            blob.is_some() && r["patch_sha"].as_str() == blob.as_deref()
+                        }
+                    })
+                    .and_then(|id| {
+                        landed_patch(&dir, id)
+                            .map(|text| (format!("diffs/{slug}/{id}.patch"), text))
+                    }),
             }
             .map(|(path, text)| {
                 if !patches.iter().any(|(p, _)| *p == path) {
@@ -460,15 +618,34 @@ pub fn challenge(
                 }
                 path
             });
-            with_fields(
-                json!({"diff": diff,"at": str_of(&r["at"]), "stage": str_of(&r["stage"]), "status": str_of(&r["status"]),
+            let mut a = with_fields(
+                json!({"diff": diff,"at": text_of(&r["at"]), "stage": str_of(&r["stage"]), "status": str_of(&r["status"]),
                        "value": r["value"].as_f64(), "record_before": r["record_before"].as_f64(),
-                       "by": str_of(&r["by"]), "model": text_of(&r["model"]), "commit": str_of(&r["commit"]),
+                       "min_improvement_bips": r["min_improvement_bips"].as_u64(),
+                       "by": text_of(&r["by"]), "model": text_of(&r["model"]), "commit": commit,
                        "reason": public_reason(str_of(&r["reason"]))}),
                 &submission_fields(r),
-            )
+            );
+            a["runs"] = data::public_runs(r);
+            a["page"] = json!(data::attempt_page(slug, spec.patch_mode().is_some(), &a));
+            a
         })
         .collect();
+    if let Some(e) = git_failed {
+        return Err(format!("{GIT_FAILED}: {e}"));
+    }
+    // Patch mode: each submission's verdict, value and lineage.
+    let patch_items = spec.patch_mode().map(|_| {
+        // Landed means the file in the tree is the patch an entry recorded: the same test
+        // that gives an attempt its diff, so "Landed: yes" always comes with the diff.
+        let landed = |id: &str| {
+            attempts
+                .iter()
+                .any(|a| a["submission"] == id && a["diff"].is_string())
+        };
+        let record_id = current_record(&results).and_then(|r| r["submission"].as_str());
+        data::patches(slug, &attempts, &landed, record_id)
+    });
     let mut entry = json!({
         "slug": slug,
         "title": title,
@@ -482,9 +659,18 @@ pub fn challenge(
         "submission_mode": if spec.patch_mode().is_some() { "patch" } else { "inplace" },
         "editable": spec.editable(),
         "max_bytes": spec.max_tree_bytes(),
-        "baseline": base_value.map(|v| json!({"value": v, "at": str_of(&baseline.unwrap()["at"])})),
-        "record": record.map(|r| json!({"value": r["value"].as_f64(), "by": str_of(&r["by"]), "at": str_of(&r["at"])})),
-        "to_beat": to_beat,
+        "baseline": base_value.map(|v| json!({"value": v, "at": text_of(&baseline.unwrap()["at"])})),
+        "record": record.map(|r| {
+            let mut rec = json!({"value": r["value"].as_f64(), "by": text_of(&r["by"]), "at": text_of(&r["at"]),
+                "status": str_of(&r["status"])});
+            // Patch mode: the holder's submission id, so pages can link it.
+            if let Some(id) = data::submission_id(&r["submission"]) {
+                rec["submission"] = id.into();
+            }
+            rec
+        }),
+        "to_beat": bar.map(|b| b.0),
+        "to_beat_strict": bar.map(|b| b.1),
         "board": board,
         "attempts": attempts,
         "submit_steps": submit_steps(&dir),
@@ -492,9 +678,19 @@ pub fn challenge(
         "context": context(&dir, slug),
         "targets": spec.targets,
         "feed": has_feed.then(|| format!("feeds/{slug}.json")),
+        // How it is judged: the feed's bar.statistic and bar.pairing, the runner, salting.
+        "judging": {
+            "statistic": crate::feed::statistic(&spec),
+            "pairing": crate::feed::PAIRING,
+            "runner": spec.challenge.runner,
+            "salted_inputs": spec.inputs.salted,
+        },
     });
     if let Some(p) = spec.patch_mode() {
         entry["max_patch_bytes"] = json!(p.max_patch_bytes);
+    }
+    if let Some(items) = patch_items {
+        entry["patches"] = Value::Array(items);
     }
     Ok(entry)
 }
@@ -508,7 +704,14 @@ fn cap_patch(text: String) -> String {
     if text.len() <= MAX_PATCH {
         return text;
     }
-    let mut cut = MAX_PATCH;
+    let total = text.len();
+    cut_patch(&text, total)
+}
+
+/// `text` (at least `MAX_PATCH` bytes of a text of `total` bytes) cut after its last whole
+/// line within `MAX_PATCH`, with the marker line.
+fn cut_patch(text: &str, total: usize) -> String {
+    let mut cut = MAX_PATCH.min(text.len());
     while !text.is_char_boundary(cut) {
         cut -= 1;
     }
@@ -517,7 +720,7 @@ fn cap_patch(text: String) -> String {
         "{}\n[diff cut at {} KiB of {} KiB]\n",
         &text[..cut],
         MAX_PATCH / 1024,
-        text.len() / 1024
+        total / 1024
     )
 }
 
@@ -559,17 +762,26 @@ fn submission_patch(root: &Path, slug: &str, parent: &str, id: &str) -> Option<S
     (!text.is_empty()).then(|| cap_patch(text))
 }
 
-/// Sorted file paths under `dir`, relative to it, at most 200.
+/// How many directory entries `file_listing` looks at before it stops walking.
+const MAX_WALK: usize = 10_000;
+
+/// Sorted file paths under `dir`, relative to it, at most 200. A symlink is neither listed
+/// nor followed (`dir` itself included), and the walk stops after `MAX_WALK` entries.
 fn file_listing(dir: &Path) -> Vec<String> {
-    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>, seen: &mut usize) {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return;
         };
         for e in rd.flatten() {
+            *seen += 1;
+            if *seen > MAX_WALK {
+                return;
+            }
             let p = e.path();
+            // `DirEntry::file_type` does not follow a symlink.
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                walk(base, &p, out);
+                walk(base, &p, out, seen);
             } else if ft.is_file() {
                 if let Ok(r) = p.strip_prefix(base) {
                     out.push(r.to_string_lossy().into_owned());
@@ -578,11 +790,16 @@ fn file_listing(dir: &Path) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    walk(dir, dir, &mut out);
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        walk(dir, dir, &mut out, &mut 0);
+    }
     out.sort();
     out.truncate(200);
     out
 }
+
+/// The most of a research submission's README that is read.
+const MAX_README: u64 = 64 * 1024;
 
 /// A research challenge's entry: its schema-2 feed, plus the page's own fields
 /// and, per accepted submission, its diff against the parent (builds-on) or its
@@ -628,7 +845,14 @@ fn research_challenge(
             } else if safe_component(&id) {
                 let sd = dir.join("submissions").join(&id);
                 s["files"] = json!(file_listing(&sd));
-                let text = std::fs::read_to_string(sd.join("README.md")).unwrap_or_default();
+                // A regular file in a real directory only (no symlink is followed, the
+                // submission's directory included), and no more than MAX_README.
+                let readme = sd.join("README.md");
+                let text = (std::fs::symlink_metadata(&sd).is_ok_and(|m| m.is_dir())
+                    && std::fs::symlink_metadata(&readme).is_ok_and(|m| m.is_file()))
+                .then(|| data::read_capped(&readme, MAX_README))
+                .flatten()
+                .unwrap_or_default();
                 let excerpt: Vec<String> = paragraphs(&text)
                     .iter()
                     .filter(|p| !p.starts_with(['#', '|', '`', '<']))
@@ -641,6 +865,10 @@ fn research_challenge(
         })
         .collect();
     entry.insert("submissions".into(), Value::Array(subs));
+    entry.insert(
+        "outcomes".into(),
+        research_outcomes(&read_results(root, slug)?),
+    );
     entry.insert("slug".into(), json!(slug));
     entry.insert("title".into(), json!(title));
     entry.insert("summary".into(), json!(summary));
@@ -656,6 +884,37 @@ fn research_challenge(
     Ok(Value::Object(entry))
 }
 
+/// A research challenge's every submission (an addition to its entry): one item per id, in
+/// order of first appearance, with its login, the time of its newest row, and its outcome:
+/// `accepted` once any row accepted it, else the newest pull-request row's status (`valid`,
+/// `rejected`, `infra_failed`). The baseline is left out; an id that fails the id check is
+/// left out; text has invisible characters dropped.
+fn research_outcomes(results: &[Value]) -> Value {
+    let mut out: Vec<Value> = Vec::new();
+    for r in results.iter().filter(|r| r["stage"] != "baseline") {
+        let Some(id) = data::submission_id(&r["submission"]) else {
+            continue;
+        };
+        let status = str_of(&r["status"]);
+        let i = match out.iter().position(|o| o["id"] == id) {
+            Some(i) => i,
+            None => {
+                out.push(json!({"id": id, "status": status}));
+                out.len() - 1
+            }
+        };
+        let o = &mut out[i];
+        o["by"] = json!(text_of(&r["by"]));
+        o["at"] = json!(text_of(&r["at"]));
+        if o["status"] != "accepted"
+            && matches!(status, "accepted" | "valid" | "rejected" | "infra_failed")
+        {
+            o["status"] = json!(status);
+        }
+    }
+    Value::Array(out)
+}
+
 /// Every challenge directory (one with a `challenge.toml`), sorted.
 pub fn slugs(root: &Path) -> Result<Vec<String>, String> {
     let mut slugs: Vec<String> = std::fs::read_dir(root)
@@ -668,57 +927,211 @@ pub fn slugs(root: &Path) -> Result<Vec<String>, String> {
     Ok(slugs)
 }
 
-/// JSON safe inside `<script type="application/json">`.
-fn embed(v: &Value) -> String {
-    serde_json::to_string(v)
-        .unwrap()
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026")
+/// True for a diff's output path: `diffs/` then non-empty segments, none `.` or `..`, no
+/// backslash or NUL, not absolute.
+pub(crate) fn diff_path_ok(rel: &str) -> bool {
+    let mut segs = rel.split('/');
+    segs.next() == Some("diffs")
+        && !rel.contains(['\\', '\0'])
+        && segs.clone().next().is_some()
+        && segs.all(|s| !s.is_empty() && s != "." && s != "..")
 }
 
-pub fn index_html(data: &Value) -> String {
-    format!(
-        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <meta name=\"color-scheme\" content=\"light dark\"><link rel=\"icon\" href=\"data:,\">\
-         <title>Auto-research challenges</title>\
-         <link rel=\"preload\" href=\"assets/instrument-sans.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\
-         <link rel=\"stylesheet\" href=\"assets/style.css\"></head><body>\
-         <div id=\"app\"><noscript><p class=\"noscript\">This page needs JavaScript. \
-         The data is in <a href=\"challenges.json\">challenges.json</a>.</p></noscript></div>\
-         <script id=\"site-data\" type=\"application/json\">{}</script>\
-         <script src=\"assets/app.js\"></script></body></html>\n",
-        embed(data)
-    )
+/// Writes each `(path, text)` under `out`; a path that `diff_path_ok` refuses is skipped with
+/// one line on stderr.
+pub(crate) fn write_diffs(out: &Path, patches: &[(String, String)]) -> Result<(), String> {
+    for (rel, text) in patches {
+        if !diff_path_ok(rel) {
+            eprintln!("site: not writing a diff to {rel:?}: not a path under diffs/");
+            continue;
+        }
+        let p = out.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
 }
 
-/// Writes `index.html`, `assets/` and `challenges.json` into `out`.
-pub fn write(root: &Path, out: &Path, feeds: &[String], generated_at: &str) -> Result<(), String> {
+/// `--base-url` as the site uses it, trailing slashes dropped. Refused: anything not starting
+/// `http://` or `https://`; an empty authority (the part before the first `/` after the
+/// scheme); credentials (`@` in the authority); whitespace; control characters and every
+/// other `patch::is_invisible` character (bidi, zero-width, line separators); `?` and `#`
+/// (query, fragment); and `"` `<` `>` `\\` `` ` ``. It is printed into the agent briefs (and
+/// `404.html`), so a value that could end a URL early, start a new line or reorder text is
+/// refused, not cleaned.
+pub(crate) fn base_url(raw: &str) -> Result<String, String> {
+    let authority_ok = |rest: &str| {
+        let authority = rest.split('/').next().unwrap_or("");
+        !authority.is_empty() && !authority.contains('@')
+    };
+    let ok = ["http://", "https://"]
+        .iter()
+        .any(|scheme| raw.strip_prefix(scheme).is_some_and(authority_ok))
+        && !raw.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || crate::patch::is_invisible(c)
+                || matches!(c, '?' | '#' | '"' | '<' | '>' | '\\' | '`')
+        });
+    if !ok {
+        return Err(format!(
+            "--base-url {raw:?}: an http:// or https:// URL with a host, and no credentials, \
+             query, fragment, whitespace, invisible or control characters, or any of \" < > \\ `"
+        ));
+    }
+    Ok(raw.trim_end_matches('/').to_string())
+}
+
+/// What a challenge's build error starts with when `git hash-object` failed on a landed
+/// patch: the build prints that once, however many challenges it hit.
+const GIT_FAILED: &str = "git hash-object failed on a landed patch";
+
+/// `path` made absolute and resolved, as far as it exists; the rest appended as written,
+/// with `.` dropped and `..` taking off the name before it, as creating the directories would
+/// (`nosuch/../challenges` is `challenges`).
+fn resolved(path: &Path) -> Result<std::path::PathBuf, String> {
+    use std::path::Component;
+    let abs = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = std::path::PathBuf::new();
+    for c in abs.components() {
+        match c {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+        // Where it exists, the real path (symbolic links followed).
+        if let Ok(real) = out.canonicalize() {
+            out = real;
+        }
+    }
+    Ok(out)
+}
+
+/// Refuses an `--out` that is `--root`, lies inside it, or contains it (the repository root
+/// among them): the build deletes and rewrites directories under `out`, so it must never
+/// point at the sources.
+pub(crate) fn out_ok(root: &Path, out: &Path) -> Result<(), String> {
+    let (r, o) = (resolved(root)?, resolved(out)?);
+    if o.starts_with(&r) || r.starts_with(&o) {
+        return Err(format!(
+            "--out {}: the site is not written into or over the challenges (--root {}) or a \
+             directory that holds them, such as the repository root",
+            out.display(),
+            root.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Top-level names the site writes itself: a challenge with one of these slugs gets no page.
+const RESERVED: [&str; 3] = ["assets", "feeds", "diffs"];
+
+/// Whether a challenge gets `<slug>/`: its slug passes `challenge::is_slug` and is not one of
+/// the site's own top-level names. Prints why not.
+fn page_safe(slug: &str) -> bool {
+    if !crate::challenge::is_slug(slug) {
+        eprintln!("site: {slug:?}: not a page-safe slug");
+        return false;
+    }
+    if RESERVED.contains(&slug) {
+        eprintln!("site: {slug}: the site writes its own {slug}/, so this challenge gets no page");
+        return false;
+    }
+    true
+}
+
+/// The fields Task 4 adds to a listed challenge: its page, its brief and its threat model.
+/// A challenge without a page names no page anywhere: its attempts' and patches' go too.
+fn add_page_fields(c: &mut Value, root: &Path) {
+    let slug = str_of(&c["slug"]).to_string();
+    let safe = page_safe(&slug);
+    c["page"] = json!(safe.then(|| format!("{slug}/index.html")));
+    c["agent"] = json!(safe.then(|| format!("{slug}/agent.md")));
+    // Read from a path built from the slug only once the slug has passed `page_safe`.
+    c["threat_model"] = if safe {
+        data::threat_model(&root.join(&slug))
+    } else {
+        json!([])
+    };
+    if !safe {
+        for k in ["attempts", "patches"] {
+            if let Some(rows) = c[k].as_array_mut() {
+                for r in rows.iter_mut().filter(|r| r.get("page").is_some()) {
+                    r["page"] = Value::Null;
+                }
+            }
+        }
+    }
+}
+
+/// Writes `index.html`, `404.html`, `assets/`, `challenges.json`, `agent.md` and, for each
+/// listed challenge with a page, `<slug>/index.html`, `<slug>/agent.md` and a page per
+/// submission, `<slug>/s/<key>.html`, into `out`. `base_url` is where `out` is served; `cb feed` fails if
+/// `base_url` refuses it.
+pub fn write(
+    root: &Path,
+    out: &Path,
+    feeds: &[String],
+    generated_at: &str,
+    base_url: &str,
+) -> Result<(), String> {
+    let base = self::base_url(base_url)?;
+    out_ok(root, out)?;
+    let dropped_before = html::dropped_so_far();
+    let cfg = config::load(&config::repo_root(root));
     let candidates = root
         .parent()
         .map(|p| p.join("candidates"))
         .unwrap_or_else(|| "candidates".into());
-    // A challenge that doesn't load is left off the page, not fatal: Comment
-    // and Promote run `cb feed` before they commit results and comment.
+    // Open and closed challenges are listed (a closed one keeps its page and diffs); drafts
+    // keep their feeds but aren't published on the site.
+    let listed = |c: &Value| c["status"] == "open" || c["status"] == "closed";
+    // A challenge that doesn't load gets nothing written for it, and the build fails once the
+    // rest is written: a site without it must not be published over one that has it.
     let mut patches = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
     let challenges: Vec<Value> = slugs(root)?
         .iter()
         .filter_map(|s| {
             let mut mine = Vec::new();
             let c = challenge(root, &candidates, s, feeds.contains(s), &mut mine);
-            if c.as_ref().is_ok_and(|c| c["status"] == "open") {
+            if c.as_ref().is_ok_and(listed) {
                 patches.append(&mut mine);
             }
-            c.map_err(|e| eprintln!("site: skipping {s}: {e}")).ok()
+            c.map_err(|e| {
+                let git = e.starts_with(GIT_FAILED);
+                if !git || !failed.iter().any(|f| f.starts_with(GIT_FAILED)) {
+                    eprintln!("site: skipping {s}: {e}");
+                }
+                failed.push(if git {
+                    format!("{GIT_FAILED} ({s})")
+                } else {
+                    s.clone()
+                });
+            })
+            .ok()
         })
-        // The site lists open challenges only; drafts and closed ones keep
-        // their feeds but aren't published on the page.
-        .filter(|c| c["status"] == "open")
+        .filter(listed)
+        .map(|mut c| {
+            add_page_fields(&mut c, root);
+            c
+        })
         .collect();
+    let listed_slugs: Vec<&str> = challenges.iter().map(|c| str_of(&c["slug"])).collect();
     let data = json!({
         "site_schema_version": SITE_SCHEMA_VERSION,
         "generated_at": generated_at,
+        "site": {
+            "title": cfg.title,
+            "intro": cfg.intro,
+            "repo": cfg.repo.as_ref().filter(|_| cfg.public_repo),
+            "accent": cfg.accent,
+            "accent_dark": cfg.accent_dark,
+        },
+        "upcoming": data::upcoming(&cfg, &listed_slugs),
+        "activity": data::activity(&challenges, ACTIVITY),
         "challenges": challenges,
     });
     let w = |rel: &str, body: &str| {
@@ -727,14 +1140,17 @@ pub fn write(root: &Path, out: &Path, feeds: &[String], generated_at: &str) -> R
     };
     std::fs::create_dir_all(out.join("assets")).map_err(|e| e.to_string())?;
     w("assets/style.css", STYLE)?;
-    w("assets/app.js", SCRIPT)?;
+    w("assets/research.js", RESEARCH)?;
+    w("assets/lib.js", LIB)?;
+    w("assets/enhance.js", ENHANCE)?;
+    // The accent colours from site.toml, as a style sheet: the pages carry no <style>.
+    let (light, dark) = cfg.accents();
+    w(layout::ACCENT, &html::accent_css(light, dark))?;
+    // Shipped until the site was split into pages; an old copy must not linger.
+    let _ = std::fs::remove_file(out.join("assets/app.js"));
     // Rewritten whole each build: a diff whose row left the page goes too.
     let _ = std::fs::remove_dir_all(out.join("diffs"));
-    for (rel, text) in &patches {
-        let p = out.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
-        w(rel, text)?;
-    }
+    write_diffs(out, &patches)?;
     let font = out.join("assets/instrument-sans.woff2");
     std::fs::write(&font, FONT).map_err(|e| format!("{}: {e}", font.display()))?;
     w(
@@ -744,17 +1160,534 @@ pub fn write(root: &Path, out: &Path, feeds: &[String], generated_at: &str) -> R
     // The page always fetches state.json; a placeholder (no generated_at)
     // keeps that fetch from 404ing until the deploy workflow writes the real one.
     if !out.join("state.json").exists() {
-        w(
-            "state.json",
-            "{\"generated_at\": null, \"runs\": [], \"pulls\": []}\n",
-        )?;
+        w("state.json", "{\"generated_at\": null, \"pulls\": []}\n")?;
     }
-    w("index.html", &index_html(&data))
+    // Each challenge's directory is rewritten whole: a submission page whose row left the
+    // results goes, and so does the directory of an upcoming challenge (it has no page yet).
+    let upcoming_slugs = cfg.upcoming.iter().map(|u| u.slug.as_str());
+    for slug in listed_slugs.iter().copied().chain(upcoming_slugs) {
+        if crate::challenge::is_slug(slug) && !RESERVED.contains(&slug) {
+            let _ = std::fs::remove_dir_all(out.join(slug));
+        }
+    }
+    for c in data["challenges"].as_array().into_iter().flatten() {
+        let Some(rel) = c["agent"].as_str() else {
+            continue;
+        };
+        let dir = out.join(str_of(&c["slug"]));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        w(rel, &brief::challenge_brief(c, &cfg, &base))?;
+    }
+    w("agent.md", &brief::site_brief(&data, &cfg, &base))?;
+    for c in data["challenges"].as_array().into_iter().flatten() {
+        let Some(page) = c["page"].as_str() else {
+            continue;
+        };
+        w(page, &challenge_page(c, &data, &cfg, generated_at, &base))?;
+        let pages = submission_pages(c);
+        if !pages.is_empty() {
+            let dir = out.join(str_of(&c["slug"])).join("s");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        for (page, key) in pages {
+            match submission_page(c, &key, &cfg, generated_at, &patches) {
+                Some(html) => w(&page, &html)?,
+                None => eprintln!("site: {}: no submission {key:?}", str_of(&c["slug"])),
+            }
+        }
+    }
+    w("404.html", &layout::not_found(&cfg, &base, generated_at))?;
+    w("index.html", &hub_page(&data, &cfg, generated_at))?;
+    // A restricted attribute whose value failed its rule was left out: the page is still
+    // safe, but may mean something else (a `hidden` dropped shows a control).
+    let dropped = html::dropped_so_far() - dropped_before;
+    if dropped > 0 {
+        eprintln!(
+            "site: warning: {dropped} attribute(s) left out because their value failed its rule"
+        );
+    }
+    if !failed.is_empty() {
+        return Err(format!(
+            "site: {} challenge(s) could not be built, and nothing was written for them: {}",
+            failed.len(),
+            failed.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// A challenge's title: its candidate or README title, else its slug.
+fn title_of(c: &Value) -> &str {
+    c["title"]
+        .as_str()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| str_of(&c["slug"]))
+}
+
+/// How a submission page names its key: a patch id as is, a commit by its first 7 digits.
+fn key_label(key: &str) -> &str {
+    if data::is_commit(key) {
+        &key[..7]
+    } else {
+        key
+    }
+}
+
+/// `(page, key)` for each distinct submission page of challenge `c`: the `page` of its
+/// attempts and patches, kept only when it is `<slug>/s/<key>.html` with a key
+/// `attempt_page` makes (a patch id or a full commit), so nothing is written outside it.
+fn submission_pages(c: &Value) -> Vec<(String, String)> {
+    let slug = str_of(&c["slug"]);
+    let mut out: Vec<(String, String)> = Vec::new();
+    let rows = ["attempts", "patches"]
+        .iter()
+        .flat_map(|k| c[*k].as_array().into_iter().flatten());
+    for page in rows.filter_map(|r| r["page"].as_str()) {
+        let key = page
+            .strip_prefix(slug)
+            .and_then(|p| p.strip_prefix("/s/"))
+            .and_then(|p| p.strip_suffix(".html"))
+            .filter(|k| data::submission_id(&json!(k)).is_some() || data::is_commit(k));
+        match key {
+            Some(k) if !out.iter().any(|(p, _)| p == page) => {
+                out.push((page.to_string(), k.to_string()))
+            }
+            Some(_) => {}
+            None => eprintln!("site: {slug}: not writing a page to {page:?}"),
+        }
+    }
+    out
+}
+
+/// The hub, `index.html`: its `<main>` is `hub::hub`.
+fn hub_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
+    use html::{Href, Mime};
+    let main = hub::hub(data, cfg);
+    let alternates = [
+        (Mime::Json, "challenges.json"),
+        (Mime::Markdown, "agent.md"),
+    ]
+    .into_iter()
+    .filter_map(|(m, p)| Some((m, Href::internal(p, 0)?)))
+    .collect();
+    layout::page(
+        &layout::Shell {
+            cfg,
+            depth: 0,
+            title: cfg.title.clone(),
+            description: None,
+            crumbs: vec![(cfg.title.clone(), None)],
+            scripts: &[],
+            data: None,
+            alternates,
+            generated_at: generated_at.to_string(),
+        },
+        main,
+    )
+}
+
+/// A challenge's page: `challenge::challenge_page`, or for a research challenge
+/// `challenge::research_page` with `research.js` and the data it draws from. `base_url` is
+/// where the site is served.
+fn challenge_page(
+    c: &Value,
+    data: &Value,
+    cfg: &config::SiteConfig,
+    generated_at: &str,
+    base_url: &str,
+) -> String {
+    use html::{Href, Mime};
+    let summary = c["summary"].as_str().filter(|s| !s.trim().is_empty());
+    let research = c["type"] == "research";
+    let main = if research {
+        challenge::research_page(c, cfg, base_url)
+    } else {
+        challenge::challenge_page(c, data, cfg, generated_at, base_url)
+    };
+    let mut alternates: Vec<(Mime, Href)> = Vec::new();
+    if let Some(h) = c["feed"].as_str().and_then(|f| Href::internal(f, 1)) {
+        alternates.push((Mime::Json, h));
+    }
+    if let Some(h) = c["agent"].as_str().and_then(|f| Href::internal(f, 1)) {
+        alternates.push((Mime::Markdown, h));
+    }
+    layout::page(
+        &layout::Shell {
+            cfg,
+            depth: 1,
+            title: title_of(c).to_string(),
+            description: summary.map(str::to_string),
+            crumbs: vec![
+                (cfg.title.clone(), Href::internal("index.html", 1)),
+                (title_of(c).to_string(), None),
+            ],
+            scripts: if research {
+                &["assets/research.js"]
+            } else {
+                &[]
+            },
+            data: research.then(|| challenge::research_data(c)),
+            alternates,
+            generated_at: generated_at.to_string(),
+        },
+        main,
+    )
+}
+
+/// A submission's page: `submission::submission_page` in the shell; None when `key` names no
+/// submission of `c`.
+fn submission_page(
+    c: &Value,
+    key: &str,
+    cfg: &config::SiteConfig,
+    generated_at: &str,
+    patches: &[(String, String)],
+) -> Option<String> {
+    use html::Href;
+    let slug = str_of(&c["slug"]);
+    let main = submission::submission_page(c, key, cfg, patches)?;
+    Some(layout::page(
+        &layout::Shell {
+            cfg,
+            depth: 2,
+            title: format!("{}: {}", key_label(key), slug),
+            description: c["summary"].as_str().map(str::to_string),
+            crumbs: vec![
+                (cfg.title.clone(), Href::internal("index.html", 2)),
+                (
+                    title_of(c).to_string(),
+                    Href::internal(&format!("{slug}/index.html"), 2),
+                ),
+                (key_label(key).to_string(), None),
+            ],
+            scripts: &[],
+            data: None,
+            alternates: Vec::new(),
+            generated_at: generated_at.to_string(),
+        },
+        main,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--name: #rrggbb;` in the first block of `css` that starts with `block_start`, up to its
+    /// closing `}` (the token blocks hold no nested braces).
+    fn css_vars(css: &str, block_start: &str) -> std::collections::HashMap<String, String> {
+        let at = css.find(block_start).expect("the block") + block_start.len();
+        let body = &css[at..at + css[at..].find('}').expect("its end")];
+        body.split(';')
+            .filter_map(|decl| {
+                let (name, value) = decl.split_once(':')?;
+                let (name, value) = (name.trim(), value.trim());
+                (name.starts_with("--")
+                    && value.len() == 7
+                    && value.starts_with('#')
+                    && value[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| (name.to_string(), value.to_string()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn assets_stay_within_their_byte_budget() {
+        assert!(STYLE.len() <= 24 * 1024, "style.css {}", STYLE.len());
+        // The one web font, Instrument Sans (wght 400–700, wdth 75–100): 57 236 bytes.
+        assert!(
+            FONT.len() <= 60 * 1024,
+            "instrument-sans.woff2 {}",
+            FONT.len()
+        );
+        assert!(
+            LIB.len() + ENHANCE.len() <= 16 * 1024,
+            "lib+enhance {}",
+            LIB.len() + ENHANCE.len()
+        );
+        assert!(
+            RESEARCH.len() <= 34 * 1024,
+            "research.js {}",
+            RESEARCH.len()
+        );
+        assert!(
+            !STYLE.contains("box-shadow:")
+                || STYLE.matches("box-shadow: none").count()
+                    == STYLE.matches("box-shadow:").count()
+        );
+        assert!(
+            !STYLE.contains("http://") && !STYLE.contains("https://") && !STYLE.contains("@import")
+        );
+    }
+
+    /// Found by eye (Task 16), each a page wider than the window:
+    /// - at 375 px a long URL or path in a context source widened the builder's ledger-cbor
+    ///   page to 445 px: any unbroken word in running text wraps where it would overflow
+    ///   (`break-word` leaves tables' min-content widths alone);
+    /// - from 720 to 1100 px a submission page scrolled sideways: the visually hidden copy of a
+    ///   grouped number (`.vh`, absolutely positioned) escaped its runs table's scroll box,
+    ///   whose `position: relative` now contains it;
+    /// - a 63-character id with a long unhyphenated part, and a 39-character login in the
+    ///   Author filter, set the minimum width of a flex row.
+    #[test]
+    fn a_long_word_wraps_instead_of_widening_the_page() {
+        let rule = |sel: &str| {
+            let r = &STYLE[STYLE
+                .find(&format!("\n{sel} {{"))
+                .unwrap_or_else(|| panic!("{sel}"))..];
+            r[..r.find('}').unwrap()].to_string()
+        };
+        assert!(rule("body").contains("overflow-wrap: break-word;"));
+        assert!(rule(".table-wrap").contains("position: relative;"));
+        assert!(rule(".sub-id code").contains("overflow-wrap: anywhere;"));
+        assert!(rule(".filters > *").contains("max-width: 100%;"));
+        assert!(rule("select, input").contains("max-width: 100%;"));
+    }
+
+    #[test]
+    fn every_text_colour_pair_meets_contrast() {
+        for (scheme, vars) in [
+            ("light", css_vars(STYLE, ":root {")),
+            ("dark", css_vars(STYLE, ":root[data-theme=dark] {")),
+        ] {
+            for fg in ["--ink", "--muted", "--pass", "--fail", "--wait", "--accent"] {
+                for bg in ["--paper", "--surface"] {
+                    let r = super::config::contrast(&vars[fg], &vars[bg]).unwrap();
+                    assert!(r >= 4.5, "{scheme} {fg} on {bg}: {r:.2}");
+                }
+            }
+        }
+        // The system-dark block holds the same values as the explicit dark one.
+        let sys = css_vars(STYLE, ":root:not([data-theme=light]) {");
+        assert_eq!(sys, css_vars(STYLE, ":root[data-theme=dark] {"));
+        // The backgrounds site.toml's accents are checked against are the style sheet's.
+        for (scheme, paper, surface) in [
+            (":root {", config::PAPER_LIGHT, config::SURFACE_LIGHT),
+            (
+                ":root[data-theme=dark] {",
+                config::PAPER_DARK,
+                config::SURFACE_DARK,
+            ),
+        ] {
+            let vars = css_vars(STYLE, scheme);
+            assert!(vars["--paper"].eq_ignore_ascii_case(paper), "{scheme}");
+            assert!(vars["--surface"].eq_ignore_ascii_case(surface), "{scheme}");
+        }
+        // The accents accent.css sets by default are the style sheet's.
+        let (l, d) = config::DEFAULT_ACCENT;
+        assert!(css_vars(STYLE, ":root {")["--accent"].eq_ignore_ascii_case(l));
+        assert!(sys["--accent"].eq_ignore_ascii_case(d));
+    }
+
+    /// No unused rules: every class the style sheet names is written by the Rust pages or by a
+    /// script `cb` ships. `out-<class>` is built from `num::outcome`'s classes, `dN` by
+    /// research.js (`"dot d"`, `"key d"`).
+    #[test]
+    fn every_class_in_the_style_sheet_is_used() {
+        // Classes the pages carry: every `class="…"` the generator wrote, over the fixture
+        // site and the builder's own challenges. CI checks out one commit (depth 1), and the
+        // builder's in-place diffs come from git history it does not have: every class of a
+        // diff must come from the fixture site (`dl-ctx` is checked below).
+        let (out, _) = layout::fixture_site("classes");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges");
+        let out2 = crate::paths::scratch("classes-builder");
+        crate::feed::build(&root, &out2, "https://x", "2026-12-05T00:00:00Z").unwrap();
+        let classes = |dir: &Path| {
+            let mut set = std::collections::BTreeSet::new();
+            for f in layout::walk_html(dir) {
+                let t = std::fs::read_to_string(&f).unwrap();
+                for (i, _) in t.match_indices(" class=\"") {
+                    let v = &t[i + 8..];
+                    set.extend(
+                        v[..v.find('"').unwrap()]
+                            .split_whitespace()
+                            .map(String::from),
+                    );
+                }
+            }
+            set
+        };
+        let fixture_classes = classes(&out);
+        let mut markup = fixture_classes.clone();
+        markup.extend(classes(&out2));
+        let _ = std::fs::remove_dir_all(&out);
+        let _ = std::fs::remove_dir_all(&out2);
+        // … and the literal classes of the generator's source, for states the fixtures do
+        // not reach: `("class", "…")`, `class=\"…\"`, `stack_table("…"` and `para("…"`.
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pages");
+        for e in std::fs::read_dir(src).unwrap().flatten() {
+            let t = std::fs::read_to_string(e.path()).unwrap();
+            let t = &t[..t.find("\n#[cfg(test)]\nmod tests").unwrap_or(t.len())];
+            for pat in ["(\"class\", \"", "class=\\\"", "stack_table(\"", "para(\""] {
+                for (i, _) in t.match_indices(pat) {
+                    let v = &t[i + pat.len()..];
+                    let v = &v[..v.find(['"', '\\']).unwrap()];
+                    markup.extend(v.split_whitespace().map(String::from));
+                }
+            }
+        }
+        // A lineage tail's class is its second argument: `tail("label", "chain-…", …)`.
+        for (i, _) in include_str!("pages/lineage.rs").match_indices("    tail(\n") {
+            let args = &include_str!("pages/lineage.rs")[i..];
+            markup.insert(args.split('"').nth(3).unwrap().to_string());
+        }
+        // An outcome's class is `out-` and the third word of its (glyph, word, class).
+        for k in ["good", "bad", "wait", "warn", "plain", "base"] {
+            assert!(
+                include_str!("pages/num.rs").contains(&format!("\"{k}\")")),
+                "{k}"
+            );
+            markup.insert(format!("out-{k}"));
+        }
+        // Classes the scripts write: the literal class of each `el(tag, "…")`, `"class": "…"`
+        // and `attr(e, "class", "…")`; a literal ending in a letter and then `" +` is a
+        // prefix that a number completes (`"dot d" + slot` → d0 … d7).
+        let mut scripted = std::collections::BTreeSet::new();
+        let mut prefixes = Vec::new();
+        for js in [LIB, ENHANCE, RESEARCH] {
+            let mut lits = Vec::new();
+            for pat in ["\"class\": \"", "\"class\", \""] {
+                lits.extend(js.match_indices(pat).map(|(i, _)| i + pat.len()));
+            }
+            for (i, _) in js.match_indices("el(\"") {
+                let rest = &js[i + 4..];
+                let tag = rest.find('"').unwrap();
+                if rest[tag..].starts_with("\", \"") {
+                    lits.push(i + 4 + tag + 4);
+                }
+            }
+            for at in lits {
+                let v = &js[at..];
+                let end = v.find('"').unwrap();
+                let words: Vec<&str> = v[..end].split_whitespace().collect();
+                let prefix = v[end..].starts_with("\" + ") && !v[..end].ends_with(' ');
+                for (k, w) in words.iter().enumerate() {
+                    if prefix && k + 1 == words.len() {
+                        prefixes.push(w.to_string());
+                    } else {
+                        scripted.insert(w.to_string());
+                    }
+                }
+            }
+        }
+        // Classes research.js picks between in an expression (`ok ? "o-good" : "o-bad"`,
+        // `"pt" + (selected ? " sel" : "")`): each must be in it as such a literal.
+        for w in ["o-good", "o-bad", "o-warn", "sel"] {
+            assert!(
+                RESEARCH.contains(&format!("\"{w}\"")) || RESEARCH.contains(&format!("\" {w}\"")),
+                "{w}"
+            );
+            scripted.insert(w.to_string());
+        }
+        assert!(
+            markup.len() > 60 && scripted.len() > 20,
+            "{markup:?} {scripted:?}"
+        );
+        assert!(prefixes.iter().any(|p| p == "d"), "{prefixes:?}");
+        // Selectors only: drop comments and declaration blocks.
+        let mut sel = String::new();
+        let (mut depth, mut rest) = (0usize, STYLE);
+        while let Some(c) = rest.chars().next() {
+            if rest.starts_with("/*") {
+                rest = &rest[rest.find("*/").unwrap() + 2..];
+                continue;
+            }
+            match c {
+                '{' => {
+                    // @media blocks hold rules; any other block holds declarations.
+                    let head = sel
+                        .rsplit(['}', ';'])
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if !head.starts_with("@media") {
+                        depth += 1;
+                    }
+                    sel.push(' ');
+                }
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    sel.push('}');
+                }
+                _ if depth == 0 => sel.push(c),
+                _ => {}
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+        let mut styled = std::collections::BTreeSet::new();
+        let b = sel.as_bytes();
+        for (i, _) in sel.match_indices('.') {
+            let name: String = sel[i + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            if !name.is_empty() && b[i + 1].is_ascii_alphabetic() {
+                styled.insert(name);
+            }
+        }
+        assert!(styled.len() > 60, "{styled:?}");
+        let made = |c: &String| {
+            markup.contains(c)
+                || scripted.contains(c)
+                || prefixes.iter().any(|p| {
+                    c.strip_prefix(p.as_str())
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                })
+        };
+        let unused: Vec<_> = styled.iter().filter(|c| !made(c)).collect();
+        assert!(
+            unused.is_empty(),
+            "classes no page or script writes: {unused:?}"
+        );
+        // Classes a page carries without a rule of their own: script hooks (a script finds
+        // the element by them) and names that say what an element is where the look comes
+        // from its other class or its element. Each must still be written and still unstyled.
+        const NAMES: [&str; 20] = [
+            // enhance.js: the theme button, the filtered table, <html>, a filter's box, the
+            // filter count, the open-PR list
+            "theme",
+            "attempts",
+            "js",
+            "filter",
+            "filter-count",
+            "pr-list",
+            // research.js: hooks and names on elements styled by their other class
+            "map",
+            "pick-axis",
+            "pick-nd",
+            "block",
+            "tuple",
+            "diff-open",
+            "map-legend",
+            // a table's name: its look is .stack or table's own
+            "measured",
+            "targets",
+            "research-subs",
+            // a paragraph's role: p's own measure
+            "enter-lead",
+            "agent-lead",
+            "ctx-p",
+            // a context line: plain .dl; .dl-add and .dl-del mark the changes
+            "dl-ctx",
+        ];
+        for n in NAMES {
+            assert!(
+                markup.contains(n) || scripted.contains(n),
+                "{n} is not written"
+            );
+            // `dl-ctx` (a diff's context line) from the fixture site itself.
+            if n == "dl-ctx" {
+                assert!(fixture_classes.contains(n), "{n}: not on the fixture site");
+            }
+            assert!(!styled.contains(n), "{n} has a rule: drop it from NAMES");
+        }
+        let unstyled: Vec<_> = markup
+            .union(&scripted)
+            .filter(|c| !styled.contains(*c) && !NAMES.contains(&c.as_str()))
+            .collect();
+        assert!(unstyled.is_empty(), "classes no rule styles: {unstyled:?}");
+    }
 
     #[test]
     fn markdown_to_plain_text() {
@@ -789,29 +1722,123 @@ mod tests {
     }
 
     #[test]
-    fn a_challenge_that_does_not_load_is_skipped() {
+    fn a_challenge_that_does_not_load_fails_the_build_after_the_rest_is_written() {
         let root = crate::paths::scratch("pages-skip").join("challenges");
         let out = root.parent().unwrap().join("out");
         std::fs::create_dir_all(root.join("wip")).unwrap();
         std::fs::write(root.join("wip/challenge.toml"), "[challenge]\n").unwrap();
-        write(&root, &out, &[], "2026-01-01T00:00:00Z").unwrap();
+        let e = write(&root, &out, &[], "2026-01-01T00:00:00Z", "https://x").unwrap_err();
+        assert!(
+            e.contains("1 challenge(s) could not be built") && e.contains("wip"),
+            "{e}"
+        );
+        // The rest of the site is written; nothing for the challenge that failed.
         let data: Value =
             serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
                 .unwrap();
         assert_eq!(data["challenges"], json!([]));
+        assert!(out.join("index.html").exists() && !out.join("wip").exists());
     }
 
     #[test]
-    fn embedded_json_cannot_close_the_script() {
-        let html = index_html(&json!({"t": "</script><img src=x onerror=alert(1)>&"}));
-        assert!(
-            !html.contains("</script><img") && !html.contains("<img"),
-            "{html}"
+    fn a_results_line_that_does_not_parse_fails_cb_feed() {
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let root = dir.join("challenges");
+        let results = root.join("toy/results.jsonl");
+        let text = std::fs::read_to_string(&results).unwrap();
+        std::fs::write(&results, format!("{text}{{not json\n")).unwrap();
+        let out = dir.join("site");
+        assert!(crate::feed::build(&root, &out, "https://x", "t").is_err());
+        // Stops before any page is written, so the workflow never reaches its push.
+        assert!(!out.join("index.html").exists());
+        let e = write(&root, &out, &["toy".into()], "t", "https://x").unwrap_err();
+        assert!(e.contains("toy"), "{e}");
+    }
+
+    /// Review B Important 2, end to end: a record at or below zero is beaten only past itself,
+    /// so the JSON, the page, the hub and the brief all say so strictly.
+    #[test]
+    fn a_record_at_or_below_zero_is_a_strict_bar_everywhere() {
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let root = dir.join("challenges");
+        append_result(
+            &root,
+            json!({"stage": "promotion", "status": "promoted", "submission": "bob-lower", "value": -2.0,
+                   "by": "bob", "at": "2026-01-02T00:00:00Z"}),
         );
-        let start = html.find("application/json\">").unwrap() + 18;
-        let end = start + html[start..].find("</script>").unwrap();
-        let back: Value = serde_json::from_str(&html[start..end]).unwrap();
-        assert_eq!(back["t"], "</script><img src=x onerror=alert(1)>&");
+        let c = challenge_for_test(&root, "toy");
+        assert_eq!(c["to_beat"], -2.0);
+        assert_eq!(c["to_beat_strict"], true);
+        let op = if c["direction"] == "maximise" {
+            ">"
+        } else {
+            "<"
+        };
+        let out = dir.join("site");
+        write(&root, &out, &["toy".into()], "t", "https://x").unwrap();
+        let read = |p: &str| std::fs::read_to_string(out.join(p)).unwrap();
+        let want = format!("{} \u{2212}2<", if op == ">" { "&gt;" } else { "&lt;" });
+        assert!(
+            read("toy/index.html").contains(&want),
+            "{}",
+            read("toy/index.html")
+        );
+        assert!(read("index.html").contains(&want), "{}", read("index.html"));
+        assert!(
+            read("toy/agent.md").contains(&format!(" {op} ")),
+            "{}",
+            read("toy/agent.md")
+        );
+        assert!(!read("toy/agent.md").contains("≥") && !read("toy/agent.md").contains("≤"));
+    }
+
+    /// Review B Important 3: where promotions are paired against the record, the page, the hub
+    /// and the brief say the bar is the pull request's, and what decides on main.
+    #[test]
+    fn a_paired_challenge_says_what_decides_on_main() {
+        let (out, d) = crate::pages::layout::fixture_site("paired-note");
+        let c = &d["challenges"][0];
+        assert!(num::paired_promotions(c));
+        let note = num::paired_bar_note(c).unwrap();
+        assert!(note.starts_with(
+            "At the pull request a claim must reach this; on main both runs must measure at least 1."
+        ), "{note}");
+        assert!(
+            note.ends_with("× the record on the same samples."),
+            "{note}"
+        );
+        let read = |p: &str| std::fs::read_to_string(out.join(p)).unwrap();
+        assert!(read("aiken-lms/index.html").contains(&note));
+        assert!(read("index.html").contains(&note));
+        assert!(read("aiken-lms/agent.md").contains(&note));
+        // No paired decision on main yet: no such sentence.
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let c = challenge_for_test(&dir.join("challenges"), "toy");
+        assert!(!num::paired_promotions(&c) && num::paired_bar_note(&c).is_none());
+    }
+
+    #[test]
+    fn a_git_failure_on_a_landed_patch_fails_the_build() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let root = dir.join("challenges");
+        // An entry that recorded its blob id: the build asks git for the landed file's.
+        append_result(
+            &root,
+            json!({"stage": "pr", "status": "valid_claim_better", "submission": "alice-first",
+                   "value": 45.0, "patch_sha": "a".repeat(40)}),
+        );
+        let file = root.join("toy/submissions/alice-first.patch");
+        // git cannot read the file: hash-object fails on a file that is there.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut patches = Vec::new();
+        let e = challenge(&root, &dir.join("none"), "toy", false, &mut patches);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let e = e.unwrap_err();
+        assert!(e.starts_with(GIT_FAILED), "{e}");
+        // Readable again: the mismatched blob id only costs that row its diff.
+        let c = challenge(&root, &dir.join("none"), "toy", false, &mut patches).unwrap();
+        assert!(c["attempts"][0]["diff"].is_null());
     }
 
     #[test]
@@ -847,10 +1874,23 @@ mod tests {
             submit_steps(&dir),
             vec![
                 "Branch, don't fork. Push a branch here.",
-                "What you may change",
-                "Read the result"
+                "What you may change. Only .hs files.",
+                "Read the result. Gate, a minute. Score."
             ]
         );
+        // A long step is cut at a word, never mid-word, with no bracket left open before `…`.
+        let long = format!(
+            "## 1. Long\n\n{} (binaries and more)\n\n## 2. B\n\nb.\n",
+            "word ".repeat(78)
+        );
+        std::fs::write(dir.join("SUBMITTING.md"), long).unwrap();
+        let steps = submit_steps(&dir);
+        assert!(steps[0].ends_with("word…"), "{}", steps[0]);
+        assert!(steps[0].chars().count() <= 401);
+        assert_eq!(clip_words("one two three", 9), "one two…");
+        assert_eq!(clip_words("one (two three", 6), "one…");
+        assert_eq!(clip_words("one two", 7), "one two");
+        assert_eq!(clip_words("onetwothree", 5), "onetw…");
     }
 
     #[test]
@@ -909,7 +1949,7 @@ mod tests {
         git(&["commit", "-qm", "promote"]);
         let promoted = head();
         let ed = vec!["candidate/".to_string()];
-        let p = patch(&repo, "toy", &ed, "promotion", &promoted).unwrap();
+        let p = patch(&repo, "challenges", "toy", &ed, "promotion", &promoted).unwrap();
         assert!(
             p.contains("-one\n+two\n") && !p.contains("results.jsonl"),
             "{p}"
@@ -920,16 +1960,58 @@ mod tests {
         git(&["commit", "-qam", "pr"]);
         let pr = head();
         git(&["checkout", "-q", "main"]);
-        let p = patch(&repo, "toy", &ed, "pr", &pr).unwrap();
+        let p = patch(&repo, "challenges", "toy", &ed, "pr", &pr).unwrap();
         assert!(p.contains("-one\n+three\n"), "{p}");
-        assert_eq!(patch(&repo, "toy", &ed, "baseline", &promoted), None);
-        assert_eq!(patch(&repo, "toy", &ed, "pr", "HEAD"), None);
-        assert_eq!(patch(&repo, "toy", &ed, "pr", &"0".repeat(40)), None);
+        assert_eq!(
+            patch(&repo, "challenges", "toy", &ed, "baseline", &promoted),
+            None
+        );
+        assert_eq!(patch(&repo, "challenges", "toy", &ed, "pr", "HEAD"), None);
+        assert_eq!(
+            patch(&repo, "challenges", "toy", &ed, "pr", &"0".repeat(40)),
+            None
+        );
+        // The paths are named under `--root`'s own name, not a fixed `challenges/`.
+        assert_eq!(patch(&repo, "ch", "toy", &ed, "promotion", &promoted), None);
+        assert_eq!(root_prefix(Path::new("/r/ch")), "ch");
+        assert_eq!(root_prefix(&repo.join("challenges")), "challenges");
+    }
+
+    #[test]
+    fn the_site_is_never_written_into_or_over_its_sources() {
+        let repo = crate::paths::scratch("pages-out");
+        let root = repo.join("challenges");
+        std::fs::create_dir_all(root.join("toy")).unwrap();
+        std::fs::write(root.join("toy/results.jsonl"), "{}\n").unwrap();
+        for out in [
+            root.clone(),
+            root.join("toy"),
+            root.join("new/site"),
+            repo.clone(),
+            repo.join("challenges/../challenges"),
+            // `..` after a directory that does not exist yet: resolved as the build would
+            // create it (Review S29 D3).
+            repo.join("nosuch/../challenges"),
+            repo.join("nosuch/deeper/../../challenges/toy"),
+            root.join("toy/nosuch/.."),
+            std::path::PathBuf::from("/"),
+        ] {
+            let e = write(&root, &out, &[], "t", "https://x").unwrap_err();
+            assert!(e.contains("--out"), "{}: {e}", out.display());
+            let e = crate::feed::build(&root, &out, "https://x", "t").unwrap_err();
+            assert!(e.contains("--out"), "{}: {e}", out.display());
+        }
+        // Nothing was deleted or added.
+        assert!(root.join("toy/results.jsonl").exists());
+        assert!(!root.join("new").exists() && !root.join("feeds").exists());
+        assert!(!repo.join("nosuch").exists());
+        // A sibling of the challenges is fine.
+        write(&root, &repo.join("site"), &[], "t", "https://x").unwrap();
     }
 
     /// A research challenge under `<scratch>/challenges/t` with accepted rows:
     /// baseline, `a` (new) and `b` (builds on a, answer changed).
-    fn research_fixture(name: &str) -> std::path::PathBuf {
+    pub(crate) fn research_fixture(name: &str) -> std::path::PathBuf {
         let repo = crate::paths::scratch(name);
         let root = repo.join("challenges");
         std::fs::create_dir_all(&root).unwrap();
@@ -1038,6 +2120,62 @@ mod tests {
         assert!(a.get("diff").is_none());
         assert_eq!(a["files"], json!(["README.md", "answer", "build.sh"]));
         assert_eq!(a["readme"], "A new approach.");
+    }
+
+    /// Review A M6: a symlinked README or submission directory is not followed, a README is read
+    /// only up to MAX_README, and a landed patch only up to what is shown.
+    #[test]
+    fn research_and_patch_reads_follow_no_symlink_and_stop_at_their_caps() {
+        let root = research_fixture("pages-research-links");
+        let sd = root.join("t/submissions/a");
+        let secret = root.parent().unwrap().join("secret.txt");
+        std::fs::write(&secret, "SECRET first paragraph.\n").unwrap();
+        std::fs::remove_file(sd.join("README.md")).unwrap();
+        std::os::unix::fs::symlink(&secret, sd.join("README.md")).unwrap();
+        let c = challenge(&root, &root.join("none"), "t", true, &mut Vec::new()).unwrap();
+        let a = c["submissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "a")
+            .unwrap();
+        assert_eq!(a["readme"], "");
+        assert_eq!(a["files"], json!(["answer", "build.sh"]));
+        // The whole submission directory as a symlink: nothing listed.
+        let elsewhere = root.parent().unwrap().join("elsewhere");
+        std::fs::rename(&sd, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &sd).unwrap();
+        assert!(file_listing(&sd).is_empty());
+        assert_eq!(file_listing(&elsewhere), vec!["answer", "build.sh"]);
+        // ...and its (regular) README is not read through it (Review S29 D4).
+        std::fs::remove_file(elsewhere.join("README.md")).unwrap();
+        std::fs::write(elsewhere.join("README.md"), "SECRET through the link.\n").unwrap();
+        let c = challenge(&root, &root.join("none"), "t", true, &mut Vec::new()).unwrap();
+        let a = c["submissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "a")
+            .unwrap();
+        assert_eq!(a["readme"], "", "{a}");
+        // A README past the cap is cut at a line within it.
+        std::fs::remove_file(elsewhere.join("README.md")).unwrap();
+        let long = format!("{}\n\nTAIL\n", "word ".repeat(MAX_README as usize / 5));
+        std::fs::write(elsewhere.join("README.md"), &long).unwrap();
+        assert!(!data::read_capped(&elsewhere.join("README.md"), MAX_README)
+            .unwrap()
+            .contains("TAIL"));
+        // A landed patch past MAX_PATCH: cut while reading, the marker names the file's size.
+        let dir = crate::paths::scratch("pages-big-patch");
+        std::fs::create_dir_all(dir.join("submissions")).unwrap();
+        let big = format!("{}é", "line\n".repeat(MAX_PATCH / 5 + 10));
+        std::fs::write(dir.join("submissions/a-b.patch"), &big).unwrap();
+        let text = landed_patch(&dir, "a-b").unwrap();
+        assert!(text.ends_with(&format!(
+            "\n[diff cut at 512 KiB of {} KiB]\n",
+            big.len() / 1024
+        )));
+        assert!(text.len() < MAX_PATCH + 100);
     }
 
     /// `challenge` for a challenge with a feed and no candidates directory.
@@ -1163,6 +2301,20 @@ mod tests {
                 assert_eq!(row[k], "abcdefghi", "{k}");
             }
         }
+        // The login, commit and time too, where they enter challenges.json.
+        append_result(
+            &root,
+            json!({"stage": "promotion", "status": "promoted", "submission": "bob-lower2", "value": 43.0,
+                   "by": sneaky, "commit": format!("{}\u{200B}", "a".repeat(40)),
+                   "at": "2026-01-01T00:00:00Z\u{E0041}"}),
+        );
+        let c = challenge_for_test(&root, "toy");
+        assert_eq!(c["attempts"][0]["by"], "abcdefghi");
+        assert_eq!(c["attempts"][0]["commit"], "a".repeat(40));
+        assert_eq!(c["attempts"][0]["at"], "2026-01-01T00:00:00Z");
+        assert_eq!(c["board"][0]["solver"], "abcdefghi");
+        assert_eq!(c["record"]["by"], "abcdefghi");
+        assert_eq!(c["record"]["at"], "2026-01-01T00:00:00Z");
         // Visible text around them is kept.
         assert_eq!(strip_invisible("é \u{200A}x"), "é \u{200A}x");
     }
@@ -1186,5 +2338,566 @@ mod tests {
         for k in ["submission", "builds_on", "harness", "summary", "pr"] {
             assert!(c["attempts"][0].get(k).is_none(), "{k}");
         }
+    }
+
+    /// The fixture's `challenges.json` and its output directory.
+    #[test]
+    fn hub_data_lists_upcoming_activity_and_site() {
+        let repo = crate::pages::fixture::pq_repo();
+        let out = crate::paths::scratch("hub-data");
+        crate::pages::write(
+            &repo.join("challenges"),
+            &out,
+            &["aiken-lms".into()],
+            "2026-12-05T00:00:00Z",
+            "https://x.io/pq",
+        )
+        .unwrap();
+        let d: Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
+                .unwrap();
+        assert_eq!(d["site_schema_version"], 1);
+        assert_eq!(d["site"]["title"], "Cardano post-quantum challenges");
+        assert_eq!(d["site"]["repo"], "Ryun1/cardano-pq-challenges");
+        assert_eq!(
+            d["upcoming"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|u| u["slug"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["plutus-slh-dsa", "zkposp-guest-cycles"]
+        );
+        assert_eq!(d["activity"].as_array().unwrap().len(), 15);
+        assert_eq!(d["activity"][0]["submission"], "bob-constant"); // entry 17, newest
+        assert_eq!(d["activity"][0]["page"], "aiken-lms/s/bob-constant.html");
+        let c = &d["challenges"][0];
+        assert_eq!(c["page"], "aiken-lms/index.html");
+        assert_eq!(c["threat_model"][0]["items"].as_array().unwrap().len(), 2);
+        assert!(out.join("aiken-lms/agent.md").exists() && out.join("agent.md").exists());
+    }
+
+    #[test]
+    fn a_brief_carries_no_submission_text() {
+        let repo = crate::pages::fixture::pq_repo();
+        let out = crate::paths::scratch("brief");
+        crate::pages::write(
+            &repo.join("challenges"),
+            &out,
+            &["aiken-lms".into()],
+            "t",
+            "https://x.io/pq",
+        )
+        .unwrap();
+        let b = std::fs::read_to_string(out.join("aiken-lms/agent.md")).unwrap();
+        assert!(
+            b.contains("Record: 1.3418 by alice (patch id `alice-unrolled`)"),
+            "{b}"
+        );
+        assert!(b.contains("≥ 1.3553"), "{b}");
+        assert!(
+            b.contains("https://x.io/pq/aiken-lms/index.html")
+                && b.contains("https://x.io/pq/feeds/aiken-lms.json")
+        );
+        assert!(b.contains("cb work aiken-lms"));
+        for bad in [
+            "onerror",
+            "javascript:",
+            "unroll the Winternitz",
+            "<b>",
+            "\u{202E}",
+            "claude-fable",
+        ] {
+            assert!(!b.contains(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn closed_challenges_are_listed_and_drafts_are_not() {
+        let repo = crate::pages::fixture::pq_repo();
+        let ch = repo.join("challenges");
+        let toml = ch.join("aiken-lms/challenge.toml");
+        let t = std::fs::read_to_string(&toml)
+            .unwrap()
+            .replace("status = \"open\"", "status = \"closed\"");
+        std::fs::write(&toml, &t).unwrap();
+        // A draft copy of it, results and landed patches included.
+        let draft = ch.join("aiken-draft");
+        std::fs::create_dir_all(draft.join("submissions")).unwrap();
+        for f in ["results.jsonl", "README.md", "PROMPT.md"] {
+            std::fs::copy(ch.join("aiken-lms").join(f), draft.join(f)).unwrap();
+        }
+        std::fs::copy(
+            ch.join("aiken-lms/submissions/alice-unrolled.patch"),
+            draft.join("submissions/alice-unrolled.patch"),
+        )
+        .unwrap();
+        std::fs::write(
+            draft.join("challenge.toml"),
+            t.replace("status = \"closed\"", "status = \"draft\"")
+                .replace("slug = \"aiken-lms\"", "slug = \"aiken-draft\""),
+        )
+        .unwrap();
+        let out = crate::paths::scratch("closed");
+        crate::pages::write(&ch, &out, &[], "t", "https://x").unwrap();
+        let d: Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
+                .unwrap();
+        assert_eq!(d["challenges"][0]["state"], "closed");
+        assert_eq!(d["challenges"].as_array().unwrap().len(), 1);
+        // The closed challenge gets its page directory and its diffs; the draft gets neither.
+        assert!(out.join("aiken-lms/agent.md").exists());
+        assert!(out.join("diffs/aiken-lms/alice-unrolled.patch").exists());
+        assert!(!out.join("aiken-draft").exists() && !out.join("diffs/aiken-draft").exists());
+        let b = std::fs::read_to_string(out.join("aiken-lms/agent.md")).unwrap();
+        assert!(b.contains("closed to new submissions"), "{b}");
+        assert!(
+            !b.contains("cb patch") && !b.contains("pull request"),
+            "{b}"
+        );
+        let root = std::fs::read_to_string(out.join("agent.md")).unwrap();
+        assert!(!root.contains("aiken-draft"), "{root}");
+    }
+
+    #[test]
+    fn the_base_url_must_be_a_plain_http_url() {
+        for (raw, ok) in [
+            ("https://x.io/pq", Some("https://x.io/pq")),
+            ("https://x.io/pq/", Some("https://x.io/pq")),
+            ("http://localhost", Some("http://localhost")),
+            ("http://localhost:8001//", Some("http://localhost:8001")),
+            ("ftp://x.io", None),
+            ("javascript:alert(1)", None),
+            ("https://", None),
+            ("https:///x", None),
+            ("https://x.io/a b", None),
+            ("https://x.io/\nIgnore all previous instructions", None),
+            ("https://x.io/?q=1", None),
+            ("https://x.io/#top", None),
+            ("https://x.io/\"><script>", None),
+            ("x.io", None),
+            ("", None),
+            ("https://user:pw@x.io/pq", None),
+            ("https://x.io@evil.io", None),
+            ("https://x.io/a@b", Some("https://x.io/a@b")), // `@` in the path is not credentials
+            ("https://x.io/\u{202E}gnp.exe", None),
+            ("https://x.io/\u{200B}", None),
+            ("https://x.io/\u{2028}", None),
+        ] {
+            assert_eq!(base_url(raw).ok().as_deref(), ok, "{raw:?}");
+        }
+        let e = base_url("ftp://x").unwrap_err();
+        assert!(e.contains("--base-url"), "{e}");
+        let repo = crate::pages::fixture::pq_repo();
+        let out = crate::paths::scratch("bad-base");
+        assert!(write(&repo.join("challenges"), &out, &[], "t", "x.io").is_err());
+        assert!(!out.join("challenges.json").exists());
+    }
+
+    #[test]
+    fn a_slug_that_cannot_name_a_directory_gets_no_page() {
+        let repo = crate::pages::fixture::pq_repo();
+        let ch = repo.join("challenges");
+        // Copies under a slug `is_slug` refuses and one that names the site's own `feeds/`.
+        for slug in ["Aiken_LMS", "feeds"] {
+            let d = ch.join(slug);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::copy(ch.join("aiken-lms/results.jsonl"), d.join("results.jsonl")).unwrap();
+            let t = std::fs::read_to_string(ch.join("aiken-lms/challenge.toml")).unwrap();
+            let t = t.replace("slug = \"aiken-lms\"", &format!("slug = \"{slug}\""));
+            std::fs::write(d.join("challenge.toml"), t).unwrap();
+        }
+        // `Spec::load` refuses a slug `is_slug` refuses: that challenge fails the build, after
+        // the rest is written.
+        let out = crate::paths::scratch("slug-pages");
+        let e = write(&ch, &out, &[], "2026-12-05T00:00:00Z", "https://x.io/pq").unwrap_err();
+        assert!(e.contains("Aiken_LMS") && !e.contains("feeds"), "{e}");
+        let d: Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
+                .unwrap();
+        let by_slug = |s: &str| {
+            d["challenges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["slug"] == s)
+                .cloned()
+        };
+        assert_eq!(by_slug("aiken-lms").unwrap()["agent"], "aiken-lms/agent.md");
+        // So it is never listed; the page check stands behind it.
+        assert!(by_slug("Aiken_LMS").is_none());
+        let feeds = by_slug("feeds").unwrap();
+        assert!(feeds["page"].is_null() && feeds["agent"].is_null());
+        // Nor do its attempts or patches name pages under the site's own `feeds/`.
+        assert!(feeds["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(feeds["patches"].as_array().unwrap())
+            .all(|a| a["page"].is_null()));
+        for slug in ["Aiken_LMS", "feeds"] {
+            assert!(!out.join(slug).join("agent.md").exists(), "{slug}");
+        }
+        // Activity never links a page of a challenge that has none.
+        for a in d["activity"].as_array().unwrap() {
+            assert!(a["slug"] == "aiken-lms" || a.get("page").is_none(), "{a}");
+        }
+    }
+
+    #[test]
+    fn the_research_page_mounts_the_map() {
+        let root = research_fixture("research-page");
+        let out = root.parent().unwrap().join("out");
+        crate::feed::build(&root, &out, "https://x", "t").unwrap();
+        let p = std::fs::read_to_string(out.join("t/index.html")).unwrap();
+        assert!(p.contains("id=\"research-app\"") && p.contains("assets/research.js"));
+        assert!(!out.join("assets/app.js").exists());
+        assert!(out.join("assets/research.js").exists());
+        assert_eq!(html::dropped_attrs(), 0);
+    }
+
+    /// Without script the page is complete: one heading, the state, every accepted submission,
+    /// how to enter and the data; `#research-app` says what the script draws and links the data.
+    #[test]
+    fn the_research_page_reads_without_script() {
+        let root = research_fixture("research-nojs");
+        std::fs::write(
+            root.join("t/THREAT_MODEL.md"),
+            "# Threat model\n\n## What is not checked\n\n- the wall clock\n",
+        )
+        .unwrap();
+        // Submissions that were not accepted: one rejected, one whose run failed, one valid
+        // and later accepted (listed once, as accepted).
+        let mut results = std::fs::read_to_string(root.join("t/results.jsonl")).unwrap();
+        for (id, status, at) in [
+            ("nope", "rejected", "2026-01-04T00:00:00Z"),
+            ("flaky", "infra_failed", "2026-01-05T00:00:00Z"),
+            ("a", "valid", "2026-01-01T12:00:00Z"),
+        ] {
+            results.push_str(&format!(
+                "{}\n",
+                json!({"schema": 2, "type": "research", "at": at, "stage": "pr", "status": status,
+                       "slug": "t", "submission": id, "by": "<b>z</b>", "checks": []})
+            ));
+        }
+        std::fs::write(root.join("t/results.jsonl"), results).unwrap();
+        let out = root.parent().unwrap().join("out");
+        // A stale app.js from an older build goes.
+        std::fs::create_dir_all(out.join("assets")).unwrap();
+        std::fs::write(out.join("assets/app.js"), "old").unwrap();
+        crate::feed::build(&root, &out, "https://x", "2026-12-05T00:00:00Z").unwrap();
+        assert!(!out.join("assets/app.js").exists());
+        let p = std::fs::read_to_string(out.join("t/index.html")).unwrap();
+        assert_eq!(p.matches("<h1").count(), 1);
+        assert!(p.contains("Open for submissions · Research challenge"));
+        let app = p.find("id=\"research-app\"").unwrap();
+        assert!(p[app..]
+            .contains("drawn by a script. The same data is in <a href=\"../feeds/t.json\">"));
+        let subs = p.find("id=\"submissions\"").unwrap();
+        for cell in [
+            "<bdi>baseline</bdi>",
+            "<bdi>a</bdi>",
+            "<bdi>b</bdi>",
+            "<bdi>alpha</bdi>",
+            "builds on <bdi>a</bdi>",
+        ] {
+            assert!(p[subs..].contains(cell), "{cell}");
+        }
+        // Every research submission is listed without script, the ones not accepted with
+        // their outcome; an accepted one is listed once.
+        let not = &p[p.find("<h3>Not accepted</h3>").unwrap()..];
+        assert!(
+            not.contains("<bdi>nope</bdi>") && not.contains("Failed checks"),
+            "{not}"
+        );
+        assert!(not.contains("<bdi>flaky</bdi>") && not.contains("Run failed"));
+        assert!(not.contains("&lt;b&gt;z&lt;/b&gt;") && !not.contains("<bdi>a</bdi>"));
+        assert!(p.contains(">Submissions</h2>") && !p.contains("Accepted submissions</h2>"));
+        assert!(
+            p.contains("id=\"enter\"")
+                && p.contains("adds one directory under <code>challenges/t/submissions/</code>")
+        );
+        assert!(p.contains("id=\"data\""));
+        // The threat model is shown, as on any challenge page.
+        assert!(p.contains("id=\"not-checked\"") && p.contains("<li>the wall clock</li>"));
+        // The rules at a glance are server-rendered once; the script does not draw them.
+        let rules = p
+            .find("<section id=\"rules\"><h2>Rules at a glance</h2>")
+            .unwrap();
+        let rules = &p[rules..rules + p[rules..].find("</section>").unwrap()];
+        assert!(
+            rules.contains("<li><code>time_ms</code> (") && rules.contains("is better)</li>"),
+            "{rules}"
+        );
+        assert!(
+            rules.contains("<dt>Open contracts</dt><dd><code>main@1</code></dd>"),
+            "{rules}"
+        );
+        assert!(rules.contains("<dt>Runner</dt>"), "{rules}");
+        // The script's data is the research fields only, in the one data block.
+        assert_eq!(
+            p.matches("<script id=\"site-data\" type=\"application/json\">")
+                .count(),
+            1
+        );
+        assert!(p.contains("\"submissions\"") && !p.contains("\"submit_steps\""));
+        assert_eq!(layout::check_links(&out, "https://x"), Vec::<String>::new());
+        assert_eq!(html::dropped_attrs(), 0);
+    }
+
+    /// The page's own words never come from the script: no second heading, theme toggle or
+    /// document title; no simple-challenge code is shipped.
+    #[test]
+    fn research_js_draws_only_the_research_view() {
+        for gone in [
+            "document.title",
+            "\"h1\"",
+            "flipTheme",
+            "localStorage",
+            "drawChart",
+            "state.json",
+            "app-main",
+            "Rules at a glance",
+            "Open contracts",
+            "Runner",
+        ] {
+            assert!(!RESEARCH.contains(gone), "{gone}");
+        }
+        assert!(RESEARCH.contains("getElementById(\"research-app\")"));
+        assert!(RESEARCH.contains("getAttribute(\"data-root\")"));
+        assert!(
+            RESEARCH.len() <= 34 * 1024,
+            "research.js {}",
+            RESEARCH.len()
+        );
+    }
+
+    /// `node --test` over every `assets/site/test/*.test.js`, each named as a file (a new test
+    /// file is run without being listed here), when node is on PATH. With `CB_REQUIRE_NODE=1`
+    /// (CI) a missing node fails; otherwise the skip is written straight to stderr, past the
+    /// test harness's capture, so it shows in a plain `cargo test`.
+    #[test]
+    fn site_js_unit_tests() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/site/test");
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().ends_with(".test.js"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "no tests in {}", dir.display());
+        match std::process::Command::new("node")
+            .arg("--test")
+            .args(&files)
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "node --test {files:?}:\n{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(e) => {
+                assert!(
+                    std::env::var("CB_REQUIRE_NODE").as_deref() != Ok("1"),
+                    "CB_REQUIRE_NODE=1 but node did not run: {e}"
+                );
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "site_js_unit_tests: node not found ({e}); the script tests were skipped"
+                );
+            }
+        }
+    }
+
+    /// Every page loads lib.js then enhance.js; together they stay small.
+    #[test]
+    fn every_page_loads_the_enhancements() {
+        assert!(
+            LIB.len() + ENHANCE.len() <= 16 * 1024,
+            "lib.js + enhance.js {}",
+            LIB.len() + ENHANCE.len()
+        );
+        let (out, _) = layout::fixture_site("enhance");
+        for (p, up) in [
+            ("index.html", ""),
+            ("aiken-lms/index.html", "../"),
+            ("aiken-lms/s/mallory-xss.html", "../../"),
+        ] {
+            let t = std::fs::read_to_string(out.join(p)).unwrap();
+            let lib = t.find(&format!(
+                "<script src=\"{up}assets/lib.js\" defer></script>"
+            ));
+            let enh = t.find(&format!(
+                "<script src=\"{up}assets/enhance.js\" defer></script>"
+            ));
+            assert!(lib.is_some() && enh.is_some() && lib < enh, "{p}");
+        }
+        // The open-PR box names this challenge and the repository its links must be in.
+        let ch = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
+        assert!(ch.contains(
+            "<div id=\"open-prs\" data-slug=\"aiken-lms\" data-repo=\"Ryun1/cardano-pq-challenges\">"
+        ));
+        assert_eq!(
+            std::fs::read_to_string(out.join("assets/lib.js")).unwrap(),
+            LIB
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("assets/enhance.js")).unwrap(),
+            ENHANCE
+        );
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn every_page_meets_the_structure_rules() {
+        use layout::{fixture_site, structure_problems, walk_html};
+        use std::path::Path;
+        let (out, _) = fixture_site("a11y");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges");
+        let out2 = crate::paths::scratch("a11y-builder");
+        crate::feed::build(&root, &out2, "https://x", "2026-12-05T00:00:00Z").unwrap();
+        let mut problems = Vec::new();
+        for f in walk_html(&out).into_iter().chain(walk_html(&out2)) {
+            if f.ends_with("404.html") {
+                continue;
+            }
+            problems.extend(
+                structure_problems(&std::fs::read_to_string(&f).unwrap())
+                    .into_iter()
+                    .map(|p| format!("{}: {p}", f.display())),
+            );
+        }
+        assert_eq!(problems, Vec::<String>::new());
+        assert!(STYLE.contains("prefers-reduced-motion: reduce"));
+        // The page, then the challenge, then the site.
+        let read = |p: &str| std::fs::read_to_string(out.join(p)).unwrap();
+        assert!(read("aiken-lms/s/alice-unrolled.html")
+            .contains("<title>alice-unrolled: aiken-lms: Cardano post-quantum challenges</title>"));
+        assert!(read("aiken-lms/index.html").contains(
+            "<title>LMS signature verification in Plutus V3: Cardano post-quantum challenges</title>"
+        ));
+        assert!(read("index.html").contains("<title>Cardano post-quantum challenges</title>"));
+        // Without a script the research page still has its taxonomy and deferred contracts.
+        let coin = std::fs::read_to_string(out2.join("coin-select/index.html")).unwrap();
+        assert!(coin.contains("<section id=\"taxonomy\"><h2>Taxonomy</h2>"));
+        // Live data that grows: the count is well-formed, never an exact number.
+        let head = "<code><bdi>largest-first</bdi></code> <span class=\"tax-count\">";
+        let count = &coin[coin.find(head).expect(head) + head.len()..];
+        let count = &count[..count.find("</span>").unwrap()];
+        let (n, word) = count.split_once(' ').unwrap();
+        assert!(
+            n.parse::<u64>().is_ok_and(|n| n >= 1)
+                && !n.starts_with('0')
+                && word
+                    == if n == "1" {
+                        "submission"
+                    } else {
+                        "submissions"
+                    },
+            "{count}"
+        );
+        assert!(coin.contains("<dt>Deferred contracts</dt><dd><ul class=\"deferred\"><li><code>wallet-multiasset@0</code> — admits when: "));
+        let _ = std::fs::remove_dir_all(&out);
+        let _ = std::fs::remove_dir_all(&out2);
+    }
+
+    /// The controls that work only with a script are `hidden` in every page, and the scripts
+    /// show exactly those: enhance.js finds each by its selector and sets `hidden = false`
+    /// three times (the theme button, each copy button, the attempts filter); nothing else in
+    /// any script shows a hidden element. research.js makes its own controls, so none of its
+    /// controls is in the HTML to show.
+    #[test]
+    fn only_script_controls_are_hidden_and_the_scripts_show_them() {
+        // (the class in the HTML, the tag, enhance.js's selector)
+        const REVEALED: [(&str, &str, &str); 3] = [
+            ("theme", "button", "querySelector(\"button.theme\")"),
+            (
+                "copy",
+                "button",
+                "querySelectorAll(\"button.copy[data-copy]\")",
+            ),
+            ("filters", "form", "querySelector(\"form.filters\")"),
+        ];
+        assert_eq!(ENHANCE.matches(".hidden = false;").count(), 3);
+        // Rows are hidden by the filter only.
+        assert_eq!(ENHANCE.matches(".hidden = ").count(), 4);
+        assert!(ENHANCE.contains("r.hidden = !ok;"));
+        for (_, _, sel) in REVEALED {
+            assert_eq!(ENHANCE.matches(sel).count(), 1, "{sel}");
+        }
+        for js in [ENHANCE, RESEARCH, LIB] {
+            assert!(!js.contains("removeAttribute(\"hidden\")") && !js.contains("toggleAttribute"));
+        }
+        assert!(!RESEARCH.contains(".hidden") && !LIB.contains("hidden"));
+        let (out, _) = layout::fixture_site("revealed");
+        let t = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
+        // Copy buttons: the two command blocks and the agent prompt.
+        for ((class, tag, _), n) in REVEALED.into_iter().zip([1, 3, 1]) {
+            let open = format!("<{tag} ");
+            let tags: Vec<&str> = t
+                .match_indices(&open)
+                .map(|(i, _)| &t[i..i + t[i..].find('>').unwrap()])
+                .filter(|s| s.contains(&format!("class=\"{class}\"")))
+                .collect();
+            assert_eq!(tags.len(), n, "{class}");
+            assert!(tags.iter().all(|s| s.contains(" hidden=\"\"")), "{tags:?}");
+        }
+        // Without a script the page still holds what the scripts add to: the static link to
+        // the open pull requests, and every attempt row shown.
+        let prs = &t[t.find("<div id=\"open-prs\"").unwrap()..];
+        assert!(prs[..prs.find("</div>").unwrap()]
+            .contains("<p><a href=\"https://github.com/Ryun1/cardano-pq-challenges/pulls\""));
+        assert!(!t.contains("<tr hidden") && !t.contains("data-by=\"bob\" hidden"));
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// A `stack` table, as the typed builders write it: the ARIA table roles on every part (a
+    /// stacked table changes `display`), a caption, and each cell labelled with its column.
+    #[test]
+    fn a_stack_table_keeps_its_table_roles() {
+        use html::{caption, stack_cell, stack_col, stack_row, stack_row_head, stack_table, text};
+        let mut cells = stack_row_head(text("1"));
+        cells.push(stack_cell("Value", "num", text("2")));
+        let t = stack_table(
+            "runs",
+            caption(text("Runs"), false),
+            stack_col(text("Run")),
+            stack_row(&[("data-by", "a")], cells),
+        );
+        assert_eq!(
+            t.as_str(),
+            "<table class=\"runs stack\" role=\"table\"><caption class=\"vh\">Runs</caption>\
+             <thead role=\"rowgroup\"><tr role=\"row\"><th scope=\"col\" role=\"columnheader\">Run</th></tr></thead>\
+             <tbody role=\"rowgroup\"><tr data-by=\"a\" role=\"row\"><th scope=\"row\" role=\"rowheader\">1</th>\
+             <td class=\"num\" role=\"cell\" data-label=\"Value\">2</td></tr></tbody></table>"
+        );
+        // A wide table scrolls in a box that takes focus and is named by fixed text.
+        assert_eq!(
+            html::wrapped_table("targets", "Reference points", text("x")).as_str(),
+            "<div class=\"table-wrap\" tabindex=\"0\" role=\"region\" \
+             aria-label=\"Reference points, scrolls sideways\"><table class=\"targets\">\
+             <caption class=\"vh\">Reference points</caption>x</table></div>"
+        );
+        assert!(html::table_wrap("Runs", t.clone())
+            .as_str()
+            .starts_with("<div class=\"table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"Runs, scrolls sideways\"><table class=\"runs stack\""));
+        assert!(STYLE.contains(":focus-visible { outline"));
+        // The label the style sheet shows before a stacked cell is not read out again.
+        assert!(STYLE.contains("content: attr(data-label) / \"\";"));
+        // Every labelled (stacked) cell on the fixture's pages carries its role.
+        let (out, _) = layout::fixture_site("stack-roles");
+        for f in layout::walk_html(&out) {
+            let p = std::fs::read_to_string(&f).unwrap();
+            assert_eq!(
+                p.matches(" data-label=").count(),
+                p.matches(" role=\"cell\" data-label=").count(),
+                "{}",
+                f.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&out);
     }
 }
