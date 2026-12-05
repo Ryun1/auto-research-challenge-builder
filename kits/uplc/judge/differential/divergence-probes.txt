@@ -5,11 +5,12 @@
 # arguments.
 #
 # Columns, separated by spaces: <row> <label> <expect>
-#   row     1-14, the THREAT_MODEL row; the label starts with "<row>-".
+#   row     1-19, the THREAT_MODEL row; the label starts with "<row>-".
 #           Rows 1-6 are the divergences found by reading the sources; rows
 #           7-14 probe each builtin argument the node bounds (Int, Word8,
 #           NumBytesCostedAsNumWords, IntegerCostedLiterally...) on both
-#           sides of each bound.
+#           sides of each bound; rows 15-19 the Value builtins' bounds
+#           (128-bit quantities, 32-byte keys, canonical form).
 #   expect  unknown | agree | rust-stricter
 #
 # What run-ci.sh observes for a probe:
@@ -39,7 +40,7 @@
 # 1.65.0.0): every row 1-6 probe but the four row-3 controls, as observed.
 # The four row-3 controls (observed rust-laxer there, before the guard) are
 # set to "agree" as a PREDICTION: the guard now fails them as node-rejects.
-# The next run checks it. Rows 7-14 are new: "unknown" until a run records
+# The next run checks it. Rows 7-19 are new: "unknown" until a run records
 # them.
 4 4-shift-2p63                                  agree
 4 4-shift-minus-2p63-minus-1                    agree
@@ -121,3 +122,45 @@
 14 14-droplist-2p63                              unknown
 14 14-droplist-minus-2p63-minus-1                unknown
 14 14-droplist-2p64                              unknown
+15 15-insert-amount-2p127-minus-1-control        unknown
+15 15-insert-amount-2p127                        unknown
+15 15-insert-amount-minus-2p127-control          unknown
+15 15-insert-amount-minus-2p127-minus-1          unknown
+15 15-insert-currency-32-control                 unknown
+15 15-insert-currency-33                         unknown
+15 15-insert-token-32-control                    unknown
+15 15-insert-token-33                            unknown
+15 15-insert-zero-amount-key-33-control          unknown
+16 16-scale-2p126-by-2                           unknown
+16 16-scale-2p126-by-minus-2-control             unknown
+16 16-scale-minus-2p126-by-2-control             unknown
+16 16-scale-minus-2p126-by-minus-2               unknown
+16 16-scale-1-by-2p127-minus-1-control           unknown
+16 16-scale-1-by-2p127                           unknown
+16 16-scale-1-by-minus-2p127-control             unknown
+16 16-scale-1-by-minus-2p127-minus-1             unknown
+16 16-scale-5-by-0-control                       unknown
+17 17-union-2p127-minus-2-plus-1-control         unknown
+17 17-union-2p127-minus-1-plus-1                 unknown
+17 17-union-minus-2p127-plus-1-minus-1-control   unknown
+17 17-union-minus-2p127-minus-1                  unknown
+17 17-union-1-minus-1-control                    unknown
+18 18-unvalue-canonical-control                  unknown
+18 18-unvalue-empty-control                      unknown
+18 18-unvalue-zero-quantity                      unknown
+18 18-unvalue-currencies-descending              unknown
+18 18-unvalue-tokens-descending                  unknown
+18 18-unvalue-duplicate-currency                 unknown
+18 18-unvalue-duplicate-token                    unknown
+18 18-unvalue-empty-inner-map                    unknown
+18 18-unvalue-quantity-2p127-minus-1-control     unknown
+18 18-unvalue-quantity-2p127                     unknown
+18 18-unvalue-quantity-minus-2p127-control       unknown
+18 18-unvalue-quantity-minus-2p127-minus-1       unknown
+18 18-unvalue-currency-32-control                unknown
+18 18-unvalue-currency-33                        unknown
+18 18-unvalue-token-32-control                   unknown
+18 18-unvalue-token-33                           unknown
+19 19-lookup-currency-32-control                 unknown
+19 19-lookup-currency-33                         unknown
+19 19-lookup-token-33                            unknown

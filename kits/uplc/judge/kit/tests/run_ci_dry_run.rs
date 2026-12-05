@@ -305,6 +305,7 @@ fn ok_with(result: &'static str) -> &'static str {
             .into_boxed_str(),
     )
 }
+const DROP_2P63: &str = "(program 1.1.0 [(force (builtin nullList)) [[(force (builtin dropList)) (con integer 9223372036854775807)] (con (list integer) [1])]])";
 const FAILED_EVALUATED: &str =
     "echo 'An error has occurred:' >&2; echo 'CPU budget:    1'; echo 'Memory budget: 1'; exit 1";
 
@@ -327,6 +328,7 @@ fn probe(
 
 #[test]
 fn every_branch_of_the_divergence_probes_and_the_log() {
+    let _serial = serial();
     let d = Dir::new("branches");
     let mut probes = vec![
         // Both fail: agree, as expected.
@@ -366,6 +368,16 @@ fn every_branch_of_the_divergence_probes_and_the_log() {
             "6-unparsed",
             VALUE,
             "echo 'Result: 7 (format changed)'",
+            "agree",
+        ),
+        // Ours runs out of budget (dropList's literal cost), Haskell succeeds
+        // above the cap: the judge's verdict agrees, so does the probe's
+        // (review minor 3).
+        probe(
+            14,
+            "14-over-cap",
+            DROP_2P63,
+            "echo '(con bool True)'; echo 'CPU budget:    9223372036854775807'; echo 'Memory budget: 104'",
             "agree",
         ),
         // Haskell exits 3: infra in the judge; the script runs it directly.
@@ -424,6 +436,9 @@ fn every_branch_of_the_divergence_probes_and_the_log() {
     assert!(probe_line("1 1-stricter").ends_with("| observed rust-stricter | expect agree"));
     assert!(probe_line("1 1-laxer").contains("rust value int 7 | haskell failed (evaluated"));
     assert!(probe_line("1 1-laxer").ends_with("| observed rust-laxer | expect unknown"));
+    let l = probe_line("14 14-over-cap");
+    assert!(l.contains("rust error out-of-budget"), "{l}");
+    assert!(l.ends_with("| observed agree | expect agree"), "{l}");
     assert!(probe_line("2 2-mismatch")
         .contains("| observed mismatch | expect unknown | results differ"));
     assert!(probe_line("3 3-panic")
@@ -478,15 +493,15 @@ fn every_branch_of_the_divergence_probes_and_the_log() {
         (&Value::from(1), &Value::from(1))
     );
     let div = &r.summary["divergence"];
-    assert_eq!(div["probes"], 10);
+    assert_eq!(div["probes"], 11);
     assert_eq!(div["unknown"], 6);
-    assert_eq!(div["as_expected"], 1);
+    assert_eq!(div["as_expected"], 2);
     assert_eq!(div["contradicted"], 1);
     assert_eq!(div["uncheckable"], 2);
     assert_eq!(div["stopped_early"], true);
     assert_eq!(
         div["observed"],
-        serde_json::json!({"agree": 2, "rust-stricter": 2, "rust-laxer": 1, "mismatch": 1, "not-compared": 4})
+        serde_json::json!({"agree": 3, "rust-stricter": 2, "rust-laxer": 1, "mismatch": 1, "not-compared": 4})
     );
 
     // Only uncheckable expectations: exit 2. Ours fails and Haskell exits 0
@@ -517,6 +532,7 @@ fn every_branch_of_the_divergence_probes_and_the_log() {
 
 #[test]
 fn a_judge_that_misbehaves_is_uncheckable_never_a_verdict() {
+    let _serial = serial();
     // One probe per way the judge's answer can be unusable, each expected
     // "agree": an import that fails, a differential that prints no JSON, a
     // report without "ours", and report.pl failing on the answer. Each is
@@ -531,6 +547,7 @@ fn a_judge_that_misbehaves_is_uncheckable_never_a_verdict() {
         (1, "1-import-fails", "(program 1.1.0 (con integer"),
         (2, "2-not-json", VALUE),
         (3, "3-no-ours", VALUE),
+        (3, "3-null-ours-haskell-failed", VALUE),
         (5, "5-report-fails", VALUE),
     ] {
         std::fs::write(copy.join(format!("divergence/{label}.uplc")), text).unwrap();
@@ -553,8 +570,17 @@ fn a_judge_that_misbehaves_is_uncheckable_never_a_verdict() {
         "segfault at 0x0 (not JSON)",
     )
     .unwrap();
+    // "ours": null against a Haskell failure (review minor 4).
+    let null_ours = r#"{"ran":true,"cases":[{"id":"probe","ours":null,"haskell":{"ok":false,"cpu":1,"mem":1,"raw":"stderr:\nfailed"},"agree":true}]}"#;
+    std::fs::write(reports.join("3-null-ours-haskell-failed.json"), null_ours).unwrap();
     std::fs::write(reports.join("5-report-fails.json"), no_ours).unwrap();
-    for l in ["2-not-json", "3-no-ours", "5-report-fails", "6-after"] {
+    for l in [
+        "2-not-json",
+        "3-no-ours",
+        "3-null-ours-haskell-failed",
+        "5-report-fails",
+        "6-after",
+    ] {
         std::fs::write(reports.join(format!("{l}.exit")), "0").unwrap();
     }
     // report.pl fails for one probe, and only in divergence mode.
@@ -580,6 +606,9 @@ fn a_judge_that_misbehaves_is_uncheckable_never_a_verdict() {
     let l = line(log, "divergence row 3 3-no-ours");
     assert!(l.contains("rust no result |"), "{l}");
     assert!(l.ends_with("| observed not-compared | expect agree"), "{l}");
+    let l = line(log, "divergence row 3 3-null-ours-haskell-failed");
+    assert!(l.contains("rust no result | haskell failed"), "{l}");
+    assert!(l.ends_with("| observed not-compared | expect agree"), "{l}");
     assert_eq!(
         line(log, "divergence row 5 5-report-fails"),
         "divergence row 5 5-report-fails: report.pl failed on the judge's output"
@@ -589,13 +618,14 @@ fn a_judge_that_misbehaves_is_uncheckable_never_a_verdict() {
     let div = &r.summary["divergence"];
     assert_eq!(
         (&div["as_expected"], &div["uncheckable"]),
-        (&Value::from(2), &Value::from(4))
+        (&Value::from(2), &Value::from(5))
     );
-    assert_eq!(div["observed"]["not-compared"], 4);
+    assert_eq!(div["observed"]["not-compared"], 5);
 }
 
 #[test]
 fn unknown_expectations_never_fail_and_disagreements_do() {
+    let _serial = serial();
     // Every probe "unknown", whatever it shows; the agreement run agrees: exit 0.
     let probes = vec![
         probe(
@@ -639,6 +669,7 @@ fn unknown_expectations_never_fail_and_disagreements_do() {
 
 #[test]
 fn the_sample_is_base_applied_to_toy_cases_a_and_e() {
+    let _serial = serial();
     // sample/*.uplc must be the very programs the judge hands the executable.
     let d = Dir::new("sample");
     let costs = mainnet().unwrap();
@@ -669,6 +700,7 @@ fn the_sample_is_base_applied_to_toy_cases_a_and_e() {
 
 #[test]
 fn the_divergence_list_matches_the_probe_files_rows_4_and_5_first() {
+    let _serial = serial();
     let text = std::fs::read_to_string(differential_dir().join("divergence-probes.txt")).unwrap();
     let rows: Vec<(String, String, String)> = text
         .lines()
@@ -695,7 +727,7 @@ fn the_divergence_list_matches_the_probe_files_rows_4_and_5_first() {
         assert!(["unknown", "agree", "rust-stricter"].contains(&expect.as_str()));
     }
     // Every row has a probe on each side of its boundary.
-    for row in 1..=14 {
+    for row in 1..=19 {
         let r = row.to_string();
         assert!(
             rows.iter().any(|x| x.0 == r && !x.1.ends_with("-control")),
@@ -954,10 +986,136 @@ const BOUNDS: &[(&str, &str, &str)] = &[
         "14-droplist-minus-1-control",
         "14-droplist-minus-2p63-minus-1",
     ),
+    (
+        "insertCoin amount <= 2^127 - 1 (Quantity)",
+        "15-insert-amount-2p127-minus-1-control",
+        "15-insert-amount-2p127",
+    ),
+    (
+        "insertCoin amount >= -2^127 (Quantity)",
+        "15-insert-amount-minus-2p127-control",
+        "15-insert-amount-minus-2p127-minus-1",
+    ),
+    (
+        "insertCoin currency <= 32 bytes (K)",
+        "15-insert-currency-32-control",
+        "15-insert-currency-33",
+    ),
+    (
+        "insertCoin token <= 32 bytes (K)",
+        "15-insert-token-32-control",
+        "15-insert-token-33",
+    ),
+    (
+        "insertCoin amount 0 skips the key check",
+        "15-insert-zero-amount-key-33-control",
+        "15-insert-currency-33",
+    ),
+    (
+        "scaleValue product <= 2^127 - 1",
+        "16-scale-2p126-by-minus-2-control",
+        "16-scale-minus-2p126-by-minus-2",
+    ),
+    (
+        "scaleValue product >= -2^127",
+        "16-scale-minus-2p126-by-2-control",
+        "16-scale-2p126-by-2",
+    ),
+    (
+        "scaleValue scalar 2^127 - 1 x 1",
+        "16-scale-1-by-2p127-minus-1-control",
+        "16-scale-1-by-2p127",
+    ),
+    (
+        "scaleValue scalar -2^127 x 1",
+        "16-scale-1-by-minus-2p127-control",
+        "16-scale-1-by-minus-2p127-minus-1",
+    ),
+    (
+        "scaleValue by 0 is empty",
+        "16-scale-5-by-0-control",
+        "16-scale-2p126-by-2",
+    ),
+    (
+        "unionValue sum <= 2^127 - 1",
+        "17-union-2p127-minus-2-plus-1-control",
+        "17-union-2p127-minus-1-plus-1",
+    ),
+    (
+        "unionValue sum >= -2^127",
+        "17-union-minus-2p127-plus-1-minus-1-control",
+        "17-union-minus-2p127-minus-1",
+    ),
+    (
+        "unionValue sum 0 drops the coin",
+        "17-union-1-minus-1-control",
+        "17-union-2p127-minus-1-plus-1",
+    ),
+    (
+        "unValueData no zero quantity",
+        "18-unvalue-canonical-control",
+        "18-unvalue-zero-quantity",
+    ),
+    (
+        "unValueData currencies strictly ascending",
+        "18-unvalue-canonical-control",
+        "18-unvalue-currencies-descending",
+    ),
+    (
+        "unValueData tokens strictly ascending",
+        "18-unvalue-canonical-control",
+        "18-unvalue-tokens-descending",
+    ),
+    (
+        "unValueData no duplicate currency",
+        "18-unvalue-canonical-control",
+        "18-unvalue-duplicate-currency",
+    ),
+    (
+        "unValueData no duplicate token",
+        "18-unvalue-canonical-control",
+        "18-unvalue-duplicate-token",
+    ),
+    (
+        "unValueData no empty inner map",
+        "18-unvalue-empty-control",
+        "18-unvalue-empty-inner-map",
+    ),
+    (
+        "unValueData quantity <= 2^127 - 1",
+        "18-unvalue-quantity-2p127-minus-1-control",
+        "18-unvalue-quantity-2p127",
+    ),
+    (
+        "unValueData quantity >= -2^127",
+        "18-unvalue-quantity-minus-2p127-control",
+        "18-unvalue-quantity-minus-2p127-minus-1",
+    ),
+    (
+        "unValueData currency <= 32 bytes",
+        "18-unvalue-currency-32-control",
+        "18-unvalue-currency-33",
+    ),
+    (
+        "unValueData token <= 32 bytes",
+        "18-unvalue-token-32-control",
+        "18-unvalue-token-33",
+    ),
+    (
+        "lookupCoin does not check key length (currency)",
+        "19-lookup-currency-32-control",
+        "19-lookup-currency-33",
+    ),
+    (
+        "lookupCoin does not check key length (token)",
+        "19-lookup-currency-32-control",
+        "19-lookup-token-33",
+    ),
 ];
 
 #[test]
 fn a_broken_expectations_file_is_exit_2_before_anything_runs() {
+    let _serial = serial();
     let d = Dir::new("broken");
     let probes = vec![probe(
         4,
@@ -996,8 +1154,8 @@ fn a_broken_expectations_file_is_exit_2_before_anything_runs() {
         ("4 4-x maybe\n", false, "expects 'maybe'"),
         ("4 4-x\n", false, "expects ''"),
         ("4 4-x unknown extra\n", false, "more than 3 columns"),
-        ("15 15-x unknown\n", false, "row 15 is not 1-14"),
-        ("0 0-x unknown\n", false, "row 0 is not 1-14"),
+        ("20 20-x unknown\n", false, "row 20 is not 1-19"),
+        ("0 0-x unknown\n", false, "row 0 is not 1-19"),
         ("# only comments\n\n", false, "lists no probe"),
         ("5 4-x unknown\n", false, "does not start with 5-"),
         ("4 4-x unknown\n4 4-x agree\n", false, "listed twice"),
@@ -1034,6 +1192,7 @@ fn a_broken_expectations_file_is_exit_2_before_anything_runs() {
 
 #[test]
 fn the_wrapper_run_is_the_baseline_inside_the_wrapper_on_wrapper_cases() {
+    let _serial = serial();
     use uplc_kit::context::SpendContext;
     let d = Dir::new("wrapper");
     // Laid out as in a challenge: <d>/judge/differential, <d>/judge/wrapper,
@@ -1173,6 +1332,7 @@ fn the_wrapper_run_is_the_baseline_inside_the_wrapper_on_wrapper_cases() {
 
 #[test]
 fn a_run_that_stops_anywhere_still_ends_with_one_json_line() {
+    let _serial = serial();
     // report.pl failing in the agreement section stops the script under
     // set -e, inside a function: the EXIT trap prints the summary line.
     let d = Dir::new("stops");
@@ -1202,4 +1362,20 @@ fn a_run_that_stops_anywhere_still_ends_with_one_json_line() {
         "{}",
         r.log
     );
+}
+
+/// Every test in this binary holds this lock for its whole run. On Linux,
+/// `execve` of a file that some process still has open for writing fails
+/// with ETXTBSY ("Text file busy"). A test writes its stand-in executables
+/// and then runs them; if another test thread forks (any `Command::spawn`)
+/// while the file is open for writing, the child holds a copy of that
+/// descriptor until its own exec, and an exec of the stand-in in that window
+/// fails. Writing to a temp name and renaming does not help: the inherited
+/// descriptor is on the same inode. Holding one lock from before the first
+/// write until every spawned process has exited means no fork in this
+/// binary can overlap a write. (macOS has no ETXTBSY for scripts, so this
+/// showed only on Linux CI.)
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }

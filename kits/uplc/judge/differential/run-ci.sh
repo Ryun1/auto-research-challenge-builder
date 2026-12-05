@@ -54,9 +54,10 @@
 # Duration. Each evaluation takes milliseconds; the bounds below are reached
 # only if every run ends just under its timeout. The judge kills a case at
 # 120 s and a direct run here is killed at DIRECT_LIMIT = 30 s. Section 1:
-# 30 s; section 2: 2 x 30 s; section 3: 80 probes x (120 s + 30 s), 200 min;
+# 30 s; section 2: 2 x 30 s; section 3: 122 probes x (120 s + 30 s), 305 min;
 # section 4: 6 programs x 5 cases + 6 probes = 36 cases x 120 s, 72 min;
-# section 4b: the wrapper's 4 cases x 120 s, 8 min. In all about 4.6 h, so the CI job's 30-minute timeout is the real bound (the
+# section 4b: the wrapper's 4 cases x 120 s, 8 min. In all about 6.4 h, so
+# the CI job's 30-minute timeout is the real bound (the
 # first timeout in section 3 ends it, so in practice 150 s there). A
 # looping program costs one timeout in section 3 (it ends the section) and
 # one per agreement run in section 4 (the first ends the section).
@@ -117,7 +118,7 @@ n_div=0
 while read -r row label expect extra; do
   case $row in '' | '#'*) continue ;; esac
   [ -z "${extra:-}" ] || fail "divergence-probes.txt: more than 3 columns for $label"
-  case $row in [1-9] | 1[0-4]) ;; *) fail "divergence-probes.txt: row $row is not 1-14" ;; esac
+  case $row in [1-9] | 1[0-9]) ;; *) fail "divergence-probes.txt: row $row is not 1-19" ;; esac
   case $label in
     "$row"-*) ;;
     *) fail "divergence-probes.txt: label $label does not start with $row-" ;;

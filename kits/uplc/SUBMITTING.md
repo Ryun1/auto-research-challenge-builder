@@ -93,7 +93,10 @@ Each case runs with a budget of 100,000,000,000 cpu and 165,000,000 mem, and
 at most 90 s of wall time. A verify run may take at most 60 s plus 0.8 s
 per case, and when scoring, your program gets its own 60 s plus 0.8 s per
 workload case (the reference is timed separately). Running out of any of
-these fails the submission. [KIT-TOY]
+these fails the submission. A case whose program uses `sliceByteString` and
+returns a value is evaluated a second time with the node's argument checks
+added (`node-rejects` if one fails); that second run counts in the same
+wall-time limits, never in the budget. [KIT-TOY]
 
 Running out of budget, an evaluator panic, `overflow` and `node-rejects` (a
 call the node would reject) never count as an expected error.

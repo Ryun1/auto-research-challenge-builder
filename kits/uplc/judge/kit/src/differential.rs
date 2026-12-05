@@ -262,8 +262,9 @@ pub const NOT_COMPARABLE: &str = "result is too long or not plain ASCII to compa
 ///   our rendering is complete and lossless (else `NotCompared`), token by
 ///   token;
 /// - both fail: Haskell must have evaluated (printed both budget lines);
-///   when ours failed with an error other than running out of budget, the
-///   budgets must also be equal;
+///   when ours failed with an error other than running out of budget or
+///   `node-rejects` (Ruling K16: ours then carries the unguarded run's cost,
+///   the node stops at the rejected call), the budgets must also be equal;
 /// - ours ran out of budget: Haskell evaluated and either failed or
 ///   succeeded above the cap;
 /// - one succeeds, the other fails: disagree.
@@ -310,6 +311,12 @@ pub fn verdict(ours: &Evaluation, theirs: &HaskellRun, cap: ExUnits) -> Verdict 
             false,
         ) => Verdict::Agree,
         (Outcome::Error { .. }, false) if same_budget => Verdict::Agree,
+        // node-rejects: ours carries the whole unguarded run's cost, while the
+        // node stops at the call it rejects. Both fail: agreement, cost not
+        // compared.
+        (Outcome::Error { code, .. }, false) if *code == crate::eval::NODE_REJECTS => {
+            Verdict::Agree
+        }
         (Outcome::Error { .. }, false) => {
             disagree(&format!("both failed, {}", budget_diff().join(", ")))
         }
@@ -1297,6 +1304,30 @@ mod tests {
                 "{missing} missing: {half:?}"
             );
         }
+        // node-rejects (Ruling K16): ours has the unguarded run's cost, the
+        // node stops at the rejected call. Against a Haskell failure that
+        // evaluated: agreement, whatever the budgets; never against a value,
+        // nor against a failure without budget lines.
+        let rejected = Evaluation {
+            outcome: Outcome::Error {
+                code: crate::eval::NODE_REJECTS,
+                message: "node-rejects".into(),
+                budget_exceeded: false,
+            },
+            used: ExUnits {
+                cpu: 132_568,
+                mem: 804,
+            },
+        };
+        assert!(compare(&rejected, &theirs(false, 100, 100, ""), cap).is_ok());
+        assert!(compare(&rejected, &theirs(false, 132_568, 804, ""), cap).is_ok());
+        assert!(compare(
+            &rejected,
+            &theirs(true, 132_568, 804, "(con bytestring #)"),
+            cap
+        )
+        .is_err());
+        assert!(compare(&rejected, &not_evaluated, cap).is_err());
         // Missing budgets never agree.
         let mut none = theirs(true, 548_004, 2_068, "(con integer 5)");
         none.cpu = None;
@@ -1465,6 +1496,22 @@ mod tests {
         assert!(raw.chars().all(|c| (' '..='~').contains(&c) || c == '\n'));
     }
 
+    /// Every test here that runs a fake executable holds this lock for its whole run. On Linux,
+    /// `execve` of a file that some process still has open for writing fails
+    /// with ETXTBSY ("Text file busy"). A test writes its stand-in executables
+    /// and then runs them; if another test thread forks (any `Command::spawn`)
+    /// while the file is open for writing, the child holds a copy of that
+    /// descriptor until its own exec, and an exec of the stand-in in that window
+    /// fails. Writing to a temp name and renaming does not help: the inherited
+    /// descriptor is on the same inode. Holding one lock from before the first
+    /// write until every spawned process has exited means no fork in this
+    /// binary can overlap a write. (macOS has no ETXTBSY for scripts, so this
+    /// showed only on Linux CI.)
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// A `#!/bin/sh` executable with `body`, in its own directory; (path, sha256).
     fn fake_uplc(body: &str) -> (PathBuf, String) {
         let dir = TempDir::new().unwrap();
@@ -1489,6 +1536,7 @@ mod tests {
 
     #[test]
     fn the_executable_must_match_the_pin_and_its_output_is_compared() {
+        let _serial = serial();
         let (exe, sha) = fake_uplc(
             "echo '(con integer 5)'; echo 'CPU budget: 548004' >&2; echo 'Memory budget: 2068' >&2",
         );
@@ -1524,6 +1572,7 @@ mod tests {
 
     #[test]
     fn the_executable_runs_bare_on_the_applied_program() {
+        let _serial = serial();
         // It gets exactly these arguments, an empty environment but LC_ALL,
         // a private directory holding only its copy and the case file; and
         // the file is the applied program: evaluated with no arguments it
@@ -1558,6 +1607,7 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
 
     #[test]
     fn hangs_crashes_and_floods_are_infra_failures_not_verdicts() {
+        let _serial = serial();
         let (p, c, cases) = base_cases();
         let run_fake = |body: &str, timeout| {
             let (exe, sha) = fake_uplc(body);

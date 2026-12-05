@@ -563,6 +563,38 @@ fn the_evaluators_own_overflow_is_never_an_expected_error() {
     }
 }
 
+#[test] // Ruling K16: node-rejects is never an expected error, end to end
+fn a_call_the_node_rejects_is_never_an_expected_error() {
+    // The program slices with a start of 2^63: the pinned evaluator returns a
+    // bytestring, the node fails converting the start to an Int. The judge
+    // reports node-rejects, and a case expecting an error still fails.
+    let src = "(program 1.1.0 (lam a (lam b \
+               [[[(builtin sliceByteString) (con integer 9223372036854775808)] \
+               (con integer 1)] (con bytestring #00)])))";
+    let p = uplc::parser::program(src).unwrap().to_debruijn().unwrap();
+    let p = hex(&p.to_flat().unwrap());
+    let malformed = &iface::verify_cases(1)[37..];
+    let v = verify(p.as_bytes(), malformed, &mainnet().unwrap());
+    assert_eq!(
+        v["detail"],
+        "malformed[0]: expected an error, got an error the judge does not accept (node-rejects)",
+        "{v}"
+    );
+    let rejected = Outcome::Error {
+        code: uplc_kit::eval::NODE_REJECTS,
+        message: "node-rejects".into(),
+        budget_exceeded: false,
+    };
+    for e in [
+        Expect::Error,
+        Expect::IntOrError(1.into()),
+        Expect::BoolOrError(true),
+    ] {
+        assert!(check_expect(&e, &rejected).is_err(), "{e:?}");
+    }
+    assert!(!uplc_kit::eval::EVALUATION_ERROR_CODES.contains(&uplc_kit::eval::NODE_REJECTS));
+}
+
 #[test]
 fn labels_count_within_each_class_in_one_pass() {
     let cases = iface::verify_cases(1);

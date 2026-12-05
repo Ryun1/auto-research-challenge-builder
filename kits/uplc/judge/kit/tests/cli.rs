@@ -570,6 +570,22 @@ fn eval_reports_node_rejects_for_a_slice_the_node_would_reject() {
     );
 }
 
+#[test] // Ruling K17: indexArray cannot be a divergence probe
+fn indexarray_cannot_be_probed_the_judge_refuses_it() {
+    // The text form does not parse (the crate's parser has no array
+    // builtins), and the flat form is refused by tag (89-91, program.rs).
+    let d = Dir::new("indexarray");
+    let src = d.file(
+        "a.uplc",
+        "(program 1.1.0 [[(builtin indexArray) [(builtin listToArray) \
+         (con (list integer) [1])]] (con integer 0)])",
+    );
+    let out = d.path("a.flat.hex");
+    let (code, v) = judge(&["import", &src, "--out", &out]);
+    assert_eq!((code, v["refusal"].as_str()), (1, Some("parse")), "{v}");
+    assert!(!Path::new(&out).exists());
+}
+
 /// [(lam x [x x]) (lam x [x x])]: loops until the cap stops it.
 const OMEGA: &str = "(program 1.1.0 [(lam x [x x]) (lam x [x x])])";
 

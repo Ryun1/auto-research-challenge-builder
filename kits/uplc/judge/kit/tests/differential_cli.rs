@@ -76,6 +76,7 @@ fn toy_args(d: &Path, uplc: &str) -> Vec<String> {
 
 #[test]
 fn off_linux_the_cli_says_not_run_and_exits_3() {
+    let _serial = serial();
     let d = Dir::new("off-linux");
     let args = toy_args(&d.0, "/bin/sh");
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -96,6 +97,7 @@ fn off_linux_the_cli_says_not_run_and_exits_3() {
 
 #[test]
 fn on_linux_an_executable_that_is_not_the_pinned_one_is_refused() {
+    let _serial = serial();
     let d = Dir::new("on-linux");
     let args = toy_args(&d.0, "/bin/sh");
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -190,6 +192,7 @@ fn a_makers_differential(dir: &Path) -> PathBuf {
 
 #[test]
 fn run_ci_never_reports_success_without_a_comparison() {
+    let _serial = serial();
     let copy = Dir::new("no-wrapper");
     let without = a_makers_differential(&copy.0);
     for platform in PLATFORMS {
@@ -225,11 +228,11 @@ fn never_reports_success(script: &Path, platform: &str) {
     assert_eq!(out.status.code(), Some(want), "{summary}");
     assert_eq!(summary["exit"], want);
     assert_eq!(summary["agreed"], 0);
-    // 80 probes: 30 with a recorded expectation that cannot be checked here
+    // 122 probes: 30 with a recorded expectation that cannot be checked here
     // (uncheckable; off Linux the judge's exit 3 keeps the run's exit at 3),
-    // 50 still "unknown".
-    assert_eq!(summary["divergence"]["probes"], 80);
-    assert_eq!(summary["divergence"]["unknown"], 50);
+    // 92 still "unknown".
+    assert_eq!(summary["divergence"]["probes"], 122);
+    assert_eq!(summary["divergence"]["unknown"], 92);
     assert_eq!(summary["divergence"]["uncheckable"], 30);
     // /bin/sh is never run directly: it is not the pinned executable.
     let log = String::from_utf8(out.stdout.clone()).unwrap();
@@ -283,6 +286,7 @@ fn never_reports_success(script: &Path, platform: &str) {
 
 #[test]
 fn run_ci_exit_status_follows_the_most_serious_run() {
+    let _serial = serial();
     // A stand-in for uplc-judge: imports succeed; every differential run
     // prints a report and exits with $FAKE_EXIT, and with $FAKE_RAN in it.
     // A divergence probe (its program is "<row>-<label>.hex") gets a report
@@ -343,7 +347,7 @@ fn exit_status_follows(script: &Path, judge: &Path) {
     let (code, summary, n) = run("1", "true");
     assert_eq!((code, n), (1, runs + 1), "{summary}");
     // The first agreement run that exits 2 ends the agreement section (the
-    // 80 divergence probes before it all ran).
+    // 122 divergence probes before it all ran).
     let (code, summary, n) = run("2", "true");
     assert_eq!(
         (code, n, &summary["stopped_early"]),
@@ -354,6 +358,7 @@ fn exit_status_follows(script: &Path, judge: &Path) {
 
 #[test]
 fn fetch_refuses_off_a_github_linux_runner_before_any_download() {
+    let _serial = serial();
     let d = Dir::new("refuse");
     let script = differential_dir().join("fetch-uplc.sh");
     // GITHUB_ACTIONS=false makes this refuse on every machine, CI included.
@@ -408,6 +413,7 @@ fn sha256_hex(b: &[u8]) -> String {
 
 #[test]
 fn fetch_checks_size_and_sha256_against_a_test_pin() {
+    let _serial = serial();
     let script = differential_dir().join("fetch-uplc.sh");
     let body = b"#!/bin/sh\necho fake\n".to_vec();
     let fetch_with = |name: &str, size: usize, sha: &str, url: Option<&str>, path: Option<&str>| {
@@ -523,4 +529,20 @@ fn stand_in_wrapper_cases(dir: &std::path::Path) {
     )
     .unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Every test in this binary holds this lock for its whole run. On Linux,
+/// `execve` of a file that some process still has open for writing fails
+/// with ETXTBSY ("Text file busy"). A test writes its stand-in executables
+/// and then runs them; if another test thread forks (any `Command::spawn`)
+/// while the file is open for writing, the child holds a copy of that
+/// descriptor until its own exec, and an exec of the stand-in in that window
+/// fails. Writing to a temp name and renaming does not help: the inherited
+/// descriptor is on the same inode. Holding one lock from before the first
+/// write until every spawned process has exited means no fork in this
+/// binary can overlap a write. (macOS has no ETXTBSY for scripts, so this
+/// showed only on Linux CI.)
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }

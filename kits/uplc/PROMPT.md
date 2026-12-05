@@ -86,7 +86,10 @@ lovelace to run plus 285 for its bytes. `λa b. a + b` (14 bytes) gets
 - At run time: more than 100,000,000,000 cpu or 165,000,000 mem in one case,
   or more than 90 s of wall time in one case. A verify run may take at most
   60 s + 0.8 s per case, and when scoring, your program gets its own 60 s +
-  0.8 s per workload case. [KIT-TOY]
+  0.8 s per workload case. A case whose program uses `sliceByteString` and
+  returns a value is evaluated a second time, with the node's argument
+  checks added (it fails `node-rejects` if one fails); that second run
+  counts in the same wall-time limits, never in the budget. [KIT-TOY]
 - Running out of budget, an evaluator panic (`evaluator-panic`), `overflow`
   and `node-rejects` (a call the node would reject) are failures even where
   an error is expected. Stay away from the edges where the judge's evaluator

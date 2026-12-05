@@ -287,6 +287,7 @@ impl Flow {
 
 #[test]
 fn patch_flow_from_work_to_record() {
+    let _serial = serial();
     let f = Flow::new();
 
     // 1. The baseline record.
@@ -401,6 +402,7 @@ fn patch_flow_from_work_to_record() {
 
 #[test]
 fn version_flag_prints_the_crate_version() {
+    let _serial = serial();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_cb"))
         .arg("--version")
         .output()
@@ -410,4 +412,20 @@ fn version_flag_prints_the_crate_version() {
         concat!("cb ", env!("CARGO_PKG_VERSION"))
     );
     assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.0");
+}
+
+/// Every test in this binary holds this lock for its whole run. On Linux,
+/// `execve` of a file that some process still has open for writing fails
+/// with ETXTBSY ("Text file busy"). A test writes its stand-in executables
+/// and then runs them; if another test thread forks (any `Command::spawn`)
+/// while the file is open for writing, the child holds a copy of that
+/// descriptor until its own exec, and an exec of the stand-in in that window
+/// fails. Writing to a temp name and renaming does not help: the inherited
+/// descriptor is on the same inode. Holding one lock from before the first
+/// write until every spawned process has exited means no fork in this
+/// binary can overlap a write. (macOS has no ETXTBSY for scripts, so this
+/// showed only on Linux CI.)
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }

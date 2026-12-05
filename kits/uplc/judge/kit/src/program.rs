@@ -204,15 +204,16 @@ pub fn read_program(text: &[u8], costs: &Costs) -> Result<Checked, Refusal> {
 /// A judge failure as a refusal. The panic message is not used: it can quote
 /// the submission (it goes to stderr through the panic hook).
 fn fault_refusal(fault: &Fault) -> Refusal {
-    let what = match fault {
-        Fault::Spawn(_) => "the judge could not start its decoding thread",
-        Fault::Panicked(_) => "the judge's decoder panicked",
-        Fault::TooManyCases { .. } => "the judge was given too many cases",
-        Fault::Guard(_) => "the judge's guarded twin run failed",
+    let (what, phase) = match fault {
+        Fault::Spawn(_) => ("the judge could not start its decoding thread", "reading"),
+        Fault::Panicked(_) => ("the judge's decoder panicked", "reading"),
+        Fault::TooManyCases { .. } => ("the judge was given too many cases", "reading"),
+        // Raised while evaluating, never while reading: named for completeness.
+        Fault::Guard(_) => ("the judge's guarded twin run failed", "evaluating"),
     };
     Refusal::new(
         "judge-fault",
-        format!("{what} while reading this program: a failure of the judge, not of the submission"),
+        format!("{what} while {phase} this program: a failure of the judge, not of the submission"),
     )
 }
 
@@ -1635,8 +1636,15 @@ mod tests {
         for f in [
             Fault::Panicked(format!("{MARKER} @someone")),
             Fault::Spawn(MARKER.into()),
+            Fault::Guard(MARKER.into()),
         ] {
             let r = fault_refusal(&f);
+            let phase = if matches!(f, Fault::Guard(_)) {
+                "while evaluating this program"
+            } else {
+                "while reading this program"
+            };
+            assert!(r.detail.contains(phase), "{}", r.detail);
             assert_eq!(r.code, "judge-fault");
             assert!(r.detail.contains("not of the submission"), "{}", r.detail);
             assert!(!r.detail.contains(MARKER), "{}", r.detail);

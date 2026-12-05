@@ -492,8 +492,10 @@ fn twin_of(p: &Program<DeBruijn>) -> Result<Option<Twin>, Fault> {
 
 /// The guarded verdict of one case (Ruling K16). When the unguarded run `e`
 /// returned a value and `applied` holds a guarded builtin, the twin — every
-/// such builtin replaced by its guard — runs under the machine's largest
-/// budget. If the twin fails (a guard's `(error)`), the case's outcome is
+/// such builtin replaced by its guard — runs under the crate's largest
+/// budget, `ExBudget::max()` (cpu 10^13, mem 1.4 × 10^13; the test
+/// `the_twins_budget_covers_the_guards_worst_overhead` keeps it above
+/// what any twin of a program within the cap can cost). If the twin fails (a guard's `(error)`), the case's outcome is
 /// `node-rejects`; `used` always stays the unguarded run's. A twin that
 /// panics, runs out of budget or fails in any other way is a judge `Fault`.
 fn guarded(
@@ -2240,6 +2242,133 @@ mod tests {
                 assert_eq!(g.outcome, u.outcome);
             }
         }
+    }
+
+    #[test] // Review minor 1: a guarded builtin returned unsaturated is a value
+    fn a_partially_applied_out_of_range_slice_returned_as_the_result_is_a_value() {
+        // The node, too, returns the partial application: its arguments are
+        // only converted when the call is saturated.
+        for args in [
+            "(con integer 9223372036854775808)",
+            "(con integer 9223372036854775808)] (con integer 1)",
+        ] {
+            let open = "[".repeat(args.matches("(con").count());
+            let src = format!("(program 1.1.0 {open}(builtin sliceByteString) {args}])");
+            let (g, u) = (eval_src(&src), unguarded_src(&src));
+            assert!(
+                !matches!(g.outcome, Outcome::Error { .. }),
+                "{src}: {:?}",
+                g.outcome
+            );
+            assert_eq!((&g.outcome, g.used), (&u.outcome, u.used), "{src}");
+        }
+    }
+
+    #[test] // Review minor 7: the substitution on a term nested near the reader's limit
+    fn the_guard_holds_on_a_deeply_nested_term() {
+        let c = mainnet().unwrap();
+        let build = |start: &'static str| {
+            std::thread::Builder::new()
+                .stack_size(512 << 20)
+                .spawn(move || {
+                    let src = format!(
+                        "(program 1.1.0 [[[(builtin sliceByteString) (con integer {start})] \
+                         (con integer 1)] (con bytestring #0102)])"
+                    );
+                    let p = uplc::parser::program(&src).unwrap().to_debruijn().unwrap();
+                    let mut t = p.term;
+                    // 12,000 force/delay pairs: 24,000 levels, under the
+                    // reader's 32,768.
+                    for _ in 0..12_000 {
+                        t = Term::Force(Rc::new(Term::Delay(Rc::new(t))));
+                    }
+                    let hex = hex::encode(
+                        Program {
+                            version: p.version,
+                            term: t,
+                        }
+                        .to_flat()
+                        .unwrap(),
+                    );
+                    script(&hex)
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        let inside = evaluate(&build("0"), &[], &c, c.eval_cap()).unwrap();
+        assert_eq!(inside.outcome, Outcome::Bytes(vec![1]));
+        let outside = evaluate(&build("9223372036854775808"), &[], &c, c.eval_cap()).unwrap();
+        assert!(
+            matches!(
+                outside.outcome,
+                Outcome::Error {
+                    code: NODE_REJECTS,
+                    ..
+                }
+            ),
+            "{:?}",
+            outside.outcome
+        );
+        assert_eq!(inside.used, outside.used);
+    }
+
+    #[test] // Review minor 8: the twin's budget can never be what stops it
+    fn the_twins_budget_covers_the_guards_worst_overhead() {
+        // Derivation. A twin costs what the unguarded run cost (at most
+        // eval_cap, or the twin would not run) plus the guard's own steps,
+        // once per call of a guarded builtin. The cheapest call a program can
+        // make is a variable bound to the partially applied builtin, applied
+        // to one more argument: [f b]. So the worst ratio twin/unguarded is a
+        // program made of nothing but such calls, (guarded call)/(plain call),
+        // measured here as the cost of 10 extra calls in each run. The twin's
+        // budget must exceed eval_cap times that ratio, for cpu and for mem.
+        let c = mainnet().unwrap();
+        let params = c.plutus_v3.clone();
+        let (protocol, cap) = (c.protocol_major, c.eval_cap());
+        let costs = |calls: usize| {
+            let src = format!(
+                "(program 1.1.0 [(lam f {}(con bytestring #00){}) \
+                 [[(builtin sliceByteString) (con integer 0)] (con integer 1)]])",
+                "[f ".repeat(calls),
+                "]".repeat(calls)
+            );
+            let p = uplc::parser::program(&src).unwrap().to_debruijn().unwrap();
+            let s = script(&hex::encode(p.to_flat().unwrap()));
+            let params = params.clone();
+            with_programs(&[&s], move |ps| {
+                let plain = super::run(ps[0].clone(), protocol, &params, cap).used;
+                let (twin, _) = twin_of(&ps[0]).unwrap().unwrap();
+                let max = ExBudget::max();
+                let largest = ExUnits {
+                    cpu: max.cpu,
+                    mem: max.mem,
+                };
+                let twin = super::run(twin, protocol, &params, largest).used;
+                (plain, twin)
+            })
+            .unwrap()
+        };
+        let ((p1, t1), (p11, t11)) = (costs(1), costs(11));
+        let ratio = |plain: i64, twin: i64| twin as f64 / plain as f64;
+        let cpu = ratio(p11.cpu - p1.cpu, t11.cpu - t1.cpu);
+        let mem = ratio(p11.mem - p1.mem, t11.mem - t1.mem);
+        assert!(cpu > 1.0 && mem > 1.0, "{cpu} {mem}");
+        let max = ExBudget::max();
+        // Twice the worst ratio, for the twin's fixed overhead and margin.
+        assert!(
+            max.cpu as f64 >= 2.0 * cpu * cap.cpu as f64,
+            "cpu ratio {cpu}"
+        );
+        assert!(
+            max.mem as f64 >= 2.0 * mem * cap.mem as f64,
+            "mem ratio {mem}"
+        );
+        eprintln!(
+            "guard overhead: cpu x{cpu:.2}, mem x{mem:.2}; budget/cap: cpu x{}, mem x{}",
+            max.cpu / cap.cpu,
+            max.mem / cap.mem
+        );
     }
 
     /// The longest run of decimal digits in `s`.
