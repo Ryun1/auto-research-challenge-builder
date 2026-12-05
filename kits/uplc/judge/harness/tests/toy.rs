@@ -586,6 +586,11 @@ fn the_shipped_files_are_the_toy() {
     let read = |p: &str| std::fs::read_to_string(format!("{kit}/{p}")).unwrap();
     assert_eq!(read("baseline/program.flat.hex"), format!("{BASE}\n"));
     assert_eq!(read("reference/program.flat.hex"), format!("{BASE}\n"));
+    // The baseline's source encodes to the baseline, as `uplc-judge import`
+    // encodes text (parse, de Bruijn, flat).
+    let src = read("baseline/src/toy.uplc");
+    let p = uplc::parser::program(&src).unwrap().to_debruijn().unwrap();
+    assert_eq!(hex(&p.to_flat().unwrap()), BASE);
     let spec = read("challenge.toml");
     let slug = spec
         .lines()

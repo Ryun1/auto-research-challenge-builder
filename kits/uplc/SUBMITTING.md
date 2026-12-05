@@ -67,8 +67,8 @@ refused if it is over 262,144 bytes, if it touches anything but
 
 Commit only `challenges/@SLUG@/submissions/<login>-<name>.patch` and open a
 PR that adds exactly that one file. CI verifies and scores it and comments
-the result: that score is a claim, and the record is decided by a clean
-re-run with a fresh seed after the patch lands.
+the result: that score is a claim. After the patch lands, `cb` scores it
+twice more, each time with a fresh seed, and those runs decide the record.
 
 Every patch applies to the frozen baseline: a patch built on another
 submission (`--from`) carries that submission's changes too, and
@@ -90,8 +90,15 @@ bytestring over 65,536 bytes, a type over 32 tags, a `constr` with more than
 deep, or has bytes after the program. Each refusal names its code.
 
 Each case runs with a budget of 100,000,000,000 cpu and 165,000,000 mem, and
-at most 90 s of wall time; a whole verify or score run has 60 s plus 0.8 s per
-case it evaluates. Running out of any of these fails the submission.
+at most 90 s of wall time. A verify run may take at most 60 s plus 0.8 s
+per case, and when scoring, your program gets its own 60 s plus 0.8 s per
+workload case (the reference is timed separately). Running out of any of
+these fails the submission. [KIT-TOY]
+
+Running out of budget, an evaluator panic and `overflow` never count as an
+expected error. `THREAT_MODEL.md`, "Known divergences from the node", lists
+the inputs where the judge's evaluator is known or believed to differ from
+the node; keep away from them.
 
 ## How it is scored
 

@@ -91,6 +91,8 @@ while any is left.
 
 There is no wrapper in this version of the kit: `bench` does not report a
 `fidelity_wrapper_fee`, and nothing runs the candidate inside a validator.
+`uplc-judge eval` and `differential` accept `--wrapper W`, but no challenge
+uses it yet.
 
 ### What a program should return
 
@@ -125,15 +127,18 @@ limit 111.2 s (64 cases). [KIT-TOY]
 `cb` stops any verify or score run after 3,600 s and counts it as an
 infrastructure failure. The judge's own message comes first only while the
 run's limits add up to less than that: with the default limits, a verify of
-at most 4,425 cases and a bench workload of at most 2,212 cases. Beyond that,
-or with raised limits, a slow candidate is cut off by `cb`'s timeout as
-infra, not failed by the judge.
+at most 4,425 cases and a bench workload of at most 2,175 cases (the
+candidate's limit starts when the reference ends, so it can trip as late as
+120 s + 1.6 s per workload case). Beyond that, or with raised limits, a slow
+candidate is cut off by `cb`'s timeout as infra, not failed by the judge.
 
 These are `TimeLimits::DEFAULT` (`judge/kit/src/watchdog.rs`, with the
 measurements behind them). A challenge whose honest cases are slower sets
 its own `case` and `per_case` in its adapter:
 `pub const TIME_LIMITS: TimeLimits = TimeLimits::DEFAULT;` in
-`judge/harness/src/iface.rs` (trusted code).
+`judge/harness/src/iface.rs` (trusted code). `uplc-judge eval` always uses
+`TimeLimits::DEFAULT`, whatever the adapter sets: with raised limits, a case
+that verify and bench allow can still trip `eval`.
 
 ## Scoring
 
@@ -171,11 +176,11 @@ stderr. `verifier/run` and `bench/run` run from the challenge directory, read
 | Entry point | Output |
 |---|---|
 | `setup.sh` | `{"ok": true, "judge": "<16-hex key>", "cached": bool, "secs": n}`, or `{"ok": false, "detail": …}` with exit 1 |
-| `verifier/run` | Exit 0: `{"ok": true, "detail": "38 cases passed: edge 5, salted 32, malformed 1", "cases": 38}`. Exit 1, the candidate failed: `{"ok": false, "detail": "<class>[i]: expected …, got …", "cases": N}`, `{"ok": false, "detail": "program refused (<code>): …"}`, `{"ok": false, "detail": "cannot read candidate/program.flat.hex"}` or `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`. Exit 2, the judge or its environment: `{"ok": false, "infra": true, "detail": …}` (a missing or bad `CB_SEED`, the cost model, a case argument past a node limit, a time limit before the first case, a judge fault) |
+| `verifier/run` | Exit 0: `{"ok": true, "detail": "N cases passed: <class> n, …", "cases": N}` (the toy: `"38 cases passed: edge 5, salted 32, malformed 1"`, 38 [KIT-TOY]). Exit 1, the candidate failed: `{"ok": false, "detail": "<class>[i]: expected …, got …", "cases": N}`, `{"ok": false, "detail": "program refused (<code>): …"}`, `{"ok": false, "detail": "cannot read candidate/program.flat.hex"}` or `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`. Exit 2, the judge or its environment: `{"ok": false, "infra": true, "detail": …}` (a missing or bad `CB_SEED`, the cost model, a case argument past a node limit, a time limit before the first case, a judge fault) |
 | `bench/run` | Exit 0: `{"metrics": {"fee_ratio", "exec_fee_ratio", "ref_script_fee_lovelace", "cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "fits_tx"}, "n", "reference": {"cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "ref_script_fee_lovelace"}}`. Exit 1: `{"error": "workload[i]: …" \| "program refused (<code>): …" \| "time limit exceeded at workload[i]" \| …}`. Exit 2: `{"error": …, "infra": true}` (a missing or bad `CB_SEED`, the cost model, or a reference that is missing, refused, wrong or over its time limit). A missing candidate is exit 1, `cannot read candidate/program.flat.hex` |
 | `judge/bin/uplc-judge version` | `{"kit": "uplc", "uplc_crate": "1.1.24", "protocol_major": 11, "plutus_v3_params": 350, "plutus_v3_sha256": …}` |
 | `judge/bin/uplc-judge check F` | `{"ok": true, "script_bytes", "version"}`, or `{"ok": false, "refusal": <code>, "detail"}` with exit 1 |
-| `judge/bin/uplc-judge eval --program F --cases C [--wrapper W]` | `{"ok", "script_bytes", "version", "cap", "cases": [{"id", "result", "cpu", "mem", "fee_lovelace"}], "summary": {"n", "errors", "cpu_mean", "cpu_max", "mem_mean", "mem_max", "fee_mean_lovelace", "ref_script_fee_lovelace", "total_fee_mean_lovelace", "fits_tx"}}` |
+| `judge/bin/uplc-judge eval --program F --cases C [--wrapper W]` | `{"ok", "script_bytes", "version", "cap", "cases": [{"id", "result", "cpu", "mem", "fee_lovelace"}], "summary": {"n", "errors", "cpu_mean", "cpu_max", "mem_mean", "mem_max", "fee_mean_lovelace", "ref_script_fee_lovelace", "total_fee_mean_lovelace", "fits_tx"}}`. Past a time limit: `{"ok": false, "refusal": "time-limit", "detail": "time limit exceeded at case <id>"}`, exit 1 |
 | `judge/bin/uplc-judge import IN --out F` | `{"ok": true, "out", "script_bytes"}` |
 | `judge/bin/uplc-judge differential --program F --cases C --uplc EXE [--wrapper W] [--raw]` | `{"ran", "ok", "uplc", "cases": […], "detail"}`. Exit 0 agree, 1 disagree, 2 error or not compared, 3 not run (off Linux x86_64) |
 | `judge/differential/fetch-uplc.sh DIR` | `{"ok", "path", "sha256"}`. Refuses (exit 3) unless Linux x86_64 with `GITHUB_ACTIONS=true` |

@@ -9,7 +9,7 @@ infra() {
     printf '{"ok": false, "infra": true, "detail": "verifier/run: %s"}\n' "$1"
     exit 2
 }
-cd "$(dirname "$0")/.." 2>/dev/null || infra "cannot enter the challenge directory"
+CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null || infra "cannot enter the challenge directory"
 [ -f judge/bin/verify ] && [ -x judge/bin/verify ] ||
     infra "judge/bin/verify is missing or not executable: run ./setup.sh first"
 # With execfail and without -e, a failed exec returns here instead of exiting.

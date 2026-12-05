@@ -11,7 +11,8 @@ The program is applied to Data arguments and must return the expected value.
 In this toy it takes two arguments, each a Data integer (`I n`), and must
 return their sum as an integer (not as Data). An argument that is not a Data
 integer must make it fail with an evaluation error. It must be right for
-integers of any size; the cases use sums below 2^63 in magnitude. [KIT-TOY]
+integers of any size; the cases use arguments in [−2^62, 2^62), so sums of
+at most 2^63 in magnitude. [KIT-TOY]
 
 The verifier runs fixed edge cases, cases drawn from a seed you cannot know
 in advance (`CB_SEED`, fresh per run), and malformed inputs. A program that
@@ -83,9 +84,17 @@ lovelace to run plus 285 for its bytes. `λa b. a + b` (14 bytes) gets
   more than 1,024 fields; terms nested more than 32,768 deep, Data more than
   16,384 deep.
 - At run time: more than 100,000,000,000 cpu or 165,000,000 mem in one case,
-  or more than 90 s of wall time in one case, or more than 60 s + 0.8 s per
-  case for a whole run. Running out of budget, and an evaluator panic, are
-  failures even where an error is expected.
+  or more than 90 s of wall time in one case. A verify run may take at most
+  60 s + 0.8 s per case, and when scoring, your program gets its own 60 s +
+  0.8 s per workload case. [KIT-TOY]
+- Running out of budget, an evaluator panic (`evaluator-panic`) and
+  `overflow` are failures even where an error is expected. Stay away from
+  the edges where the judge's evaluator is known or believed to differ from
+  the node (listed in `challenges/@SLUG@/THREAT_MODEL.md`, "Known divergences
+  from the node"): `constrData` with a tag below 0 or of 2^64 or more,
+  `expModInteger` with a base or exponent outside ±2^8191, and
+  `sliceByteString`, `shiftByteString` or `rotateByteString` by ±2^64 or
+  more.
 
 On mainnet an integer past ±2^262143 or a bytestring over 65,536 bytes
 passed to an arithmetic or bytestring builtin fails; the judge cannot check

@@ -10,7 +10,7 @@ infra() {
     printf '{"error": "bench/run: %s", "infra": true}\n' "$1"
     exit 2
 }
-cd "$(dirname "$0")/.." 2>/dev/null || infra "cannot enter the challenge directory"
+CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null || infra "cannot enter the challenge directory"
 [ -f judge/bin/bench ] && [ -x judge/bin/bench ] ||
     infra "judge/bin/bench is missing or not executable: run ./setup.sh first"
 # With execfail and without -e, a failed exec returns here instead of exiting.
