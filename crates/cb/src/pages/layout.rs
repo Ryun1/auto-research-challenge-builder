@@ -21,6 +21,9 @@ use std::path::{Path, PathBuf};
 /// The asset files every page (but `404.html`) loads.
 const STYLESHEET: &str = "assets/style.css";
 const FONT: &str = "assets/instrument-sans.woff2";
+/// The scripts every page (but `404.html`) loads, in this order.
+const LIB_JS: &str = "assets/lib.js";
+const ENHANCE_JS: &str = "assets/enhance.js";
 
 /// What a page says about itself; `page` puts its `main` content inside.
 pub(crate) struct Shell<'a> {
@@ -35,7 +38,7 @@ pub(crate) struct Shell<'a> {
     /// layout as untrusted text.
     pub crumbs: Vec<(String, Option<Href>)>,
     /// Scripts `cb` ships, by their path from the site root (`"assets/research.js"`), loaded with
-    /// `defer`.
+    /// `defer` after `lib.js` and `enhance.js` (which every page loads).
     pub scripts: &'static [&'static str],
     /// Embedded as `<script id="site-data" type="application/json">`.
     pub data: Option<Value>,
@@ -196,7 +199,8 @@ pub(crate) fn page(shell: &Shell, main: Html) -> String {
     for (mime, h) in &shell.alternates {
         extra.push(link(LinkRel::Alternate(*mime), h));
     }
-    for &s in shell.scripts {
+    // lib.js (the shared pure functions) before enhance.js, then the page's own scripts.
+    for &s in [LIB_JS, ENHANCE_JS].iter().chain(shell.scripts) {
         extra.push(script(&Href::asset(s, d)));
     }
     let description = shell

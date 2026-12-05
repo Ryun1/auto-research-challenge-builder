@@ -48,6 +48,10 @@ pub const SITE_SCHEMA_VERSION: u32 = 1;
 const STYLE: &str = include_str!("../assets/site/style.css");
 /// The research challenge page's map, tree and submission panel.
 const RESEARCH: &str = include_str!("../assets/site/research.js");
+/// Pure functions every page's scripts share (the global `CB`); tested by `test/lib.test.js`.
+const LIB: &str = include_str!("../assets/site/lib.js");
+/// Every page's enhancements: copy buttons, relative times, the attempts filter, the theme.
+const ENHANCE: &str = include_str!("../assets/site/enhance.js");
 /// Instrument Sans (variable weight and width), SIL Open Font License 1.1.
 /// Served from the site itself: the page loads nothing from other origins.
 const FONT: &[u8] = include_bytes!("../assets/site/instrument-sans.woff2");
@@ -882,6 +886,8 @@ pub fn write(
     std::fs::create_dir_all(out.join("assets")).map_err(|e| e.to_string())?;
     w("assets/style.css", STYLE)?;
     w("assets/research.js", RESEARCH)?;
+    w("assets/lib.js", LIB)?;
+    w("assets/enhance.js", ENHANCE)?;
     // Shipped until the site was split into pages; an old copy must not linger.
     let _ = std::fs::remove_file(out.join("assets/app.js"));
     // Rewritten whole each build: a diff whose row left the page goes too.
@@ -1830,5 +1836,65 @@ mod tests {
             "research.js {}",
             RESEARCH.len()
         );
+    }
+
+    /// `node --test` over `lib.js`'s tests, when node is on PATH; with `CB_REQUIRE_NODE=1`
+    /// (CI) a missing node fails.
+    #[test]
+    fn site_js_unit_tests() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/site/test/lib.test.js");
+        match std::process::Command::new("node")
+            .arg("--test")
+            .arg(file)
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "node --test {file}:\n{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(e) => {
+                assert!(
+                    std::env::var("CB_REQUIRE_NODE").as_deref() != Ok("1"),
+                    "CB_REQUIRE_NODE=1 but node did not run: {e}"
+                );
+                eprintln!("site_js_unit_tests: node not found ({e}); lib.js tests skipped");
+            }
+        }
+    }
+
+    /// Every page loads lib.js then enhance.js; together they stay small.
+    #[test]
+    fn every_page_loads_the_enhancements() {
+        assert!(
+            LIB.len() + ENHANCE.len() <= 16 * 1024,
+            "lib.js + enhance.js {}",
+            LIB.len() + ENHANCE.len()
+        );
+        let (out, _) = layout::fixture_site("enhance");
+        for (p, up) in [
+            ("index.html", ""),
+            ("aiken-lms/index.html", "../"),
+            ("aiken-lms/s/mallory-xss.html", "../../"),
+        ] {
+            let t = std::fs::read_to_string(out.join(p)).unwrap();
+            let lib = t.find(&format!(
+                "<script src=\"{up}assets/lib.js\" defer></script>"
+            ));
+            let enh = t.find(&format!(
+                "<script src=\"{up}assets/enhance.js\" defer></script>"
+            ));
+            assert!(lib.is_some() && enh.is_some() && lib < enh, "{p}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(out.join("assets/lib.js")).unwrap(),
+            LIB
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("assets/enhance.js")).unwrap(),
+            ENHANCE
+        );
+        let _ = std::fs::remove_dir_all(&out);
     }
 }

@@ -759,7 +759,13 @@ fn attempts_section(c: &Value, cfg: &SiteConfig) -> Html {
         .and_then(|(_, r)| Href::github(&format!("https://github.com/{r}/pulls")))
         .map(|h| el("p", &[], a(Some(&h), text("Open pull requests on GitHub"))))
         .unwrap_or_default();
-    body.push(el("div", &[("id", "open-prs")], pulls));
+    // enhance.js lists this challenge's open pull requests here, from the deploy's state.json.
+    let slug = str_of(&c["slug"]);
+    let mut box_attrs: Vec<(&'static str, &str)> = vec![("id", "open-prs")];
+    if crate::challenge::is_slug(slug) {
+        box_attrs.push(("data-slug", slug));
+    }
+    body.push(el("div", &box_attrs, pulls));
     let rows: Vec<&Value> = arr(&c["attempts"])
         .iter()
         .filter(|a| a["stage"] != "baseline" && a["status"] != "baseline")
@@ -1877,7 +1883,10 @@ mod tests {
             a.contains("No attempts yet.") && !a.contains("<table") && !a.contains("<form"),
             "{a}"
         );
-        assert!(a.contains("<div id=\"open-prs\"></div>"), "{a}");
+        assert!(
+            a.contains("<div id=\"open-prs\" data-slug=\"z\"></div>"),
+            "{a}"
+        );
         assert!(!s.contains("id=\"lineage\""), "no patches, no lineage");
         // Only failures: each a row, with its reason, a dash for no value.
         let s = with(json!([
