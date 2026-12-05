@@ -15,13 +15,6 @@ test("relTime", () => {
   assert.equal(CB.relTime("2026-01-01T00:00:00Z", now), "2026-01-01");
   assert.equal(CB.relTime("nope", now), "");
 });
-test("filters round-trip and never throw", () => {
-  assert.deepEqual(CB.parseFilter("#attempts?by=alice&status=bad"), { by: "alice", status: "bad" });
-  assert.deepEqual(CB.parseFilter("#attempts?by=%E0%A4%A"), { by: "", status: "" });
-  assert.equal(CB.filterHash({ by: "alice", status: "" }), "#attempts?by=alice");
-  assert.equal(CB.rowMatches({ by: "bob", status: "bad" }, { by: "", status: "bad" }), true);
-  assert.equal(CB.rowMatches({ by: "bob", status: "bad" }, { by: "alice", status: "" }), false);
-});
 test("links", () => {
   assert.equal(CB.legacyTarget("#ledger-cbor", ["ledger-cbor"]), "ledger-cbor/index.html");
   assert.equal(CB.legacyTarget("#../x", ["ledger-cbor"]), null);
@@ -45,26 +38,6 @@ test("relTime at its boundaries and on odd input", () => {
     assert.equal(CB.relTime(bad, now), "");
   }
   assert.equal(CB.relTime("2026-12-04T23:00:00Z", NaN), "");
-});
-test("a filter hash is always on #attempts and survives hostile values", () => {
-  for (const f of [{ by: "", status: "" }, {}, null, { by: "a&status=x#y" }, { by: "\"><img>", status: "bad" }]) {
-    const h = CB.filterHash(f);
-    assert.ok(h.startsWith("#attempts"), h);
-    assert.ok(!/[\s"<>#]/.test(h.slice(1)), h);
-    assert.deepEqual(CB.parseFilter(h), { by: (f && typeof f.by === "string") ? f.by : "", status: (f && typeof f.status === "string") ? f.status : "" });
-  }
-  assert.equal(CB.filterHash({ by: "", status: "" }), "#attempts");
-  assert.equal(CB.filterHash({ by: "alice", status: "bad" }), "#attempts?by=alice&status=bad");
-  for (const h of [undefined, null, 7, "", "#", "#attempts", "#enter", "#attemptsx?by=a", "attempts?by=a", "#attempts?by", "#attempts?=x&&", "#attempts?%", "#attempts?status=%E0%A4%A&by=bob"]) {
-    const f = CB.parseFilter(h);
-    assert.equal(typeof f.by, "string");
-    assert.equal(typeof f.status, "string");
-  }
-  assert.deepEqual(CB.parseFilter("#attempts?status=%E0%A4%A&by=bob"), { by: "bob", status: "" });
-  assert.deepEqual(CB.parseFilter("#attempts?status=bad"), { by: "", status: "bad" });
-  assert.deepEqual(CB.parseFilter("#enter?by=bob"), { by: "", status: "" });
-  assert.equal(CB.rowMatches({ status: "bad" }, { by: "bob", status: "" }), false); // a row with no author
-  assert.equal(CB.rowMatches({ by: "bob", status: "bad" }, { by: "bob", status: "bad" }), true);
 });
 test("legacy targets name only a listed slug", () => {
   const slugs = ["ledger-cbor", "aiken-lms"];

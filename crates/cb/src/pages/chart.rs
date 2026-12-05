@@ -1,12 +1,12 @@
-//! The challenge page's pictures, as inline SVG built with `html.rs`: the record chart (a
-//! step line of records over time, hollow dots for the other scored attempts, ticks for
-//! failed checks) and the ruler (the bar on a scale with the baseline and each record).
+//! The challenge page's record chart, as inline SVG built with `html.rs`: a step line of
+//! records over time over its area, hollow dots for the other scored attempts, ticks for
+//! failed checks, the bar as a dashed line, and the cost per check in ada on the right.
 //!
 //! Every coordinate is computed here from numbers and printed with one decimal, so the
 //! output is deterministic and never holds a data string; text from a submission (ids,
 //! logins) reaches only `<title>` elements, through `untrusted_plain`. Values that are not
 //! finite and times that do not parse are left out, never drawn as `NaN`. Better is always
-//! up (chart) or to the right (ruler), whatever the direction.
+//! up, whatever the direction. The look is `style.css`'s, by class: no presentation attribute.
 
 use serde_json::Value;
 
@@ -419,13 +419,22 @@ pub(crate) fn summary(c: &Value) -> Option<String> {
     Some(s)
 }
 
-/// Step line of records, hollow dots for other scored attempts, ticks for failures; None if no baseline.
+/// The record chart, an image labelled with [`summary`]: an area under a step line through the
+/// baseline and each record (a dot per record), hollow dots for other scored attempts, ticks
+/// for failures, and the bar to beat as a dashed line while open. With a `[cost]` in lovelace
+/// a right-hand axis gives each tick's cost per check in ada (the baseline's cost divided by
+/// the score). Styled by classes only (`style.css`): no presentation attribute. None without
+/// a baseline.
 pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Option<Html> {
     let s = series(c, generated_at)?;
     let label = summary(c)?;
-    let (w, h, l, r, top) = match size {
-        ChartSize::Wide => (720.0, 260.0, 64.0, 24.0, 16.0),
-        ChartSize::Narrow => (360.0, 240.0, 48.0, 12.0, 14.0),
+    // The baseline's cost per check, when the chart has an ada axis.
+    let was = super::data::ada_cost(c).map(|(_, was)| was);
+    let (w, h, l, r, top) = match (size, was.is_some()) {
+        (ChartSize::Wide, false) => (720.0, 260.0, 64.0, 24.0, 16.0),
+        (ChartSize::Wide, true) => (720.0, 260.0, 64.0, 76.0, 16.0),
+        (ChartSize::Narrow, false) => (360.0, 240.0, 48.0, 12.0, 14.0),
+        (ChartSize::Narrow, true) => (360.0, 240.0, 48.0, 58.0, 14.0),
     };
     let bottom = h - 62.0; // the plot's floor; dates, then the failure band, below it
     let maxi = c["direction"] == "maximise";
@@ -451,48 +460,57 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     let pad = (t1 - t0) as f64 * 0.03;
     let x = |t: i64| l + ((t - t0) as f64 + pad) / total * (w - l - r);
     let (cx, cy) = (|v: f64| coord(v, w), |v: f64| coord(v, h));
+    let line = |class: &'static str, x1: f64, x2: f64, y1: f64, y2: f64, body: Html| {
+        let mut attrs = vec![
+            ("x1", cx(x1)),
+            ("x2", cx(x2)),
+            ("y1", cy(y1)),
+            ("y2", cy(y2)),
+        ];
+        if !class.is_empty() {
+            attrs.insert(0, ("class", class.to_string()));
+        }
+        let attrs: Vec<(&'static str, &str)> =
+            attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        el("line", &attrs, body)
+    };
+    let label_at = |class: &'static str, xx: f64, yy: f64, anchor: &str, words: &str| {
+        let (xs, ys) = (cx(xx), cy(yy));
+        let mut attrs = vec![
+            ("x", xs.as_str()),
+            ("y", ys.as_str()),
+            ("text-anchor", anchor),
+        ];
+        if !class.is_empty() {
+            attrs.insert(0, ("class", class));
+        }
+        el("text", &attrs, text(words))
+    };
 
     let mut body = el("title", &[], text(&label));
     // Better is up for both directions (a minimised metric's axis is inverted).
-    body.push(el(
-        "text",
-        &[
-            ("class", "better"),
-            ("x", &coord(l, w)),
-            ("y", &coord(top - 4.0, h)),
-            ("text-anchor", "start"),
-            ("fill", "currentColor"),
-        ],
-        text("better ↑"),
-    ));
-    // y grid and labels
+    body.push(label_at("better", l, top - 4.0, "start", "better ↑"));
+    // y grid and labels, and their cost in ada on the right
     let mut grid = Html::default();
     let mut labels = Html::default();
+    let mut ada = Html::default();
     for v in ys.ticks() {
         let yy = y(v);
         if !(top - 0.5..=bottom + 0.5).contains(&yy) {
             continue;
         }
-        grid.push(el(
-            "line",
-            &[
-                ("x1", &cx(l)),
-                ("x2", &cx(w - r)),
-                ("y1", &cy(yy)),
-                ("y2", &cy(yy)),
-            ],
-            Html::default(),
-        ));
+        grid.push(line("", l, w - r, yy, yy, Html::default()));
         let t = num::minus(&ys.label(v)) + if speedup { "×" } else { "" };
-        labels.push(el(
-            "text",
-            &[
-                ("x", &cx(l - 8.0)),
-                ("y", &cy(yy + 4.0)),
-                ("text-anchor", "end"),
-            ],
-            text(&t),
-        ));
+        labels.push(label_at("", l - 8.0, yy + 4.0, "end", &t));
+        if let Some(was) = was.filter(|_| v > 0.0) {
+            ada.push(label_at(
+                "",
+                w - r + 8.0,
+                yy + 4.0,
+                "start",
+                &super::data::ada(was / v),
+            ));
+        }
     }
     // x: a date every so many days, and the end of the axis
     const DAY: i64 = 86_400;
@@ -525,98 +543,18 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
         if xx < l || xx > w - r - room {
             continue;
         }
-        grid.push(el(
-            "line",
-            &[
-                ("x1", &cx(xx)),
-                ("x2", &cx(xx)),
-                ("y1", &cy(bottom)),
-                ("y2", &cy(bottom + 4.0)),
-            ],
-            Html::default(),
-        ));
-        labels.push(el(
-            "text",
-            &[
-                ("x", &cx(xx)),
-                ("y", &cy(bottom + 16.0)),
-                ("text-anchor", "middle"),
-            ],
-            text(&day_text(dt)),
-        ));
+        grid.push(line("", xx, xx, bottom, bottom + 4.0, Html::default()));
+        labels.push(label_at("", xx, bottom + 16.0, "middle", &day_text(dt)));
     }
-    labels.push(el(
-        "text",
-        &[
-            ("x", &cx(w - r)),
-            ("y", &cy(bottom + 16.0)),
-            ("text-anchor", "end"),
-        ],
-        text(&day_text(t1)),
-    ));
-    grid.push(el(
-        "line",
-        &[
-            ("x1", &cx(l)),
-            ("x2", &cx(w - r)),
-            ("y1", &cy(bottom)),
-            ("y2", &cy(bottom)),
-        ],
-        Html::default(),
-    ));
-    body.push(el(
-        "g",
-        &[
-            ("class", "grid"),
-            ("stroke", "currentColor"),
-            ("stroke-opacity", "0.2"),
-        ],
-        grid,
-    ));
-    body.push(el(
-        "g",
-        &[("class", "axis"), ("fill", "currentColor")],
-        labels,
-    ));
-
-    // the bar to beat
-    if let (Some(t), false) = (s.to_beat, c["state"] == "closed") {
-        let ty = y(t);
-        let mut g = el(
-            "line",
-            &[
-                ("x1", &cx(l)),
-                ("x2", &cx(w - r)),
-                ("y1", &cy(ty)),
-                ("y2", &cy(ty)),
-            ],
-            Html::default(),
-        );
-        if let Some(tt) = num::target_text(c).map(|t| num::minus(&t)) {
-            g.push(el(
-                "text",
-                &[
-                    ("x", &cx(w - r)),
-                    ("y", &cy(ty - 6.0)),
-                    ("text-anchor", "end"),
-                    ("stroke", "none"),
-                    ("fill", "currentColor"),
-                ],
-                text(&format!("bar {tt}")),
-            ));
-        }
-        body.push(el(
-            "g",
-            &[
-                ("class", "bar-line"),
-                ("stroke", "currentColor"),
-                ("stroke-dasharray", "4 4"),
-            ],
-            g,
-        ));
+    labels.push(label_at("", w - r, bottom + 16.0, "end", &day_text(t1)));
+    grid.push(line("", l, w - r, bottom, bottom, Html::default()));
+    body.push(el("g", &[("class", "grid")], grid));
+    body.push(el("g", &[("class", "axis")], labels));
+    if !ada.is_empty() {
+        body.push(el("g", &[("class", "axis-ada")], ada));
     }
 
-    // the record step line, extended to the end of the axis
+    // the record step line, extended to the end of the axis, over its area
     let mut d = String::new();
     for (i, p) in s.records.iter().enumerate() {
         let (px, py) = (cx(x(p.t)), cy(y(p.v)));
@@ -628,6 +566,13 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     }
     let last = s.records.last().map_or(0.0, |p| p.v);
     d.push_str(&format!(" H{}", cx(x(t1))));
+    let first_x = s.records.first().map_or(l, |p| x(p.t));
+    let area = format!("{d} V{} H{} Z", cy(bottom), cx(first_x));
+    body.push(el(
+        "path",
+        &[("class", "area"), ("d", &area)],
+        Html::default(),
+    ));
     body.push(el(
         "path",
         &[
@@ -635,12 +580,19 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
             ("d", &d),
             // The draw animation's dash is the whole line, however long it is.
             ("pathLength", "1"),
-            ("fill", "none"),
-            ("stroke", "currentColor"),
-            ("stroke-width", "2"),
         ],
         Html::default(),
     ));
+
+    // the bar to beat
+    if let (Some(t), false) = (s.to_beat, c["state"] == "closed") {
+        let ty = y(t);
+        let mut g = line("", l, w - r, ty, ty, Html::default());
+        if let Some(tt) = num::target_text(c).map(|t| num::minus(&t)) {
+            g.push(label_at("", w - r, ty - 6.0, "end", &format!("bar {tt}")));
+        }
+        body.push(el("g", &[("class", "bar-line")], g));
+    }
 
     // labels: the baseline at its point, the standing record at the end
     let (end_x, end_y) = (x(t1), y(last));
@@ -654,19 +606,9 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
         }
     };
     if !only_base {
-        let bx = x(first_pt.t);
-        let by = y(first_pt.v);
-        body.push(el(
-            "text",
-            &[
-                ("class", "rec-label"),
-                ("x", &cx(bx)),
-                ("y", &cy(below(by))),
-                ("text-anchor", "start"),
-                ("fill", "currentColor"),
-            ],
-            text(&format!("Baseline {}", vt(c, Some(first_pt.v)))),
-        ));
+        let words = format!("Baseline {}", vt(c, Some(first_pt.v)));
+        let (bx, by) = (x(first_pt.t), y(first_pt.v));
+        body.push(label_at("rec-label", bx, below(by), "start", &words));
     }
     let end_word = if only_base {
         "Baseline"
@@ -675,55 +617,40 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     } else {
         "Record"
     };
-    body.push(el(
-        "text",
-        &[
-            ("class", "rec-label rec-now"),
-            ("x", &cx(end_x)),
-            ("y", &cy(below(end_y))),
-            ("text-anchor", "end"),
-            ("fill", "currentColor"),
-        ],
-        text(&format!("{end_word} {}", vt(c, Some(last)))),
+    let words = format!("{end_word} {}", vt(c, Some(last)));
+    body.push(label_at(
+        "rec-label rec-now",
+        end_x,
+        below(end_y),
+        "end",
+        &words,
     ));
 
     // points
     let mut pts = Html::default();
-    for p in &s.tries {
-        pts.push(el(
-            "circle",
-            &[
-                (
-                    "class",
-                    if p.claim {
-                        "pt pt-try pt-claim"
-                    } else {
-                        "pt pt-try"
-                    },
-                ),
-                ("cx", &cx(x(p.t))),
-                ("cy", &cy(y(p.v))),
-                ("r", "3.5"),
-                ("fill", "none"),
-                ("stroke", "currentColor"),
-                ("stroke-width", "1.5"),
-            ],
-            el("title", &[], untrusted_plain(&p.title)),
-        ));
-    }
-    for (i, p) in s.records.iter().enumerate() {
-        let class = if i == 0 { "pt pt-base" } else { "pt pt-rec" };
-        pts.push(el(
+    let dot = |class: &'static str, p: &Pt, r: &str| {
+        el(
             "circle",
             &[
                 ("class", class),
                 ("cx", &cx(x(p.t))),
                 ("cy", &cy(y(p.v))),
-                ("r", "4"),
-                ("fill", "currentColor"),
+                ("r", r),
             ],
             el("title", &[], untrusted_plain(&p.title)),
-        ));
+        )
+    };
+    for p in &s.tries {
+        let class = if p.claim {
+            "pt pt-try pt-claim"
+        } else {
+            "pt pt-try"
+        };
+        pts.push(dot(class, p, "3.5"));
+    }
+    for (i, p) in s.records.iter().enumerate() {
+        let class = if i == 0 { "pt pt-base" } else { "pt pt-rec" };
+        pts.push(dot(class, p, "4"));
     }
     body.push(el("g", &[("class", "pts")], pts));
 
@@ -731,42 +658,23 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     if !s.fails.is_empty() {
         let mut g = Html::default();
         for (t, title) in &s.fails {
-            let xx = cx(x(*t));
-            g.push(el(
-                "line",
-                &[
-                    ("x1", &xx),
-                    ("x2", &xx),
-                    ("y1", &cy(bottom + 26.0)),
-                    ("y2", &cy(bottom + 38.0)),
-                ],
+            let xx = x(*t);
+            g.push(line(
+                "",
+                xx,
+                xx,
+                bottom + 26.0,
+                bottom + 38.0,
                 el("title", &[], untrusted_plain(title)),
             ));
         }
-        g.push(el(
-            "text",
-            &[
-                ("x", &cx(l)),
-                ("y", &cy(h - 6.0)),
-                ("text-anchor", "start"),
-                ("stroke", "none"),
-                ("fill", "currentColor"),
-            ],
-            text(if is_patch(c) {
-                "failed checks"
-            } else {
-                "rejected on main"
-            }),
-        ));
-        body.push(el(
-            "g",
-            &[
-                ("class", "fails"),
-                ("stroke", "currentColor"),
-                ("stroke-width", "2"),
-            ],
-            g,
-        ));
+        let words = if is_patch(c) {
+            "failed checks"
+        } else {
+            "rejected on main"
+        };
+        g.push(label_at("", l, h - 6.0, "start", words));
+        body.push(el("g", &[("class", "fails")], g));
     }
 
     let class = match size {
@@ -781,196 +689,6 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
             ("viewBox", &vb),
             ("role", "img"),
             ("aria-label", &label),
-            ("font-size", "11"),
-        ],
-        body,
-    ))
-}
-
-/// The bar on a scale: baseline, each record, the bar. None if no baseline.
-/// The ruler's band beyond the bar (better to the right): a tinted `rect` and a 45° hatch
-/// drawn as one path, both clipped to `x0..x1` by `y0..y1`. Coloured by `style.css`.
-fn ruler_zone(x0: f64, x1: f64, y0: f64, y1: f64) -> Html {
-    let (w, h) = ((x1 - x0).max(0.0), y1 - y0);
-    let mut d = String::new();
-    // Each stroke runs up and to the right from (s, y1) to (s + h, y0), cut to the band.
-    let mut s = x0 - h;
-    while s < x1 && d.len() < 4096 {
-        let (a, b) = ((x0 - s).max(0.0), (x1 - s).min(h));
-        if b > a {
-            d.push_str(&format!(
-                "{}M{:.1} {:.1} L{:.1} {:.1}",
-                if d.is_empty() { "" } else { " " },
-                s + a,
-                y1 - a,
-                s + b,
-                y1 - b
-            ));
-        }
-        s += 5.0;
-    }
-    let mut g = el(
-        "rect",
-        &[
-            ("class", "ruler-zone"),
-            ("x", &format!("{x0:.1}")),
-            ("y", &format!("{y0:.1}")),
-            ("width", &format!("{w:.1}")),
-            ("height", &format!("{h:.1}")),
-            ("fill", "none"),
-        ],
-        Html::default(),
-    );
-    if !d.is_empty() {
-        g.push(el(
-            "path",
-            &[("class", "ruler-hatch"), ("d", &d), ("fill", "none")],
-            Html::default(),
-        ));
-    }
-    g
-}
-
-pub(crate) fn ruler(c: &Value) -> Option<Html> {
-    let base = finite(&c["baseline"]["value"])?;
-    let (w, h, l, r) = (360.0, 64.0, 16.0, 16.0);
-    let axis = 30.0;
-    let maxi = c["direction"] == "maximise";
-    let closed = c["state"] == "closed";
-    let mut records: Vec<f64> = c["attempts"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter(|a| a["status"] == "promoted")
-                .filter_map(|a| finite(&a["value"]))
-                .collect()
-        })
-        .unwrap_or_default();
-    records.reverse(); // oldest first
-    let bar = finite(&c["to_beat"]).filter(|_| !closed);
-    let mut vals = vec![base];
-    vals.extend(&records);
-    vals.extend(bar);
-    let sc = Scale::new(&vals, 0.08, 0.08);
-    let x = |v: f64| {
-        let f = sc.frac(v);
-        l + (if maxi { f } else { 1.0 - f }) * (w - l - r)
-    };
-    let (cx, cy) = (|v: f64| coord(v, w), |v: f64| coord(v, h));
-    let anchor = |xx: f64| {
-        if xx < w * 0.25 {
-            "start"
-        } else if xx > w * 0.75 {
-            "end"
-        } else {
-            "middle"
-        }
-    };
-
-    let mut aria = format!("Baseline {}", vt(c, Some(base)));
-    if !records.is_empty() {
-        let list: Vec<String> = records.iter().map(|v| vt(c, Some(*v))).collect();
-        aria.push_str(&format!("; records {}", list.join(", ")));
-    }
-    let bar_text = bar
-        .and_then(|_| num::target_text(c))
-        .map(|t| num::minus(&t));
-    if let Some(t) = &bar_text {
-        aria.push_str(&format!("; bar {t}"));
-    }
-    aria.push_str("; better to the right.");
-
-    let mut body = el("title", &[], text(&aria));
-    if let Some(b) = bar.filter(|_| bar_text.is_some()) {
-        body.push(ruler_zone(x(b), w - r, axis - 8.0, axis + 8.0));
-    }
-    body.push(el(
-        "line",
-        &[
-            ("class", "ruler-axis"),
-            ("x1", &cx(l)),
-            ("x2", &cx(w - r)),
-            ("y1", &cy(axis)),
-            ("y2", &cy(axis)),
-            ("stroke", "currentColor"),
-            ("stroke-opacity", "0.4"),
-        ],
-        Html::default(),
-    ));
-    let bx = x(base);
-    body.push(el(
-        "circle",
-        &[
-            ("class", "pt pt-base"),
-            ("cx", &cx(bx)),
-            ("cy", &cy(axis)),
-            ("r", "4"),
-            ("fill", "currentColor"),
-        ],
-        el(
-            "title",
-            &[],
-            text(&format!("Baseline {}", vt(c, Some(base)))),
-        ),
-    ));
-    body.push(el(
-        "text",
-        &[
-            ("x", &cx(bx)),
-            ("y", &cy(axis + 22.0)),
-            ("text-anchor", anchor(bx)),
-            ("fill", "currentColor"),
-        ],
-        text(&format!("Baseline {}", vt(c, Some(base)))),
-    ));
-    for v in &records {
-        body.push(el(
-            "circle",
-            &[
-                ("class", "pt pt-rec"),
-                ("cx", &cx(x(*v))),
-                ("cy", &cy(axis)),
-                ("r", "3.5"),
-                ("fill", "currentColor"),
-            ],
-            el("title", &[], text(&format!("Record {}", vt(c, Some(*v))))),
-        ));
-    }
-    if let (Some(b), Some(t)) = (bar, &bar_text) {
-        let xx = x(b);
-        body.push(el(
-            "line",
-            &[
-                ("class", "ruler-bar"),
-                ("x1", &cx(xx)),
-                ("x2", &cx(xx)),
-                ("y1", &cy(axis - 10.0)),
-                ("y2", &cy(axis + 10.0)),
-                ("stroke", "currentColor"),
-                ("stroke-width", "2"),
-            ],
-            el("title", &[], text(&format!("bar {t}"))),
-        ));
-        body.push(el(
-            "text",
-            &[
-                ("x", &cx(xx)),
-                ("y", &cy(axis - 14.0)),
-                ("text-anchor", anchor(xx)),
-                ("fill", "currentColor"),
-            ],
-            text(&format!("bar {t}")),
-        ));
-    }
-    let vb = format!("0 0 {w:.0} {h:.0}");
-    Some(el(
-        "svg",
-        &[
-            ("class", "ruler"),
-            ("viewBox", &vb),
-            ("role", "img"),
-            ("aria-label", &aria),
-            ("font-size", "11"),
         ],
         body,
     ))
@@ -1026,7 +744,7 @@ mod tests {
         for d in attr("d") {
             let mut cmd = 'M';
             let mut want_x = true;
-            for tok in d.split(' ') {
+            for tok in d.split(' ').filter(|t| *t != "Z") {
                 let (c, rest) = match tok.chars().next() {
                     Some(c) if c.is_ascii_alphabetic() => (c, &tok[1..]),
                     _ => (cmd, tok),
@@ -1055,8 +773,8 @@ mod tests {
         (xs, ys, (vb[2], vb[3]))
     }
 
-    /// Both sizes and the ruler: no NaN/inf/undefined, every coordinate inside the viewBox,
-    /// no attribute dropped.
+    /// Both sizes: no NaN/inf/undefined, every coordinate inside the viewBox, no attribute
+    /// dropped.
     fn check(c: &Value) -> Vec<String> {
         let mut out = Vec::new();
         let _ = crate::pages::html::dropped_attrs();
@@ -1064,7 +782,6 @@ mod tests {
         for svg in [
             record_chart(c, AT, ChartSize::Wide),
             record_chart(c, AT, ChartSize::Narrow),
-            ruler(c),
         ] {
             let svg = svg.expect("a chart").as_str().to_string();
             for bad in ["NaN", "nan", "inf", "undefined", "null"] {
@@ -1090,56 +807,76 @@ mod tests {
         s.matches(pat).count()
     }
 
-    /// The band beyond the bar starts at the bar's mark and ends at the axis's right end, on
-    /// either direction; its hatch stays inside it; a closed challenge has no bar and no band.
+    /// The chart is styled by classes only: no `style`, no presentation attributes; it is an
+    /// image with a label; a step line over an area, a dot per record, a dashed bar line; and
+    /// a right-hand axis in ₳ when the challenge has a cost in lovelace.
     #[test]
-    fn the_ruler_hatches_the_band_beyond_the_bar() {
-        let num = |s: &str, pat: &str| -> f64 {
-            let i = s.find(pat).unwrap_or_else(|| panic!("{pat} in {s}")) + pat.len();
-            s[i..].split('"').next().unwrap().parse().unwrap()
-        };
-        for dir in ["maximise", "minimise"] {
-            let to_beat = if dir == "maximise" { 1.2 } else { 0.8 };
-            let mut c = ch(
-                dir,
-                json!(1.0),
-                json!(to_beat),
-                vec![base_entry(json!(1.0))],
-            );
-            let r = check(&c).pop().unwrap();
-            assert_eq!(count(&r, "class=\"ruler-zone\""), 1, "{r}");
-            let zone = &r[r.find("class=\"ruler-zone\"").unwrap()..];
-            let (x, w) = (num(zone, " x=\""), num(zone, " width=\""));
-            assert_eq!(x, num(&r, "class=\"ruler-bar\" x1=\""), "{dir}: {r}");
-            assert!((x + w - 344.0).abs() < 0.11, "{dir}: {r}");
-            let pat = "class=\"ruler-hatch\" d=\"";
-            let path = &r[r.find(pat).unwrap() + pat.len()..];
-            let path = path.split('"').next().unwrap();
-            let v: Vec<f64> = path
-                .split(['M', 'L', ' '])
-                .filter(|t| !t.is_empty())
-                .map(|t| t.parse().unwrap())
-                .collect();
-            assert!(v.len() >= 8 && v.len().is_multiple_of(2), "{path}");
-            for p in v.chunks(2) {
-                assert!((x - 0.11..=x + w + 0.11).contains(&p[0]), "{dir}: {path}");
-                assert!((21.9..=38.1).contains(&p[1]), "{dir}: {path}");
+    fn chart_has_no_style_attribute_and_a_role_img_label() {
+        let mut c = ch(
+            "maximise",
+            json!(1.0),
+            json!(2.02),
+            vec![
+                base_entry(json!(1.0)),
+                att(
+                    "2026-12-02T12:00:00Z",
+                    "promotion",
+                    "promoted",
+                    json!(1.5),
+                    "a",
+                ),
+                att(
+                    "2026-12-03T12:00:00Z",
+                    "promotion",
+                    "promoted",
+                    json!(2.0),
+                    "b",
+                ),
+            ],
+        );
+        for w in check(&c) {
+            assert!(!w.contains("style="), "{w}");
+            for attr in [
+                " fill=\"",
+                " stroke=\"",
+                " stroke-width=\"",
+                " stroke-dasharray=\"",
+                " stroke-opacity=\"",
+                " font-size=\"",
+            ] {
+                assert!(!w.contains(attr), "{attr} in {w}");
             }
-            c["state"] = json!("closed");
-            let closed = ruler(&c).unwrap();
+            assert!(w.starts_with("<svg class=\"chart "), "{w}");
             assert!(
-                !closed.as_str().contains("ruler-zone"),
-                "{}",
-                closed.as_str()
+                w.contains(" role=\"img\" aria-label=\"Baseline 1.0000"),
+                "{w}"
             );
+            assert_eq!(count(&w, "class=\"area\""), 1, "{w}");
+            assert_eq!(count(&w, "class=\"rec-line\""), 1, "{w}");
+            assert_eq!(count(&w, "class=\"pt pt-rec\""), 2, "{w}");
+            assert_eq!(count(&w, "class=\"bar-line\""), 1, "{w}");
+            assert!(!w.contains("₳"), "no cost, no ada axis: {w}");
         }
+        c["cost"] = json!({"unit": "lovelace", "per": "check", "was": 643118.0, "now": 321559.0});
+        for w in check(&c) {
+            let ada = &w[w.find("<g class=\"axis-ada\"").expect("an ada axis")..];
+            let ada = &ada[..ada.find("</g>").unwrap()];
+            // 1× is the baseline's cost, 2× half of it.
+            assert!(
+                ada.contains(">0.643 ₳<") && ada.contains(">0.322 ₳<"),
+                "{ada}"
+            );
+            assert!(ada.contains("text-anchor=\"start\""), "{ada}");
+        }
+        // Not lovelace: no ada axis.
+        c["cost"]["unit"] = json!("cycles");
+        assert!(!check(&c)[0].contains("₳"));
     }
 
     #[test]
     fn no_baseline_no_chart() {
         let c = ch("maximise", Value::Null, Value::Null, vec![]);
         assert!(record_chart(&c, AT, ChartSize::Wide).is_none());
-        assert!(ruler(&c).is_none());
         assert!(summary(&c).is_none());
         let c = ch("maximise", json!(f64::NAN), json!(1.0), vec![]);
         assert!(record_chart(&c, AT, ChartSize::Wide).is_none());
@@ -1252,8 +989,8 @@ mod tests {
         assert!(w.contains("role=\"img\"") && w.contains("aria-label=\"Baseline 1.0000"));
         assert!(!w.contains("9.0000"), "infra failures are not drawn");
         // the step: one H…V pair per record, then a run to the end
-        let d = &w[w.find(" d=\"").unwrap()..];
-        assert_eq!(count(&d[..d.find("\" ").unwrap()], "V"), 1);
+        let d = &w[w.find("class=\"rec-line\" d=\"").unwrap() + 21..];
+        assert_eq!(count(&d[..d.find('"').unwrap()], "V"), 1);
     }
 
     /// The fixture's erin-kc-appends was rejected on main with no value measured there: its
@@ -1270,10 +1007,9 @@ mod tests {
         );
         assert!(!page.contains("Rejected on main: 1.3601,"));
         assert!(page.contains(CLAIM_NOTE));
-        // The claims (erin's, and frank's PR claim while its runs on main are awaited), in
-        // the wide and the narrow chart, are dashed; every dashed dot's tooltip says claim,
-        // and every claim tooltip is on a dashed dot.
-        assert_eq!(page.matches("pt-claim").count(), 4);
+        // The claim (erin's), in the wide and the narrow chart, is dashed; every dashed dot's
+        // tooltip says claim, and every claim tooltip is on a dashed dot.
+        assert_eq!(page.matches("pt-claim").count(), 2);
         for dot in page.split("<circle ").skip(1) {
             let title = &dot[dot.find("<title>").unwrap()..dot.find("</title>").unwrap()];
             assert_eq!(
@@ -1526,14 +1262,6 @@ mod tests {
             cy(&s[0], "pt pt-rec") < cy(&s[0], "pt pt-base"),
             "a lower record sits higher"
         );
-        // ruler: better to the right
-        let cx = |svg: &str, class: &str| -> f64 {
-            let i = svg.find(class).unwrap();
-            let rest = &svg[i..];
-            let j = rest.find("cx=\"").unwrap() + 4;
-            rest[j..j + rest[j..].find('"').unwrap()].parse().unwrap()
-        };
-        assert!(cx(&s[2], "pt pt-rec") > cx(&s[2], "pt pt-base"));
     }
 
     #[test]
@@ -1647,7 +1375,7 @@ mod tests {
         let mut c = cases[0].clone();
         c["state"] = json!("closed");
         let s = check(&c);
-        assert!(!s[0].contains("bar ") && !s[2].contains("bar "));
+        assert!(!s[0].contains("bar ") && !s[1].contains("bar "));
         // and its time axis ends at its last point, not at generated_at
         assert!(
             s[0].contains(">12-02<") && !s[0].contains(">12-05<"),

@@ -1,6 +1,6 @@
 //! The public status site written by `cb feed` beside the feeds: a multi-page static site
-//! (the hub `index.html`, `<slug>/index.html` per listed challenge, `<slug>/s/<key>.html`
-//! per submission, `404.html`), the agent briefs (`agent.md`, `<slug>/agent.md`), `assets/`,
+//! (the hub `index.html`, `<slug>/index.html` per listed challenge, `404.html`; a submission
+//! has no page of its own), the agent briefs (`agent.md`, `<slug>/agent.md`), `assets/`,
 //! `diffs/` and `challenges.json`, the data the pages are rendered from. `docs/site.md`
 //! describes the output, `site.toml`, what is public and the security model.
 //!
@@ -32,30 +32,34 @@ use crate::pipeline::{current_record, read_results};
 use serde_json::{json, Value};
 use std::path::Path;
 
+mod art;
 mod brief;
 mod challenge;
 mod chart;
 mod config;
 mod data;
-mod diff;
 #[cfg(test)]
 pub(crate) mod fixture;
+mod how;
 mod html;
 mod hub;
+mod join;
+mod judging;
 mod layout;
-mod lineage;
 mod num;
+mod people;
+mod prompt;
 #[cfg(test)]
 mod script_check;
-mod submission;
 
-pub const SITE_SCHEMA_VERSION: u32 = 1;
+pub const SITE_SCHEMA_VERSION: u32 = 2;
 const STYLE: &str = include_str!("../assets/site/style.css");
 /// The research challenge page's map, tree and submission panel.
 const RESEARCH: &str = include_str!("../assets/site/research.js");
 /// Pure functions every page's scripts share (the global `CB`); tested by `test/lib.test.js`.
 const LIB: &str = include_str!("../assets/site/lib.js");
-/// Every page's enhancements: copy buttons, relative times, the attempts filter, the theme.
+/// Every page's enhancements: copy buttons, relative times, the open pull requests, the theme,
+/// closing the menu and the join page's picker.
 const ENHANCE: &str = include_str!("../assets/site/enhance.js");
 /// Instrument Sans (variable weight and width), SIL Open Font License 1.1.
 /// Served from the site itself: the page loads nothing from other origins.
@@ -479,10 +483,15 @@ fn patch(
 
 /// The challenge's `context.toml`, if any. A broken one leaves the context
 /// off the page rather than the whole challenge (preflight and the tests fail
-/// on it before it gets here).
+/// on it before it gets here); a bad display field is left out with a warning.
 fn context(dir: &Path, slug: &str) -> Value {
     match crate::context::Context::load(dir) {
-        Ok(c) => json!(c),
+        Ok(c) => {
+            for w in c.iter().flat_map(|c| &c.warnings) {
+                eprintln!("site: {slug}: {w}");
+            }
+            json!(c)
+        }
         Err(e) => {
             eprintln!("site: {slug}: no context section: {e}");
             Value::Null
@@ -627,7 +636,6 @@ pub fn challenge(
                 &submission_fields(r),
             );
             a["runs"] = data::public_runs(r);
-            a["page"] = json!(data::attempt_page(slug, spec.patch_mode().is_some(), &a));
             a
         })
         .collect();
@@ -644,7 +652,7 @@ pub fn challenge(
                 .any(|a| a["submission"] == id && a["diff"].is_string())
         };
         let record_id = current_record(&results).and_then(|r| r["submission"].as_str());
-        data::patches(slug, &attempts, &landed, record_id)
+        data::patches(&attempts, &landed, record_id)
     });
     let mut entry = json!({
         "slug": slug,
@@ -692,6 +700,14 @@ pub fn challenge(
     if let Some(items) = patch_items {
         entry["patches"] = Value::Array(items);
     }
+    entry["patch_mode"] = spec.patch_mode().is_some().into();
+    // Whether `RULES.md` is a file (not a link): the Enter section links it only then.
+    entry["rules_file"] = std::fs::symlink_metadata(dir.join("RULES.md"))
+        .is_ok_and(|m| m.is_file())
+        .into();
+    entry["display"] = data::display(&entry["context"], slug, title_of(&entry));
+    entry["cost"] = data::cost(&entry["context"], record);
+    entry["budget"] = data::budget(&entry["context"], baseline, current_record(&results));
     Ok(entry)
 }
 
@@ -881,7 +897,13 @@ fn research_challenge(
         "feed".into(),
         json!(has_feed.then(|| format!("feeds/{slug}.json"))),
     );
-    Ok(Value::Object(entry))
+    // A research challenge has no single score to turn into a cost, nor runs to budget.
+    entry.insert("patch_mode".into(), json!(false));
+    entry.insert("cost".into(), Value::Null);
+    entry.insert("budget".into(), json!([]));
+    let mut entry = Value::Object(entry);
+    entry["display"] = data::display(&entry["context"], slug, title_of(&entry));
+    Ok(entry)
 }
 
 /// A research challenge's every submission (an addition to its entry): one item per id, in
@@ -1026,7 +1048,7 @@ pub(crate) fn out_ok(root: &Path, out: &Path) -> Result<(), String> {
 }
 
 /// Top-level names the site writes itself: a challenge with one of these slugs gets no page.
-const RESERVED: [&str; 3] = ["assets", "feeds", "diffs"];
+const RESERVED: [&str; 6] = ["assets", "feeds", "diffs", "people", "how", "join"];
 
 /// Whether a challenge gets `<slug>/`: its slug passes `challenge::is_slug` and is not one of
 /// the site's own top-level names. Prints why not.
@@ -1043,7 +1065,6 @@ fn page_safe(slug: &str) -> bool {
 }
 
 /// The fields Task 4 adds to a listed challenge: its page, its brief and its threat model.
-/// A challenge without a page names no page anywhere: its attempts' and patches' go too.
 fn add_page_fields(c: &mut Value, root: &Path) {
     let slug = str_of(&c["slug"]).to_string();
     let safe = page_safe(&slug);
@@ -1055,21 +1076,11 @@ fn add_page_fields(c: &mut Value, root: &Path) {
     } else {
         json!([])
     };
-    if !safe {
-        for k in ["attempts", "patches"] {
-            if let Some(rows) = c[k].as_array_mut() {
-                for r in rows.iter_mut().filter(|r| r.get("page").is_some()) {
-                    r["page"] = Value::Null;
-                }
-            }
-        }
-    }
 }
 
 /// Writes `index.html`, `404.html`, `assets/`, `challenges.json`, `agent.md` and, for each
-/// listed challenge with a page, `<slug>/index.html`, `<slug>/agent.md` and a page per
-/// submission, `<slug>/s/<key>.html`, into `out`. `base_url` is where `out` is served; `cb feed` fails if
-/// `base_url` refuses it.
+/// listed challenge with a page, `<slug>/index.html` and `<slug>/agent.md`, into `out`.
+/// `base_url` is where `out` is served; `cb feed` fails if `base_url` refuses it.
 pub fn write(
     root: &Path,
     out: &Path,
@@ -1162,8 +1173,9 @@ pub fn write(
     if !out.join("state.json").exists() {
         w("state.json", "{\"generated_at\": null, \"pulls\": []}\n")?;
     }
-    // Each challenge's directory is rewritten whole: a submission page whose row left the
-    // results goes, and so does the directory of an upcoming challenge (it has no page yet).
+    // Each challenge's directory is rewritten whole: a submission page an older build wrote
+    // (`<slug>/s/<key>.html`) goes, and so does the directory of an upcoming challenge (it
+    // has no page yet).
     let upcoming_slugs = cfg.upcoming.iter().map(|u| u.slug.as_str());
     for slug in listed_slugs.iter().copied().chain(upcoming_slugs) {
         if crate::challenge::is_slug(slug) && !RESERVED.contains(&slug) {
@@ -1184,18 +1196,13 @@ pub fn write(
             continue;
         };
         w(page, &challenge_page(c, &data, &cfg, generated_at, &base))?;
-        let pages = submission_pages(c);
-        if !pages.is_empty() {
-            let dir = out.join(str_of(&c["slug"])).join("s");
-            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        for (page, key) in pages {
-            match submission_page(c, &key, &cfg, generated_at, &patches) {
-                Some(html) => w(&page, &html)?,
-                None => eprintln!("site: {}: no submission {key:?}", str_of(&c["slug"])),
-            }
-        }
     }
+    std::fs::create_dir_all(out.join("join")).map_err(|e| format!("join: {e}"))?;
+    w("join/index.html", &join_doc(&data, &cfg, generated_at))?;
+    std::fs::create_dir_all(out.join("how")).map_err(|e| format!("how: {e}"))?;
+    w("how/index.html", &how_doc(&data, &cfg, generated_at))?;
+    std::fs::create_dir_all(out.join("people")).map_err(|e| format!("people: {e}"))?;
+    w("people/index.html", &people_doc(&data, &cfg, generated_at))?;
     w("404.html", &layout::not_found(&cfg, &base, generated_at))?;
     w("index.html", &hub_page(&data, &cfg, generated_at))?;
     // A restricted attribute whose value failed its rule was left out: the page is still
@@ -1224,39 +1231,63 @@ fn title_of(c: &Value) -> &str {
         .unwrap_or_else(|| str_of(&c["slug"]))
 }
 
-/// How a submission page names its key: a patch id as is, a commit by its first 7 digits.
-fn key_label(key: &str) -> &str {
-    if data::is_commit(key) {
-        &key[..7]
-    } else {
-        key
-    }
+/// Bring your agent, `join/index.html`: its `<main>` is `join::join_page`.
+fn join_doc(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
+    let menu = layout::menu_items(data, cfg, 1);
+    let challenges = data["challenges"].as_array().map_or(&[][..], Vec::as_slice);
+    layout::page(
+        &layout::Shell {
+            cfg,
+            menu: &menu,
+            depth: 1,
+            title: join::TITLE.to_string(),
+            description: Some(join::DESCRIPTION.to_string()),
+            scripts: &[],
+            data: None,
+            alternates: Vec::new(),
+            generated_at: generated_at.to_string(),
+        },
+        join::join_page(challenges, cfg),
+    )
 }
 
-/// `(page, key)` for each distinct submission page of challenge `c`: the `page` of its
-/// attempts and patches, kept only when it is `<slug>/s/<key>.html` with a key
-/// `attempt_page` makes (a patch id or a full commit), so nothing is written outside it.
-fn submission_pages(c: &Value) -> Vec<(String, String)> {
-    let slug = str_of(&c["slug"]);
-    let mut out: Vec<(String, String)> = Vec::new();
-    let rows = ["attempts", "patches"]
-        .iter()
-        .flat_map(|k| c[*k].as_array().into_iter().flatten());
-    for page in rows.filter_map(|r| r["page"].as_str()) {
-        let key = page
-            .strip_prefix(slug)
-            .and_then(|p| p.strip_prefix("/s/"))
-            .and_then(|p| p.strip_suffix(".html"))
-            .filter(|k| data::submission_id(&json!(k)).is_some() || data::is_commit(k));
-        match key {
-            Some(k) if !out.iter().any(|(p, _)| p == page) => {
-                out.push((page.to_string(), k.to_string()))
-            }
-            Some(_) => {}
-            None => eprintln!("site: {slug}: not writing a page to {page:?}"),
-        }
-    }
-    out
+/// People, `people/index.html`: its `<main>` is `people::people_page`.
+fn people_doc(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
+    let menu = layout::menu_items(data, cfg, 1);
+    let challenges = data["challenges"].as_array().map_or(&[][..], Vec::as_slice);
+    layout::page(
+        &layout::Shell {
+            cfg,
+            menu: &menu,
+            depth: 1,
+            title: people::TITLE.to_string(),
+            description: Some(people::DESCRIPTION.to_string()),
+            scripts: &[],
+            data: None,
+            alternates: Vec::new(),
+            generated_at: generated_at.to_string(),
+        },
+        people::people_page(challenges, cfg),
+    )
+}
+
+/// How it works, `how/index.html`: its `<main>` is `how::how_page`.
+fn how_doc(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
+    let menu = layout::menu_items(data, cfg, 1);
+    layout::page(
+        &layout::Shell {
+            cfg,
+            menu: &menu,
+            depth: 1,
+            title: how::TITLE.to_string(),
+            description: Some(how::DESCRIPTION.to_string()),
+            scripts: &[],
+            data: None,
+            alternates: Vec::new(),
+            generated_at: generated_at.to_string(),
+        },
+        how::how_page(data, cfg),
+    )
 }
 
 /// The hub, `index.html`: its `<main>` is `hub::hub`.
@@ -1270,13 +1301,14 @@ fn hub_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> Strin
     .into_iter()
     .filter_map(|(m, p)| Some((m, Href::internal(p, 0)?)))
     .collect();
+    let menu = layout::menu_items(data, cfg, 0);
     layout::page(
         &layout::Shell {
             cfg,
+            menu: &menu,
             depth: 0,
             title: cfg.title.clone(),
             description: None,
-            crumbs: vec![(cfg.title.clone(), None)],
             scripts: &[],
             data: None,
             alternates,
@@ -1311,16 +1343,14 @@ fn challenge_page(
     if let Some(h) = c["agent"].as_str().and_then(|f| Href::internal(f, 1)) {
         alternates.push((Mime::Markdown, h));
     }
+    let menu = layout::menu_items(data, cfg, 1);
     layout::page(
         &layout::Shell {
             cfg,
+            menu: &menu,
             depth: 1,
             title: title_of(c).to_string(),
             description: summary.map(str::to_string),
-            crumbs: vec![
-                (cfg.title.clone(), Href::internal("index.html", 1)),
-                (title_of(c).to_string(), None),
-            ],
             scripts: if research {
                 &["assets/research.js"]
             } else {
@@ -1332,41 +1362,6 @@ fn challenge_page(
         },
         main,
     )
-}
-
-/// A submission's page: `submission::submission_page` in the shell; None when `key` names no
-/// submission of `c`.
-fn submission_page(
-    c: &Value,
-    key: &str,
-    cfg: &config::SiteConfig,
-    generated_at: &str,
-    patches: &[(String, String)],
-) -> Option<String> {
-    use html::Href;
-    let slug = str_of(&c["slug"]);
-    let main = submission::submission_page(c, key, cfg, patches)?;
-    Some(layout::page(
-        &layout::Shell {
-            cfg,
-            depth: 2,
-            title: format!("{}: {}", key_label(key), slug),
-            description: c["summary"].as_str().map(str::to_string),
-            crumbs: vec![
-                (cfg.title.clone(), Href::internal("index.html", 2)),
-                (
-                    title_of(c).to_string(),
-                    Href::internal(&format!("{slug}/index.html"), 2),
-                ),
-                (key_label(key).to_string(), None),
-            ],
-            scripts: &[],
-            data: None,
-            alternates: Vec::new(),
-            generated_at: generated_at.to_string(),
-        },
-        main,
-    ))
 }
 
 #[cfg(test)]
@@ -1393,7 +1388,8 @@ mod tests {
 
     #[test]
     fn assets_stay_within_their_byte_budget() {
-        assert!(STYLE.len() <= 24 * 1024, "style.css {}", STYLE.len());
+        // 32 KiB: the redesign's cards, menu, art and terminal on top of every page's rules.
+        assert!(STYLE.len() <= 32 * 1024, "style.css {}", STYLE.len());
         // The one web font, Instrument Sans (wght 400–700, wdth 75–100): 57 236 bytes.
         assert!(
             FONT.len() <= 60 * 1024,
@@ -1424,11 +1420,10 @@ mod tests {
     /// - at 375 px a long URL or path in a context source widened the builder's ledger-cbor
     ///   page to 445 px: any unbroken word in running text wraps where it would overflow
     ///   (`break-word` leaves tables' min-content widths alone);
-    /// - from 720 to 1100 px a submission page scrolled sideways: the visually hidden copy of a
-    ///   grouped number (`.vh`, absolutely positioned) escaped its runs table's scroll box,
-    ///   whose `position: relative` now contains it;
-    /// - a 63-character id with a long unhyphenated part, and a 39-character login in the
-    ///   Author filter, set the minimum width of a flex row.
+    /// - from 720 to 1100 px a page scrolled sideways: the visually hidden copy of a grouped
+    ///   number (`.vh`, absolutely positioned) escaped its table's scroll box, whose
+    ///   `position: relative` now contains it;
+    /// - a 39-character login in a select set the minimum width of a flex row.
     #[test]
     fn a_long_word_wraps_instead_of_widening_the_page() {
         let rule = |sel: &str| {
@@ -1439,9 +1434,23 @@ mod tests {
         };
         assert!(rule("body").contains("overflow-wrap: break-word;"));
         assert!(rule(".table-wrap").contains("position: relative;"));
-        assert!(rule(".sub-id code").contains("overflow-wrap: anywhere;"));
-        assert!(rule(".filters > *").contains("max-width: 100%;"));
         assert!(rule("select, input").contains("max-width: 100%;"));
+    }
+
+    /// A typed terminal shows its lines in turn: `.term .ln` sets the `animation` shorthand,
+    /// which resets `animation-delay`, so each line's delay must be at least as specific
+    /// (`.term .ln<i>`), and the cursor's (`.ln<i> + .cursor`) outranks `.cursor`'s.
+    #[test]
+    fn typed_lines_keep_their_delays() {
+        assert!(STYLE.contains(".term .ln { opacity: 0; animation:"));
+        for i in 1..=8 {
+            let rule = format!(".ln{i} {{");
+            let scoped = format!(".term .ln{i} {{ animation-delay: ");
+            assert_eq!(STYLE.matches(&rule).count(), 1, "{rule}");
+            assert!(STYLE.contains(&scoped), "{scoped}");
+            let cursor = format!(".ln{i} + .cursor {{ animation-delay: ");
+            assert!(STYLE.contains(&cursor), "{cursor}");
+        }
     }
 
     #[test]
@@ -1450,8 +1459,9 @@ mod tests {
             ("light", css_vars(STYLE, ":root {")),
             ("dark", css_vars(STYLE, ":root[data-theme=dark] {")),
         ] {
-            for fg in ["--ink", "--muted", "--pass", "--fail", "--wait", "--accent"] {
-                for bg in ["--paper", "--surface"] {
+            // `--faint` is for decoration only (the wordmark, a greyed dot), never for words.
+            for fg in ["--ink", "--dim", "--good", "--red", "--bar", "--accent"] {
+                for bg in ["--bg", "--card"] {
                     let r = super::config::contrast(&vars[fg], &vars[bg]).unwrap();
                     assert!(r >= 4.5, "{scheme} {fg} on {bg}: {r:.2}");
                 }
@@ -1470,8 +1480,8 @@ mod tests {
             ),
         ] {
             let vars = css_vars(STYLE, scheme);
-            assert!(vars["--paper"].eq_ignore_ascii_case(paper), "{scheme}");
-            assert!(vars["--surface"].eq_ignore_ascii_case(surface), "{scheme}");
+            assert!(vars["--bg"].eq_ignore_ascii_case(paper), "{scheme}");
+            assert!(vars["--card"].eq_ignore_ascii_case(surface), "{scheme}");
         }
         // The accents accent.css sets by default are the style sheet's.
         let (l, d) = config::DEFAULT_ACCENT;
@@ -1487,7 +1497,7 @@ mod tests {
         // Classes the pages carry: every `class="…"` the generator wrote, over the fixture
         // site and the builder's own challenges. CI checks out one commit (depth 1), and the
         // builder's in-place diffs come from git history it does not have: every class of a
-        // diff must come from the fixture site (`dl-ctx` is checked below).
+        // diff must come from the fixture site.
         let (out, _) = layout::fixture_site("classes");
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges");
         let out2 = crate::paths::scratch("classes-builder");
@@ -1507,8 +1517,7 @@ mod tests {
             }
             set
         };
-        let fixture_classes = classes(&out);
-        let mut markup = fixture_classes.clone();
+        let mut markup = classes(&out);
         markup.extend(classes(&out2));
         let _ = std::fs::remove_dir_all(&out);
         let _ = std::fs::remove_dir_all(&out2);
@@ -1526,11 +1535,14 @@ mod tests {
                 }
             }
         }
-        // A lineage tail's class is its second argument: `tail("label", "chain-…", …)`.
-        for (i, _) in include_str!("pages/lineage.rs").match_indices("    tail(\n") {
-            let args = &include_str!("pages/lineage.rs")[i..];
-            markup.insert(args.split('"').nth(3).unwrap().to_string());
-        }
+        // Art's computed classes: a fill facet's `f0`…`f5`, and a typed line's `ln ln<i>`
+        // (i from 1 to 8).
+        let art = include_str!("pages/art.rs");
+        assert!(art.contains(r#"["f0", "f1", "f2", "f3", "f4", "f5"]"#));
+        assert!(art.contains(r#"format!("ln ln{} {class}", i + 1)"#));
+        markup.extend((0..6).map(|i| format!("f{i}")));
+        markup.extend((1..=8).map(|i| format!("ln{i}")));
+        markup.insert("ln".into());
         // An outcome's class is `out-` and the third word of its (glyph, word, class).
         for k in ["good", "bad", "wait", "warn", "plain", "base"] {
             assert!(
@@ -1571,8 +1583,11 @@ mod tests {
             }
         }
         // Classes research.js picks between in an expression (`ok ? "o-good" : "o-bad"`,
-        // `"pt" + (selected ? " sel" : "")`): each must be in it as such a literal.
-        for w in ["o-good", "o-bad", "o-warn", "sel"] {
+        // `"pt" + (selected ? " sel" : "")`, `cls += " dl-add"`): each must be in it as such a
+        // literal.
+        for w in [
+            "o-good", "o-bad", "o-warn", "sel", "dl", "dl-add", "dl-del", "dl-hunk", "dl-meta",
+        ] {
             assert!(
                 RESEARCH.contains(&format!("\"{w}\"")) || RESEARCH.contains(&format!("\" {w}\"")),
                 "{w}"
@@ -1643,14 +1658,10 @@ mod tests {
         // Classes a page carries without a rule of their own: script hooks (a script finds
         // the element by them) and names that say what an element is where the look comes
         // from its other class or its element. Each must still be written and still unstyled.
-        const NAMES: [&str; 20] = [
-            // enhance.js: the theme button, the filtered table, <html>, a filter's box, the
-            // filter count, the open-PR list
+        const NAMES: [&str; 18] = [
+            // enhance.js: the theme button, <html>, the open-PR list
             "theme",
-            "attempts",
             "js",
-            "filter",
-            "filter-count",
             "pr-list",
             // research.js: hooks and names on elements styled by their other class
             "map",
@@ -1661,25 +1672,21 @@ mod tests {
             "diff-open",
             "map-legend",
             // a table's name: its look is .stack or table's own
-            "measured",
-            "targets",
+            "records",
             "research-subs",
+            "challenges",
+            "activity",
+            "people",
             // a paragraph's role: p's own measure
             "enter-lead",
             "agent-lead",
             "ctx-p",
-            // a context line: plain .dl; .dl-add and .dl-del mark the changes
-            "dl-ctx",
         ];
         for n in NAMES {
             assert!(
                 markup.contains(n) || scripted.contains(n),
                 "{n} is not written"
             );
-            // `dl-ctx` (a diff's context line) from the fixture site itself.
-            if n == "dl-ctx" {
-                assert!(fixture_classes.contains(n), "{n}: not on the fixture site");
-            }
             assert!(!styled.contains(n), "{n} has a rule: drop it from NAMES");
         }
         let unstyled: Vec<_> = markup
@@ -1756,7 +1763,7 @@ mod tests {
     }
 
     /// Review B Important 2, end to end: a record at or below zero is beaten only past itself,
-    /// so the JSON, the page, the hub and the brief all say so strictly.
+    /// so the JSON, the page and the brief all say so strictly (the hub shows no bar).
     #[test]
     fn a_record_at_or_below_zero_is_a_strict_bar_everywhere() {
         let dir = crate::pipeline::tests::patch_repo_with_results();
@@ -1783,7 +1790,6 @@ mod tests {
             "{}",
             read("toy/index.html")
         );
-        assert!(read("index.html").contains(&want), "{}", read("index.html"));
         assert!(
             read("toy/agent.md").contains(&format!(" {op} ")),
             "{}",
@@ -1792,8 +1798,8 @@ mod tests {
         assert!(!read("toy/agent.md").contains("≥") && !read("toy/agent.md").contains("≤"));
     }
 
-    /// Review B Important 3: where promotions are paired against the record, the page, the hub
-    /// and the brief say the bar is the pull request's, and what decides on main.
+    /// Review B Important 3: where promotions are paired against the record, the page and the
+    /// brief say the bar is the pull request's, and what decides on main.
     #[test]
     fn a_paired_challenge_says_what_decides_on_main() {
         let (out, d) = crate::pages::layout::fixture_site("paired-note");
@@ -1809,7 +1815,6 @@ mod tests {
         );
         let read = |p: &str| std::fs::read_to_string(out.join(p)).unwrap();
         assert!(read("aiken-lms/index.html").contains(&note));
-        assert!(read("index.html").contains(&note));
         assert!(read("aiken-lms/agent.md").contains(&note));
         // No paired decision on main yet: no such sentence.
         let dir = crate::pipeline::tests::patch_repo_with_results();
@@ -2356,7 +2361,7 @@ mod tests {
         let d: Value =
             serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
                 .unwrap();
-        assert_eq!(d["site_schema_version"], 1);
+        assert_eq!(d["site_schema_version"], 2);
         assert_eq!(d["site"]["title"], "Cardano post-quantum challenges");
         assert_eq!(d["site"]["repo"], "Ryun1/cardano-pq-challenges");
         assert_eq!(
@@ -2369,8 +2374,8 @@ mod tests {
             ["plutus-slh-dsa", "zkposp-guest-cycles"]
         );
         assert_eq!(d["activity"].as_array().unwrap().len(), 15);
-        assert_eq!(d["activity"][0]["submission"], "bob-constant"); // entry 17, newest
-        assert_eq!(d["activity"][0]["page"], "aiken-lms/s/bob-constant.html");
+        assert_eq!(d["activity"][0]["submission"], "heidi-flat-chains"); // entry 22, newest
+        assert!(d["activity"][0].get("page").is_none());
         let c = &d["challenges"][0];
         assert_eq!(c["page"], "aiken-lms/index.html");
         assert_eq!(c["threat_model"][0]["items"].as_array().unwrap().len(), 2);
@@ -2391,10 +2396,10 @@ mod tests {
         .unwrap();
         let b = std::fs::read_to_string(out.join("aiken-lms/agent.md")).unwrap();
         assert!(
-            b.contains("Record: 1.3418 by alice (patch id `alice-unrolled`)"),
+            b.contains("Record: 3.4817 by heidi (patch id `heidi-flat-chains`)"),
             "{b}"
         );
-        assert!(b.contains("≥ 1.3553"), "{b}");
+        assert!(b.contains("≥ 3.5166"), "{b}");
         assert!(
             b.contains("https://x.io/pq/aiken-lms/index.html")
                 && b.contains("https://x.io/pq/feeds/aiken-lms.json")
@@ -2404,6 +2409,7 @@ mod tests {
             "onerror",
             "javascript:",
             "unroll the Winternitz",
+            "flatten the chains",
             "<b>",
             "\u{202E}",
             "claude-fable",
@@ -2721,11 +2727,7 @@ mod tests {
             LIB.len() + ENHANCE.len()
         );
         let (out, _) = layout::fixture_site("enhance");
-        for (p, up) in [
-            ("index.html", ""),
-            ("aiken-lms/index.html", "../"),
-            ("aiken-lms/s/mallory-xss.html", "../../"),
-        ] {
+        for (p, up) in [("index.html", ""), ("aiken-lms/index.html", "../")] {
             let t = std::fs::read_to_string(out.join(p)).unwrap();
             let lib = t.find(&format!(
                 "<script src=\"{up}assets/lib.js\" defer></script>"
@@ -2772,10 +2774,8 @@ mod tests {
         }
         assert_eq!(problems, Vec::<String>::new());
         assert!(STYLE.contains("prefers-reduced-motion: reduce"));
-        // The page, then the challenge, then the site.
+        // The challenge, then the site.
         let read = |p: &str| std::fs::read_to_string(out.join(p)).unwrap();
-        assert!(read("aiken-lms/s/alice-unrolled.html")
-            .contains("<title>alice-unrolled: aiken-lms: Cardano post-quantum challenges</title>"));
         assert!(read("aiken-lms/index.html").contains(
             "<title>LMS signature verification in Plutus V3: Cardano post-quantum challenges</title>"
         ));
@@ -2806,25 +2806,22 @@ mod tests {
 
     /// The controls that work only with a script are `hidden` in every page, and the scripts
     /// show exactly those: enhance.js finds each by its selector and sets `hidden = false`
-    /// three times (the theme button, each copy button, the attempts filter); nothing else in
+    /// twice (the theme button, each copy button); nothing else in
     /// any script shows a hidden element. research.js makes its own controls, so none of its
     /// controls is in the HTML to show.
     #[test]
     fn only_script_controls_are_hidden_and_the_scripts_show_them() {
         // (the class in the HTML, the tag, enhance.js's selector)
-        const REVEALED: [(&str, &str, &str); 3] = [
+        const REVEALED: [(&str, &str, &str); 2] = [
             ("theme", "button", "querySelector(\"button.theme\")"),
             (
                 "copy",
                 "button",
                 "querySelectorAll(\"button.copy[data-copy]\")",
             ),
-            ("filters", "form", "querySelector(\"form.filters\")"),
         ];
-        assert_eq!(ENHANCE.matches(".hidden = false;").count(), 3);
-        // Rows are hidden by the filter only.
-        assert_eq!(ENHANCE.matches(".hidden = ").count(), 4);
-        assert!(ENHANCE.contains("r.hidden = !ok;"));
+        assert_eq!(ENHANCE.matches(".hidden = false;").count(), 2);
+        assert_eq!(ENHANCE.matches(".hidden = ").count(), 2);
         for (_, _, sel) in REVEALED {
             assert_eq!(ENHANCE.matches(sel).count(), 1, "{sel}");
         }
@@ -2834,8 +2831,8 @@ mod tests {
         assert!(!RESEARCH.contains(".hidden") && !LIB.contains("hidden"));
         let (out, _) = layout::fixture_site("revealed");
         let t = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
-        // Copy buttons: the two command blocks and the agent prompt.
-        for ((class, tag, _), n) in REVEALED.into_iter().zip([1, 3, 1]) {
+        // Copy buttons: the generated prompt and the by-hand commands.
+        for ((class, tag, _), n) in REVEALED.into_iter().zip([1, 2]) {
             let open = format!("<{tag} ");
             let tags: Vec<&str> = t
                 .match_indices(&open)

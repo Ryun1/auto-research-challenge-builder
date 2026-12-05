@@ -144,7 +144,6 @@ pub fn write_patch_listed(
         ));
     }
     let c = Located::new(root, slug)?;
-    let sub = c.sub();
     let out = c.dir.join("submissions").join(format!("{}.patch", a.id));
     if std::fs::symlink_metadata(&out).is_ok() {
         return Err(format!(
@@ -152,6 +151,98 @@ pub fn write_patch_listed(
             out.display()
         ));
     }
+    let text = patch_text(&c, slug, a)?;
+    let dir = out.parent().unwrap_or(&c.dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&out)
+            .map_err(|e| format!("{}: {e}", out.display()))?;
+        f.write_all(text.as_bytes())
+            .map_err(|e| format!("{}: {e}", out.display()))?;
+    }
+    let check = paths::scratch(&format!("patch-check-{slug}"));
+    let result =
+        patch::materialise(&c.dir, &c.spec, text.as_bytes(), &check).and_then(
+            |p| match landed_rules(&c, slug, a.id, &p.header.builds_on, &check) {
+                errors if errors.is_empty() => Ok(p),
+                errors => Err(errors),
+            },
+        );
+    let _ = std::fs::remove_dir_all(&check);
+    let p = match result {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = std::fs::remove_file(&out);
+            return Err(format!(
+                "{} was refused, so it was deleted: {}",
+                out.display(),
+                e.join("; ")
+            ));
+        }
+    };
+    let listed = p
+        .files
+        .iter()
+        .map(|f| {
+            let what = match f.kind {
+                patch::Kind::Add => "added",
+                patch::Kind::Modify => "modified",
+                patch::Kind::Delete => "deleted",
+            };
+            format!("{what} {}", esc(&f.path))
+        })
+        .collect();
+    Ok((out, listed))
+}
+
+/// The patch text `cb patch` would write for the default work tree, `<repo top>/work/<slug>`,
+/// with Builds-on from `work/<slug>.from`, refused over `max_patch_bytes`. Nothing is written.
+pub fn work_patch_text(root: &Path, slug: &str, summary: &str) -> Result<String, String> {
+    let c = Located::new(root, slug)?;
+    work_ready(&c, slug)?;
+    let a = PatchArgs {
+        id: "",
+        summary,
+        builds_on: None,
+        model: None,
+        harness: None,
+        notes: None,
+        work: None,
+    };
+    patch_text(&c, slug, &a)
+}
+
+/// Refuses unless the default work tree `work/<slug>/` and its `work/<slug>.from` exist, for
+/// the commands that take neither --work nor --builds-on (`cb score`, `cb submit`).
+pub fn require_work(root: &Path, slug: &str) -> Result<(), String> {
+    work_ready(&Located::new(root, slug)?, slug)
+}
+
+fn work_ready(c: &Located, slug: &str) -> Result<(), String> {
+    if !c.work_dir(slug).is_dir() {
+        return Err(format!(
+            "no work/{slug}/ yet: run `cb work {slug}` (or scripts/join.sh {slug}) first"
+        ));
+    }
+    // `cb work` refuses a non-empty work/<slug>/ and --force would wipe the edits, so the
+    // way back is to restore the file.
+    if !c.origin_file(slug).is_file() {
+        return Err(format!(
+            "no work/{slug}.from: write `baseline` (or the id your work started from) into \
+             work/{slug}.from"
+        ));
+    }
+    Ok(())
+}
+
+/// The header and diff of a patch from `a`'s work tree (`a.id` is not used), checked
+/// against `max_patch_bytes`.
+fn patch_text(c: &Located, slug: &str, a: &PatchArgs) -> Result<String, String> {
+    let sub = c.sub();
     let work = match a.work {
         Some(w) => std::path::absolute(w).map_err(|e| format!("{}: {e}", w.display()))?,
         None => c.work_dir(slug),
@@ -218,51 +309,7 @@ pub fn write_patch_listed(
             largest.join(", ")
         ));
     }
-    let dir = out.parent().unwrap_or(&c.dir);
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&out)
-            .map_err(|e| format!("{}: {e}", out.display()))?;
-        f.write_all(text.as_bytes())
-            .map_err(|e| format!("{}: {e}", out.display()))?;
-    }
-    let check = paths::scratch(&format!("patch-check-{slug}"));
-    let result =
-        patch::materialise(&c.dir, &c.spec, text.as_bytes(), &check).and_then(
-            |p| match landed_rules(&c, slug, a.id, &p.header.builds_on, &check) {
-                errors if errors.is_empty() => Ok(p),
-                errors => Err(errors),
-            },
-        );
-    let _ = std::fs::remove_dir_all(&check);
-    let p = match result {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = std::fs::remove_file(&out);
-            return Err(format!(
-                "{} was refused, so it was deleted: {}",
-                out.display(),
-                e.join("; ")
-            ));
-        }
-    };
-    let listed = p
-        .files
-        .iter()
-        .map(|f| {
-            let what = match f.kind {
-                patch::Kind::Add => "added",
-                patch::Kind::Modify => "modified",
-                patch::Kind::Delete => "deleted",
-            };
-            format!("{what} {}", esc(&f.path))
-        })
-        .collect();
-    Ok((out, listed))
+    Ok(text)
 }
 
 /// The gate's rules 7 and 8, run locally: `builds_on` is `baseline` or one of the
@@ -717,6 +764,21 @@ mod tests {
         assert_eq!(
             listed,
             ["modified answer", "deleted src/a.ak", "added src/a.ak.orig"]
+        );
+    }
+
+    #[test]
+    fn work_patch_text_without_the_from_file_says_run_cb_work() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let w = work(&root, "toy", None, false).unwrap();
+        std::fs::write(w.join("answer"), "40\n").unwrap();
+        std::fs::remove_file(dir.join("work/toy.from")).unwrap();
+        let e = work_patch_text(&root, "toy", "s").unwrap_err();
+        assert_eq!(
+            e,
+            "no work/toy.from: write `baseline` (or the id your work started from) into \
+             work/toy.from"
         );
     }
 }

@@ -43,6 +43,94 @@ pub struct Context {
     /// Names for the challenge's extra measured values, for the site.
     #[serde(default)]
     pub metrics: Vec<MetricLabel>,
+
+    // Published display fields. Each is optional, and a bad one is dropped with a warning
+    // (`display_warnings`) rather than failing the file: the page falls back without it.
+    /// Short name for menus and tables, e.g. "LMS".
+    #[serde(default)]
+    pub name: String,
+    /// Display title.
+    #[serde(default)]
+    pub title: String,
+    /// The page's headline; falls back to `one_line`.
+    #[serde(default)]
+    pub headline: String,
+    /// Mono eyebrow, e.g. "RFC 8554 · SHA-256 · H10 · W4".
+    #[serde(default)]
+    pub params: String,
+    /// The problem in plain language: 1 to 4 paragraphs.
+    #[serde(default)]
+    pub plain: Vec<String>,
+    /// A text diagram: printable ASCII, `·`, `×`, arrows, box drawing, blocks and geometric
+    /// shapes.
+    #[serde(default)]
+    pub diagram: String,
+    #[serde(default)]
+    pub diagram_title: String,
+    #[serde(default)]
+    pub diagram_caption: String,
+    /// The rules, briefly.
+    #[serde(default)]
+    pub rules: Vec<String>,
+    /// Replaces the generated agent prompt.
+    #[serde(default)]
+    pub agent_prompt: String,
+    /// Turns the score into a cost per check.
+    #[serde(default)]
+    pub cost: Option<Cost>,
+    /// Bars in "Room left in a transaction".
+    #[serde(default)]
+    pub budget: Vec<Budget>,
+    #[serde(default)]
+    pub scoring: Option<ScoringText>,
+    /// The test groups.
+    #[serde(default)]
+    pub checks: Vec<Check>,
+    /// "Is the judge the real node?"
+    #[serde(default)]
+    pub judge_note: String,
+
+    /// What `parse` dropped, one line per field. Never read from the file nor published.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cost {
+    /// The baseline's cost per `per`, in `unit`, as the README states it. Finite, > 0.
+    pub baseline: f64,
+    /// e.g. "lovelace"
+    pub unit: String,
+    /// e.g. "signature check"
+    pub per: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budget {
+    /// A metric key, `[a-z][a-z0-9_]{0,39}`.
+    pub key: String,
+    pub label: String,
+    /// The transaction's limit, in the metric's unit. Finite, > 0.
+    pub limit: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScoringText {
+    pub formula: String,
+    #[serde(default)]
+    pub explain: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    pub group: String,
+    pub cases: u32,
+    #[serde(default)]
+    pub catches: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -106,6 +194,124 @@ fn is_metric_key(s: &str) -> bool {
         && b[0].is_ascii_lowercase()
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+const MAX_SHORT: usize = 60; // name, params, diagram_title, budget labels
+const MAX_TITLE: usize = 120; // title, headline
+const MAX_PLAIN: usize = 4;
+const MAX_PARAGRAPH: usize = 600; // each `plain` item
+const MAX_RULES: usize = 6;
+const MAX_RULE: usize = 200;
+const DIAGRAM: (usize, usize) = (12, 48); // lines, columns
+const MAX_PROMPT: usize = 2000;
+const MAX_TABLE: usize = 8; // `budget`, `checks`
+
+/// A display string's problem, if any: an `is_invisible` character (but `\n` when
+/// `multiline`), blank when `required`, or more than `max` characters.
+pub(crate) fn display_text(v: &str, max: usize, multiline: bool, required: bool) -> Option<String> {
+    if let Some(c) = v
+        .chars()
+        .find(|&c| crate::patch::is_invisible(c) && !(multiline && c == '\n'))
+    {
+        return Some(format!("U+{:04X} is a control or bidi character", c as u32));
+    }
+    if required && v.trim().is_empty() {
+        return Some("must not be empty".into());
+    }
+    let n = v.chars().count();
+    (n > max).then(|| format!("at most {max} characters"))
+}
+
+/// Whether `c` may be drawn in text art: printable ASCII, `·` (U+00B7), `×` (U+00D7), arrows
+/// (U+2190–U+21FF), box drawing (U+2500–U+257F), blocks (U+2580–U+259F) or geometric shapes
+/// (U+25A0–U+25FF). None of these is a control or bidi character.
+fn art_char(c: char) -> bool {
+    matches!(c,
+        ' '..='~'
+        | '\u{00B7}'
+        | '\u{00D7}'
+        | '\u{2190}'..='\u{21FF}'
+        | '\u{2500}'..='\u{25FF}')
+}
+
+/// Text art's problem, if any: blank, more than `lines` lines or `cols` columns, or a
+/// character other than `\n` and those `art_char` allows.
+pub(crate) fn art(v: &str, lines: usize, cols: usize) -> Option<String> {
+    if v.trim().is_empty() {
+        return Some("must not be empty".into());
+    }
+    if let Some(c) = v.chars().find(|&c| !(c == '\n' || art_char(c))) {
+        return Some(format!(
+            "U+{:04X} is not printable ASCII, ·, ×, an arrow, box drawing, a block or a geometric shape",
+            c as u32
+        ));
+    }
+    if v.lines().count() > lines {
+        return Some(format!("at most {lines} lines"));
+    }
+    if v.lines().any(|l| l.chars().count() > cols) {
+        return Some(format!("at most {cols} columns"));
+    }
+    None
+}
+
+/// A list's problem, as `field[i]: …` for an item: more than `most` items, or an item blank
+/// or longer than `max`. An empty list is the field left out, not a problem.
+fn list(field: &str, v: &[String], most: usize, max: usize) -> Option<String> {
+    if v.len() > most {
+        return Some(format!("{field}: at most {most} items"));
+    }
+    v.iter()
+        .enumerate()
+        .find_map(|(i, s)| display_text(s, max, false, true).map(|e| format!("{field}[{i}]: {e}")))
+}
+
+fn positive(field: &str, v: f64) -> Option<String> {
+    (!(v.is_finite() && v > 0.0)).then(|| format!("{field}: a finite number above 0"))
+}
+
+fn cost_problem(c: &Cost) -> Option<String> {
+    positive("cost.baseline", c.baseline)
+        .or_else(|| display_text(&c.unit, MAX_UNIT, false, true).map(|e| format!("cost.unit: {e}")))
+        .or_else(|| display_text(&c.per, MAX_SHORT, false, true).map(|e| format!("cost.per: {e}")))
+}
+
+fn budget_problem(v: &[Budget]) -> Option<String> {
+    if v.len() > MAX_TABLE {
+        return Some(format!("budget: at most {MAX_TABLE} entries"));
+    }
+    v.iter().enumerate().find_map(|(i, b)| {
+        let f = |k: &str| format!("budget[{i}].{k}");
+        if !is_metric_key(&b.key) {
+            Some(format!("{}: [a-z][a-z0-9_]{{0,39}}", f("key")))
+        } else if v[..i].iter().any(|o| o.key == b.key) {
+            Some(format!("{}: duplicate key {}", f("key"), b.key))
+        } else {
+            display_text(&b.label, MAX_SHORT, false, true)
+                .map(|e| format!("{}: {e}", f("label")))
+                .or_else(|| positive(&f("limit"), b.limit))
+        }
+    })
+}
+
+fn scoring_problem(s: &ScoringText) -> Option<String> {
+    display_text(&s.formula, MAX_LINE, false, true)
+        .map(|e| format!("scoring.formula: {e}"))
+        .or_else(|| list("scoring.explain", &s.explain, MAX_ITEMS, MAX_TEXT))
+}
+
+fn checks_problem(v: &[Check]) -> Option<String> {
+    if v.len() > MAX_TABLE {
+        return Some(format!("checks: at most {MAX_TABLE} entries"));
+    }
+    v.iter().enumerate().find_map(|(i, c)| {
+        display_text(&c.group, MAX_LINE, false, true)
+            .map(|e| format!("checks[{i}].group: {e}"))
+            .or_else(|| {
+                display_text(&c.catches, MAX_LINE, false, false)
+                    .map(|e| format!("checks[{i}].catches: {e}"))
+            })
+    })
 }
 
 fn text(p: &mut Vec<String>, field: &str, v: &str, max: usize, required: bool) {
@@ -200,10 +406,82 @@ impl Context {
             text(&mut p, &f("note"), &m.note, MAX_TEXT, false);
         }
         if p.is_empty() {
+            let mut c = c;
+            c.warnings = c.display_warnings();
             Ok(Some(c))
         } else {
             Err(p.join("; "))
         }
+    }
+
+    /// Clears each display field that breaks its rule, and returns one warning per field
+    /// cleared: `<field>…: <problem>; <field> left out`. The other fields are untouched.
+    pub fn display_warnings(&mut self) -> Vec<String> {
+        let mut w = Vec::new();
+        let mut check = |field: &str, problem: Option<String>| -> bool {
+            let Some(p) = problem else { return false };
+            let p = if p.starts_with(field) {
+                p
+            } else {
+                format!("{field}: {p}")
+            };
+            w.push(format!("{p}; {field} left out"));
+            true
+        };
+        // A field given but blank would win over its fallback: it is a problem too.
+        let line = |v: &str, max| display_text(v, max, false, !v.is_empty());
+        for (field, v, max) in [
+            ("name", &mut self.name, MAX_SHORT),
+            ("title", &mut self.title, MAX_TITLE),
+            ("headline", &mut self.headline, MAX_TITLE),
+            ("params", &mut self.params, MAX_SHORT),
+            ("diagram_title", &mut self.diagram_title, MAX_SHORT),
+            ("diagram_caption", &mut self.diagram_caption, MAX_LINE),
+            ("judge_note", &mut self.judge_note, MAX_TEXT),
+        ] {
+            if check(field, line(v, max)) {
+                v.clear();
+            }
+        }
+        if check(
+            "plain",
+            list("plain", &self.plain, MAX_PLAIN, MAX_PARAGRAPH),
+        ) {
+            self.plain.clear();
+        }
+        if check("rules", list("rules", &self.rules, MAX_RULES, MAX_RULE)) {
+            self.rules.clear();
+        }
+        let diagram = (!self.diagram.is_empty())
+            .then(|| art(&self.diagram, DIAGRAM.0, DIAGRAM.1))
+            .flatten();
+        if check("diagram", diagram) {
+            self.diagram.clear();
+        }
+        if check(
+            "agent_prompt",
+            display_text(
+                &self.agent_prompt,
+                MAX_PROMPT,
+                true,
+                !self.agent_prompt.is_empty(),
+            ),
+        ) {
+            self.agent_prompt.clear();
+        }
+        if check("cost", self.cost.as_ref().and_then(cost_problem)) {
+            self.cost = None;
+        }
+        if check("budget", budget_problem(&self.budget)) {
+            self.budget.clear();
+        }
+        if check("scoring", self.scoring.as_ref().and_then(scoring_problem)) {
+            self.scoring = None;
+        }
+        if check("checks", checks_problem(&self.checks)) {
+            self.checks.clear();
+        }
+        w
     }
 
     /// `Ok(None)` when the challenge has no `context.toml` (it is optional).
@@ -255,6 +533,7 @@ pub const STUB: &str = r#"# Why this challenge matters, shown on the public site
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     const GOOD: &str = r#"
 one_line = "Pick coins."
@@ -376,6 +655,296 @@ is_estimate = true
         }
         let dup = format!("{base}[[metrics]]\nkey = \"a\"\nlabel = \"l\"\n[[metrics]]\nkey = \"a\"\nlabel = \"m\"\n");
         assert!(Context::parse(&dup).unwrap_err().contains("metrics[1].key"));
+    }
+
+    /// The aiken-lms example from the design spec ("New published content fields"), with
+    /// the required `one_line` and `stakes` added, the spec's `;`-joined keys on their own
+    /// lines (TOML has no `;`), `judge_note` moved above the tables (after `[[checks]]` it
+    /// would be a key of the last check), and a real diagram for its `…ASCII…` placeholder.
+    const DISPLAY: &str = r#"
+one_line  = "Verify LMS signatures in Plutus V3."
+stakes    = "Quantum-safe signatures must be affordable on Cardano."
+name      = "LMS"
+title     = "LMS signatures in Plutus V3"
+headline  = "Make quantum-safe signatures affordable on Cardano."
+params    = "RFC 8554 · SHA-256 · H10 · W4"
+plain     = ["Every Cardano wallet today …", "LMS is …", "Your job: …"]
+diagram   = """
+┌──────────┐
+│ root key │
+└────┬─────┘
+     │ H10
+  ┌──┴──┐
+  leaf x1024
+"""
+diagram_title   = "lms-key.txt"
+diagram_caption = "How an LMS key works: …"
+rules     = ["Change only the program …", "…"]
+agent_prompt = """Join the challenge.
+Read AGENT.md."""
+judge_note = "It's a faithful re-implementation …"
+
+[cost]
+baseline = 643118
+unit     = "lovelace"
+per      = "signature check"
+
+[[budget]]
+key = "cpu_max"
+label = "Compute"
+limit = 10000000000
+[[budget]]
+key = "mem_max"
+label = "Memory"
+limit = 16500000
+[[budget]]
+key = "script_bytes"
+label = "Program size"
+limit = 16384
+
+[scoring]
+formula = "fee = memory × 0.0577 + compute × 0.0000721 + bytes × 15  (lovelace)"
+explain = ["Size is paid every time …"]
+
+[[checks]]
+group = "Valid signatures"
+cases = 16
+catches = "random positions in the key"
+"#;
+
+    /// Text art: printable ASCII, box drawing, blocks, `·`, `×`, arrows and geometric shapes;
+    /// nothing else, and never a bidi or control character.
+    #[test]
+    fn art_takes_symbols_and_shapes_but_no_controls() {
+        let ok = "  public key (root)\n  ┌──┴──┐\n  ●  · ·  ●\n  ◆ ▶ ▼ □ → ⇒ ↑ 2×3 █▀\n";
+        assert_eq!(art(ok, 12, 48), None);
+        let c = Context::parse(&format!(
+            "one_line = \"x\"\nstakes = \"y\"\ndiagram = \"\"\"\n{ok}\"\"\"\n"
+        ))
+        .unwrap()
+        .unwrap();
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert_eq!(c.diagram, ok);
+        for bad in [
+            "é",
+            "\u{202E}",
+            "\u{200B}",
+            "\t",
+            "\u{0}",
+            "\u{2600}",
+            "\u{2B24}",
+            "\u{00B8}",
+            "\u{00D7}\u{2066}",
+        ] {
+            assert!(art(&format!("a{bad}b"), 12, 48).is_some(), "{bad:?}");
+        }
+        for edge in [
+            "\u{00B7}", "\u{00D7}", "\u{2190}", "\u{21FF}", "\u{25A0}", "\u{25FF}",
+        ] {
+            assert_eq!(art(&format!("a{edge}b"), 12, 48), None, "{edge:?}");
+        }
+        for outside in ["\u{218F}", "\u{2200}", "\u{2600}"] {
+            assert!(
+                art(&format!("a{outside}b"), 12, 48).is_some(),
+                "{outside:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn display_fields_parse_and_round_trip() {
+        let c = Context::parse(DISPLAY).unwrap().unwrap();
+        assert_eq!(c.warnings, Vec::<String>::new());
+        assert_eq!(c.name, "LMS");
+        assert_eq!(c.plain.len(), 3);
+        assert_eq!(c.diagram.lines().count(), 6);
+        assert!(c.agent_prompt.contains('\n'));
+        let cost = c.cost.as_ref().unwrap();
+        assert_eq!(cost.baseline, 643118.0);
+        assert_eq!(
+            (cost.unit.as_str(), cost.per.as_str()),
+            ("lovelace", "signature check")
+        );
+        assert_eq!(c.budget.len(), 3);
+        assert_eq!(c.budget[0].limit, 1e10);
+        assert_eq!(c.scoring.as_ref().unwrap().explain.len(), 1);
+        assert_eq!(c.checks[0].cases, 16);
+        // What the site publishes reads back as the same thing, warnings never among it.
+        let v = serde_json::to_value(&c).unwrap();
+        assert!(v.get("warnings").is_none());
+        let back: Context = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), v);
+        // A sub-table refuses an unknown key, as the rest of the file does.
+        let typo = DISPLAY.replace("per      =", "per_unit =");
+        assert!(err(&typo).contains("per_unit"));
+    }
+
+    /// Review Focus 3: a bad display field is dropped with one warning naming it; the
+    /// context still loads, and no `cost` is left with a zero to divide by.
+    #[test]
+    fn a_bad_display_field_is_dropped_with_a_warning() {
+        let base = "one_line = \"o\"\nstakes = \"s\"\nname = \"N\"\n";
+        let thirteen: String = (0..13).map(|i| format!("line {i}\n")).collect();
+        for (extra, field) in [
+            (
+                "headline = \"Make \u{202E}it cheap\"\n".to_string(),
+                "headline",
+            ),
+            (format!("diagram = \"\"\"\n{thirteen}\"\"\"\n"), "diagram"),
+            (
+                "[cost]\nbaseline = 0\nunit = \"lovelace\"\nper = \"check\"\n".to_string(),
+                "cost",
+            ),
+        ] {
+            let c = Context::parse(&format!("{base}{extra}"))
+                .unwrap_or_else(|e| panic!("{field}: {e}"))
+                .unwrap_or_else(|| panic!("{field}: no context"));
+            assert_eq!(c.warnings.len(), 1, "{field}: {:?}", c.warnings);
+            assert!(c.warnings[0].starts_with(field), "{:?}", c.warnings);
+            assert!(c.headline.is_empty() && c.diagram.is_empty() && c.cost.is_none());
+            assert_eq!(c.name, "N", "{field}: a good field is kept");
+        }
+    }
+
+    /// Each display rule drops its field, alone, with one warning that names it.
+    #[test]
+    fn every_display_rule_drops_its_field() {
+        let base = "one_line = \"o\"\nstakes = \"s\"\n";
+        let n = |k: usize, s: &str| -> String {
+            (0..k)
+                .map(|i| format!("\"{s}{i}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let budget = |key: &str, limit: &str| {
+            format!("[[budget]]\nkey = \"{key}\"\nlabel = \"L\"\nlimit = {limit}\n")
+        };
+        let check = "[[checks]]\ngroup = \"g\"\ncases = 1\n";
+        for (extra, field) in [
+            (format!("name = \"{}\"", "x".repeat(61)), "name"),
+            (format!("title = \"{}\"", "x".repeat(121)), "title"),
+            ("params = \"a\\tb\"".into(), "params"),
+            ("diagram_title = \"a\u{200B}\"".into(), "diagram_title"),
+            ("diagram_caption = \"a\\nb\"".into(), "diagram_caption"),
+            ("judge_note = \"\u{2066}x\"".into(), "judge_note"),
+            (format!("plain = [{}]", n(5, "p")), "plain"),
+            (format!("plain = [\"{}\"]", "x".repeat(601)), "plain"),
+            ("plain = [\" \"]".into(), "plain"),
+            (format!("rules = [{}]", n(7, "r")), "rules"),
+            (format!("rules = [\"{}\"]", "x".repeat(201)), "rules"),
+            (format!("diagram = \"{}\"", "x".repeat(49)), "diagram"),
+            ("diagram = \"a\\tb\"".into(), "diagram"),
+            ("diagram = \"a\u{202E}b\"".into(), "diagram"),
+            (
+                format!("agent_prompt = \"{}\"", "x".repeat(2001)),
+                "agent_prompt",
+            ),
+            ("agent_prompt = \"a\\rb\"".into(), "agent_prompt"),
+            (
+                "[cost]\nbaseline = nan\nunit = \"u\"\nper = \"p\"".into(),
+                "cost",
+            ),
+            (
+                "[cost]\nbaseline = inf\nunit = \"u\"\nper = \"p\"".into(),
+                "cost",
+            ),
+            (
+                "[cost]\nbaseline = -1\nunit = \"u\"\nper = \"p\"".into(),
+                "cost",
+            ),
+            (
+                "[cost]\nbaseline = 1\nunit = \"\"\nper = \"p\"".into(),
+                "cost",
+            ),
+            (budget("Cpu", "1"), "budget"),
+            (budget("cpu", "0"), "budget"),
+            (
+                format!("{}{}", budget("cpu", "1"), budget("cpu", "2")),
+                "budget",
+            ),
+            (budget("cpu", "1").repeat(9).replace("cpu", "c"), "budget"),
+            ("[scoring]\nformula = \"\"".into(), "scoring"),
+            (
+                "[scoring]\nformula = \"f\"\nexplain = [\"\u{202E}\"]".into(),
+                "scoring",
+            ),
+            (check.repeat(9), "checks"),
+            (
+                "[[checks]]\ngroup = \"g\"\ncases = 1\ncatches = \"\\u0007\"".into(),
+                "checks",
+            ),
+            // Given but blank: it would hide the fallback.
+            ("headline = \" \"".into(), "headline"),
+            ("name = \"  \"".into(), "name"),
+            ("diagram = \"  \"".into(), "diagram"),
+            ("agent_prompt = \"\\n\"".into(), "agent_prompt"),
+        ] {
+            let c = Context::parse(&format!("{base}{extra}\n"))
+                .unwrap_or_else(|e| panic!("{extra}: {e}"))
+                .unwrap();
+            assert_eq!(c.warnings.len(), 1, "{extra}: {:?}", c.warnings);
+            assert!(
+                c.warnings[0].starts_with(field)
+                    && c.warnings[0].ends_with(&format!("; {field} left out")),
+                "{extra}: {:?}",
+                c.warnings
+            );
+            let v = serde_json::to_value(&c).unwrap();
+            assert!(
+                matches!(&v[field], Value::Null)
+                    || v[field] == ""
+                    || v[field].as_array().is_some_and(Vec::is_empty),
+                "{extra}: {field} kept as {}",
+                v[field]
+            );
+        }
+        // At the limits, and multi-line where allowed: kept.
+        let ok = format!(
+            "{base}name = \"{}\"\nplain = [{}]\nrules = [{}]\ndiagram = \"\"\"\n{}\"\"\"\nagent_prompt = \"a\\nb\"\n{}",
+            "x".repeat(60),
+            n(4, "p"),
+            n(6, "r"),
+            format!("{}\n", "─".repeat(48)).repeat(12),
+            check.repeat(8),
+        );
+        let c = Context::parse(&ok).unwrap().unwrap();
+        assert_eq!(c.warnings, Vec::<String>::new());
+        assert_eq!((c.plain.len(), c.rules.len(), c.checks.len()), (4, 6, 8));
+    }
+
+    /// A display table of the wrong shape (a required key missing, a value of the wrong
+    /// type) fails the whole file, as an unknown key does: only value rules are warnings.
+    #[test]
+    fn a_display_table_of_the_wrong_shape_fails_the_file() {
+        let base = "one_line = \"o\"\nstakes = \"s\"\n";
+        for (extra, needle) in [
+            ("[cost]\nbaseline = 1\nunit = \"u\"", "per"),
+            (
+                "[cost]\nbaseline = \"643118\"\nunit = \"u\"\nper = \"p\"",
+                "baseline",
+            ),
+            ("[[checks]]\ngroup = \"g\"\ncases = -1", "cases"),
+            ("plain = \"a string\"", "plain"),
+            ("[[budget]]\nkey = \"k\"\nlabel = \"l\"", "limit"),
+        ] {
+            let e = err(&format!("{base}{extra}\n"));
+            assert!(e.contains(needle), "{extra}: {e}");
+        }
+    }
+
+    /// Every committed challenge's context.toml has no display field to drop.
+    #[test]
+    fn an_existing_context_toml_parses_unchanged() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges");
+        let mut seen = 0;
+        for e in std::fs::read_dir(&root).unwrap() {
+            let dir = e.unwrap().path();
+            if let Some(c) = Context::load(&dir).unwrap_or_else(|e| panic!("{e}")) {
+                assert_eq!(c.warnings, Vec::<String>::new(), "{}", dir.display());
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
     }
 
     /// Every committed challenge's context.toml loads (CI's preflight skips

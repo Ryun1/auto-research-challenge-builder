@@ -25,7 +25,7 @@ use serde_json::Value;
 const SEE_PAGE: &str = "(see the page)";
 
 /// A GitHub login: `^[A-Za-z0-9-]{1,39}$`.
-fn login(v: &Value) -> Option<&str> {
+pub(crate) fn login(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| {
         (1..=39).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     })
@@ -61,82 +61,18 @@ fn lead(c: &Value) -> String {
     }
 }
 
-/// The first command line: the id, set once and used as `"$ID"` after. Nothing follows it on
-/// the line: in an interactive zsh (macOS's default shell) `#` does not start a comment, so a
-/// trailing comment would make the line something else and leave `$ID` empty.
-pub(crate) const ID_LINE: &str = "ID=yourlogin-short-name";
-
-/// The placeholder `ID_LINE` sets; the "After editing" chain stops while `$ID` is still it.
-const ID_PLACEHOLDER: &str = "yourlogin-short-name";
-
-/// Said above the "Set up" block (page and brief); code in backticks.
-pub(crate) const SETUP_LEAD: &str = "`ID` is your GitHub login in lower case, a hyphen and a short name for this attempt (`alice-unrolled`, say). Change it on the first line; every other line uses it.";
-
-/// Said above the "After editing" block (page and brief), for challenge `slug`.
-pub(crate) fn after_lead(slug: &str) -> String {
-    format!(
-        "When your edits in `work/{slug}/` are done, run these in the same shell. `cb patch` also takes `--model \"…\"` and `--harness \"…\"`, both optional: the model and the harness you used. The chain stops at the first command that fails: while `ID` is still `{ID_PLACEHOLDER}`, if `cb patch` fails, or if `cb score` does not find the patch valid (its `score.json` must say `\"status\": \"valid\"`). A failed check opens no pull request. To try again after a failed check, delete the patch it wrote (`rm \"challenges/{slug}/submissions/$ID.patch\"`), keep the same `ID`, and paste the block again."
-    )
-}
-
-/// The chain's check of `cb score`'s claim: the top-level `status` of `score.json`, which
-/// `main.rs` writes with `serde_json::to_string_pretty` (two-space indent), so a nested
-/// `"status"` (in `metrics`, say) never matches.
-const VALID_CLAIM: &str = "grep -q '^  \"status\": \"valid\"' score.json";
-
-/// The shell commands that take a participant from nothing to a pull request, as two blocks:
-/// "Set up" and "After editing". Patch mode only; in-place and research challenges have none
-/// (their steps are `submit_steps`).
-///
-/// Every line pastes into bash and into an interactive zsh as it is: no `#` (not a comment
-/// in an interactive zsh), no `<` or `>` (redirections). `cb score` exits 0 for a patch that
-/// fails verification (its claim says `rejected`), so the chain reads the claim's status.
-pub(crate) fn enter_commands(c: &Value, cfg: &SiteConfig) -> Option<[Vec<String>; 2]> {
-    if c["submission_mode"] != "patch" {
-        return None;
-    }
-    let slug = str_of(&c["slug"]);
-    let mut setup = vec![ID_LINE.to_string()];
-    // A private repository is never named: its fork line could only be wrong for a stranger.
-    if let Some(repo) = cfg.repo.as_ref().filter(|_| cfg.public_repo) {
-        let name = repo.split_once('/').map_or(repo.as_str(), |(_, n)| n);
-        setup.push(format!("gh repo fork {repo} --clone && cd {name}"));
-    }
-    setup.extend(cfg.setup.iter().cloned());
-    // An unedited paste makes no branch named after the placeholder. `cb work` still runs:
-    // it only copies the baseline into `work/<slug>/` (ignored by git), and refuses to
-    // overwrite a non-empty one, so a second paste after editing `ID` loses nothing.
-    setup.extend([
-        format!("[ \"$ID\" != {ID_PLACEHOLDER} ] && git switch -c \"$ID\""),
-        format!("cb work {slug}"),
-    ]);
-    let file = format!("\"challenges/{slug}/submissions/$ID.patch\"");
-    let after = vec![
-        format!(
-            "[ \"$ID\" != {ID_PLACEHOLDER} ] && cb patch {slug} --id \"$ID\" --summary \"what you changed\" &&"
-        ),
-        format!(
-            "cb score {slug} --patch {file} && {VALID_CLAIM} && git add {file} && git commit -m \"{slug}: $ID\" && git push -u origin \"$ID\" && gh pr create --fill"
-        ),
-    ];
-    Some([setup, after])
-}
-
 /// Said where a public repository would be named, when `site.toml` says it is private.
 pub(crate) const PRIVATE_REPO: &str =
     "The repository is private: entry is by invitation, and invited participants get access to it.";
 
-/// Patch mode: how to declare Builds-on, said under the commands (page and agent brief). Code
-/// is in backticks. `cb work --from` takes the id of a patch landed in the checkout
-/// (`workdir::work` refuses any other) and records it in `work/<slug>.from`, which `cb patch`
-/// declares unless `--builds-on` is given.
-pub(crate) fn builds_on_note(c: &Value) -> Option<String> {
-    let slug = str_of(&c["slug"]);
-    (c["submission_mode"] == "patch").then(|| {
-        format!(
-            "To build on a landed submission, start with `cb work {slug} --from <id>`, where `<id>` names a patch landed in `challenges/{slug}/submissions/`; `cb patch` then declares it. Or declare it on the patch line: `cb patch {slug} … --builds-on <id>`."
-        )
-    })
+/// Patch mode: how to build on a landed submission, said under the commands. Code is in
+/// backticks. `cb work --from` takes the id of a patch landed in the checkout
+/// (`workdir::work` refuses any other) and records it in `work/<slug>.from`, which `cb submit`
+/// declares as Builds-on.
+fn builds_on_note(slug: &str) -> String {
+    format!(
+        "To build on a landed submission, run `cb work {slug} --from <id> --force` after setting up, where `<id>` names a patch landed in `challenges/{slug}/submissions/`. It replaces `work/{slug}/` with that submission's files (edits there are lost), and `cb submit` then declares it."
+    )
 }
 
 /// `Record: <value> by <login> (patch id `<id>`)`, with `(see the page)` for a login or id
@@ -203,12 +139,8 @@ fn standing(c: &Value) -> Vec<String> {
 
 /// The Builds-on limit, as the agent brief prints it.
 const BUILDS_ON: &str = "`baseline` or a landed submission's id; attribution only";
-/// The Builds-on limit on the page, where there is room to say what is checked and what not.
-pub(crate) const BUILDS_ON_PAGE: &str = "`baseline` or a landed submission's id, checked by gate rule 7, attribution only: every patch applies to the frozen baseline, and nothing checks that the work derives from what it names.";
-
 /// The limits a submission must stay within, as `(term, value)`; code is in backticks. The
-/// agent brief prints them as list items, the page as a `<dl>`. Builds-on is the brief's
-/// wording (the page uses `BUILDS_ON_PAGE`).
+/// agent brief prints them as list items, the page (in place only) as a `<dl>`.
 pub(crate) fn limit_rows(c: &Value) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     let editable: Vec<String> = c["editable"]
@@ -276,31 +208,30 @@ pub(crate) fn challenge_brief(c: &Value, cfg: &SiteConfig, base_url: &str) -> St
         b += &format!("{l}\n");
     }
     b += "\n## Enter\n\n";
-    if c["state"] != "closed" && !cfg.public_repo {
+    let commands = super::prompt::by_hand(c, cfg);
+    if c["state"] != "closed" && !cfg.public_repo && commands.is_none() {
         b += &format!("{PRIVATE_REPO}\n\n");
     }
-    let commands = enter_commands(c, cfg);
     let steps: Vec<String> = c["submit_steps"]
         .as_array()
         .map(|s| s.iter().filter_map(Value::as_str).map(one_line).collect())
         .unwrap_or_default();
     if c["state"] == "closed" {
         b += "This challenge is closed to new submissions.\n";
-    } else if let Some([setup, after]) = &commands {
-        for (head, lead, block) in [
-            ("Set up", SETUP_LEAD.to_string(), setup),
-            ("After editing", after_lead(slug), after),
-        ] {
-            b += &format!("{head}. {lead}\n\n```sh\n");
-            for l in block {
-                b += &format!("{l}\n");
-            }
-            b += "```\n\n";
+    } else if let Some(lines) = &commands {
+        b += &format!(
+            "{}\n\n```sh\n",
+            super::prompt::where_to_run(cfg, super::prompt::Audience::Brief)
+        );
+        for l in lines {
+            b += &format!("{l}\n");
         }
-        b.pop();
-        if let Some(note) = builds_on_note(c) {
-            b += &format!("\n{note}\n");
-        }
+        b += "```\n\n";
+        b += &format!(
+            "Read `AGENT.md` at the root of the repository and `challenges/{slug}/PROMPT.md` (under Prompt below); their rules are required. Edit only in `work/{slug}/`. Judge every attempt with `cb score {slug}` and tell the participant the result; it writes `score.json`. Run `cb submit {slug} --summary \"what you changed\"` only when the participant says so: it scores the work again, commits the patch and opens the pull request. Give it `--model \"…\"` and `--harness \"…\"` only with true values (the model you are and the tool you run in): they are published. {}\n\n{}\n",
+            super::prompt::next_attempt(slug),
+            builds_on_note(slug)
+        );
     } else if !steps.is_empty() {
         for (i, s) in steps.iter().enumerate() {
             b += &format!("{}. {s}\n", i + 1);
@@ -368,6 +299,11 @@ pub(crate) fn site_brief(data: &Value, cfg: &SiteConfig, base_url: &str) -> Stri
                 *b += &format!(": {lead}");
             }
             *b += &format!("\n  Brief: {base}/{slug}/agent.md\n  Page: {base}/{slug}/index.html\n");
+            if open && super::prompt::is_patch(c) {
+                *b += &format!(
+                    "  Loop: `cb score {slug}` judges an attempt; `cb submit {slug} --summary \"what you changed\"` sends it, only when the participant says.\n"
+                );
+            }
             any = true;
         }
         if !any {
@@ -510,12 +446,11 @@ mod tests {
             out.join("index.html"),
             out.join("agent.md"),
             out.join("challenges.json"),
+            out.join("join/index.html"),
         ];
-        for d in ["aiken-lms", "aiken-lms/s"] {
-            for e in std::fs::read_dir(out.join(d)).unwrap().flatten() {
-                if e.path().is_file() {
-                    files.push(e.path());
-                }
+        for e in std::fs::read_dir(out.join("aiken-lms")).unwrap().flatten() {
+            if e.path().is_file() {
+                files.push(e.path());
             }
         }
         for f in &files {
@@ -525,19 +460,34 @@ mod tests {
         }
         let page = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
         let brief = std::fs::read_to_string(out.join("aiken-lms/agent.md")).unwrap();
-        assert!(page.contains(PRIVATE_REPO) && brief.contains(PRIVATE_REPO));
+        let join = std::fs::read_to_string(out.join("join/index.html")).unwrap();
+        let _ = std::fs::remove_dir_all(&out);
+        for (what, text) in [("page", &page), ("brief", &brief), ("join", &join)] {
+            assert!(text.contains(PRIVATE_REPO), "{what}: {text}");
+        }
         assert!(page.contains("<div id=\"open-prs\"></div>"), "{page}");
-        // Public, the fork line and the list are back.
+        // Public, the fork line is back in the prompt, the by-hand lead and the brief.
         let mut public = cfg();
         let s = json!({"slug": "s", "submission_mode": "patch"});
-        assert!(enter_commands(&s, &public).unwrap()[0][1]
-            .starts_with("gh repo fork Ryun1/cardano-pq-challenges "));
+        let p = crate::pages::prompt::generated(&s, &public).unwrap();
+        assert!(
+            p.contains("  gh repo fork Ryun1/cardano-pq-challenges --clone\n"),
+            "{p}"
+        );
+        assert!(
+            crate::pages::prompt::where_to_run(&public, crate::pages::prompt::Audience::Brief)
+                .contains("`gh repo fork Ryun1/cardano-pq-challenges --clone`")
+        );
         public.public_repo = false;
-        assert!(!enter_commands(&s, &public)
-            .unwrap()
-            .iter()
-            .flatten()
-            .any(|l| l.contains("Ryun1")));
+        let p = crate::pages::prompt::generated(&s, &public).unwrap();
+        assert!(
+            !p.contains("Ryun1")
+                && !crate::pages::prompt::where_to_run(
+                    &public,
+                    crate::pages::prompt::Audience::Brief
+                )
+                .contains("Ryun1")
+        );
     }
 
     #[test]
@@ -549,8 +499,8 @@ mod tests {
         crate::pages::write(&repo.join("challenges"), &out, &[], "t", "https://x/").unwrap();
         let b = std::fs::read_to_string(out.join("aiken-lms/agent.md")).unwrap();
         assert!(
-            b.contains("cb patch aiken-lms --id")
-                && b.contains("gh pr create --fill\n```\n\nTo build on a landed submission, start with `cb work aiken-lms --from <id>`")
+            b.contains("cb score aiken-lms\ncb submit aiken-lms --summary \"what you changed\"\n```\n\nRead `AGENT.md`")
+                && b.contains("they are published. For another attempt later, run `cb submit aiken-lms --id <login>-<new-name> --summary \"…\"`: a new id starts a new branch from main, and your edits in `work/aiken-lms/` carry over.\n\nTo build on a landed submission, run `cb work aiken-lms --from <id> --force` after setting up")
                 && b.contains("## Limits"),
             "{b}"
         );
@@ -571,435 +521,64 @@ mod tests {
         assert!(b.chars().count() < MAX_PROMPT + 3000);
     }
 
-    /// A command line split as a POSIX shell would split these (words, `"…"` quoting).
-    fn shell_words(line: &str) -> Vec<String> {
-        let (mut out, mut word, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
-        for ch in line.chars() {
-            match ch {
-                '"' => (quoted, any) = (!quoted, true),
-                c if c.is_whitespace() && !quoted => {
-                    if any {
-                        out.push(std::mem::take(&mut word));
-                    }
-                    any = false;
-                }
-                c => (word, any) = (word + &c.to_string(), true),
-            }
-        }
-        assert!(!quoted, "unbalanced quote in {line:?}");
-        if any {
-            out.push(word);
-        }
-        out
-    }
-
-    /// The commands of both blocks, one per `&&`-joined part, in order.
-    fn commands_of(blocks: &[Vec<String>; 2]) -> Vec<String> {
-        blocks
-            .iter()
-            .flatten()
-            .flat_map(|l| l.split(" && "))
-            .map(|c| c.trim_end_matches(" &&").to_string())
-            .collect()
-    }
-
-    /// Every `cb` command the page and the brief tell a participant to run parses against the
-    /// real CLI (`crate::Cli`, the clap definition in main.rs), every flag included, and the
-    /// patch it scores and commits is the file `cb patch` writes.
+    /// Patch mode: the site and the challenge brief give the new flow (set up, `cb score`,
+    /// `cb submit`), and nothing of the old id paste block or `cb patch` chain.
     #[test]
-    fn enter_commands_are_true_of_this_cb() {
-        use clap::Parser;
-        let c = json!({"slug": "aiken-lms", "submission_mode": "patch"});
-        let blocks = enter_commands(&c, &cfg()).unwrap();
-        let [setup, after] = &blocks;
-        assert_eq!(setup[0], ID_LINE);
-        assert_eq!(ID_LINE, "ID=yourlogin-short-name");
-        // Nothing the Copy buttons copy has a `#` (not a comment in an interactive zsh), or a
-        // `<` or `>` (a shell reads them as redirections).
-        for l in blocks.iter().flatten() {
-            assert!(!l.contains(['#', '<', '>']), "{l:?}");
-        }
-        // Set up: the branch is made before the working copy, and the block ends with it.
-        assert_eq!(
-            setup[setup.len() - 2..],
-            [
-                "[ \"$ID\" != yourlogin-short-name ] && git switch -c \"$ID\"",
-                "cb work aiken-lms"
-            ]
-        );
-        // After editing: one chain, the placeholder guard first, `gh pr create` last.
-        assert_eq!(after.len(), 2, "{after:?}");
-        assert!(after[0].ends_with(" &&"), "{after:?}");
-        let chain = commands_of(&[vec![], after.clone()]);
-        assert_eq!(
-            chain,
-            [
-                "[ \"$ID\" != yourlogin-short-name ]",
-                "cb patch aiken-lms --id \"$ID\" --summary \"what you changed\"",
-                "cb score aiken-lms --patch \"challenges/aiken-lms/submissions/$ID.patch\"",
-                "grep -q '^  \"status\": \"valid\"' score.json",
-                "git add \"challenges/aiken-lms/submissions/$ID.patch\"",
-                "git commit -m \"aiken-lms: $ID\"",
-                "git push -u origin \"$ID\"",
-                "gh pr create --fill",
-            ]
-        );
-        // `--model` and `--harness` are named in the prose, never given placeholder values.
-        assert!(!after
-            .iter()
-            .any(|l| l.contains("--model") || l.contains("--harness")));
-        let lead = after_lead("aiken-lms");
-        assert!(lead.contains("`--model \"…\"`") && lead.contains("`--harness \"…\"`"));
-        assert!(lead.contains("A failed check opens no pull request."));
-        assert!(lead.contains("delete the patch it wrote (`rm \"challenges/aiken-lms/submissions/$ID.patch\"`), keep the same `ID`, and paste the block again."));
-        assert!(SETUP_LEAD.contains("`ID` is your GitHub login in lower case"));
-        let cb: Vec<String> = commands_of(&blocks)
-            .into_iter()
-            .filter(|l| l.starts_with("cb "))
-            .collect();
-        assert_eq!(cb.len(), 3, "{cb:?}");
-        for line in &cb {
-            let concrete = line.replace("$ID", "alice-unrolled");
-            if let Err(e) = crate::Cli::try_parse_from(shell_words(&concrete)) {
-                panic!("{line:?} does not parse: {e}");
-            }
-        }
-        // The flags the prose names parse on the patch line, and `cb score` writes the claim
-        // the chain reads to `score.json` by default.
-        let patch_line = cb.iter().find(|l| l.starts_with("cb patch ")).unwrap();
-        let with = format!("{patch_line} --model \"m\" --harness \"h\"").replace("$ID", "a-b");
-        if let Err(e) = crate::Cli::try_parse_from(shell_words(&with)) {
-            panic!("{with:?} does not parse: {e}");
-        }
-        match crate::Cli::try_parse_from(["cb", "score", "s", "--patch", "p"])
-            .unwrap()
-            .command
-        {
-            crate::Command::Score { out, .. } => {
-                assert_eq!(out, std::path::Path::new("score.json"))
-            }
-            _ => unreachable!(),
-        }
-        // The builds-on note's two forms parse too: `cb work … --from <id>` as written, and
-        // the patch line with `--builds-on <id>` added.
-        let note = builds_on_note(&c).unwrap();
-        let work_from = note
-            .split('`')
-            .find(|p| p.starts_with("cb work "))
-            .unwrap()
-            .replace("<id>", "alice-unrolled");
-        assert_eq!(work_from, "cb work aiken-lms --from alice-unrolled");
-        assert!(
-            note.contains("`cb patch aiken-lms … --builds-on <id>`"),
-            "{note}"
-        );
-        for line in [
-            work_from,
-            format!("{patch_line} --builds-on <id>")
-                .replace("$ID", "bob-next")
-                .replace("<id>", "alice-unrolled"),
-        ] {
-            if let Err(e) = crate::Cli::try_parse_from(shell_words(&line)) {
-                panic!("{line:?} does not parse: {e}");
-            }
-        }
-        assert!(builds_on_note(&json!({"slug": "x", "submission_mode": "inplace"})).is_none());
-        // A made-up flag or subcommand is refused, so the check above means something.
-        for bad in ["cb patch x --id a-b --summary s --nope", "cb submit x"] {
-            assert!(
-                crate::Cli::try_parse_from(shell_words(bad)).is_err(),
-                "{bad}"
-            );
-        }
-        // The file scored and committed is the one `cb patch` writes: run `cb work` and
-        // `cb patch` (workdir) on a toy repository and compare paths.
-        let repo = crate::patchgate::tests::patch_repo();
-        let w = crate::workdir::work(&repo.join("challenges"), "toy", None, false).unwrap();
-        std::fs::write(w.join("answer"), "31\n").unwrap();
-        let args = crate::workdir::PatchArgs {
-            id: "alice-unrolled",
-            summary: "s",
-            builds_on: None,
-            model: None,
-            harness: None,
-            notes: None,
-            work: None,
-        };
-        let written = crate::workdir::write_patch(&repo.join("challenges"), "toy", &args).unwrap();
-        let toy =
-            enter_commands(&json!({"slug": "toy", "submission_mode": "patch"}), &cfg()).unwrap();
-        let scored = commands_of(&toy)
-            .iter()
-            .find_map(|l| l.strip_prefix("cb score toy --patch ").map(str::to_string))
-            .unwrap();
-        let scored = scored.trim_matches('"').replace("$ID", "alice-unrolled");
-        assert_eq!(written, repo.join(&scored));
-        assert_eq!(
-            shell_words("cb patch s --summary \"what you changed\""),
-            ["cb", "patch", "s", "--summary", "what you changed"]
-        );
-    }
-
-    /// The blocks as the page's Copy buttons copy them (and the brief prints them), for a
-    /// public and a private repository with setup lines.
-    fn pasted_blocks() -> Vec<[String; 2]> {
-        let mut private = cfg();
-        private.public_repo = false;
-        private.setup = vec!["cargo install --path crates/cb".into()];
-        [cfg(), private]
-            .iter()
-            .map(|cfg| {
-                let [a, b] = enter_commands(
-                    &json!({"slug": "aiken-lms", "submission_mode": "patch"}),
-                    cfg,
-                )
-                .unwrap();
-                [a.join("\n"), b.join("\n")]
-            })
-            .collect()
-    }
-
-    /// `sh -n` of `text` with the shell at `shell`: Ok, Err(stderr), or None when the shell is
-    /// not installed.
-    fn syntax_ok(shell: &str, text: &str) -> Option<Result<(), String>> {
-        if !std::path::Path::new(shell).exists() {
-            return None;
-        }
-        let dir = crate::paths::scratch("brief-sh-n");
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("enter.sh");
-        std::fs::write(&f, format!("{text}\n")).unwrap();
-        let out = std::process::Command::new(shell)
-            .arg("-n")
-            .arg(&f)
-            .output()
-            .unwrap();
-        Some(if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).into_owned())
-        })
-    }
-
-    /// Whether a shell this test needs is at `path`. Missing, the test says it skipped that
-    /// part, unless `CB_REQUIRE_ZSH=1` (CI), when a missing zsh fails it.
-    fn have_shell(path: &str, test: &str) -> bool {
-        if std::path::Path::new(path).exists() {
-            return true;
-        }
-        assert!(
-            !(path.ends_with("zsh") && std::env::var("CB_REQUIRE_ZSH").as_deref() == Ok("1")),
-            "CB_REQUIRE_ZSH=1 but {path} is not installed"
-        );
-        println!("{test}: {path} not found; that part was skipped");
-        false
-    }
-
-    /// Each block is a script `bash -n` and `zsh -n` accept: it pastes cleanly into either.
-    #[test]
-    fn the_command_blocks_parse_in_bash_and_zsh() {
-        for blocks in pasted_blocks() {
-            for block in &blocks {
-                for shell in ["/bin/bash", "/bin/zsh"] {
-                    if !have_shell(shell, "the_command_blocks_parse_in_bash_and_zsh") {
-                        continue;
-                    }
-                    if let Some(Err(e)) = syntax_ok(shell, block) {
-                        panic!("{shell} -n:\n{block}\n{e}");
-                    }
-                }
-            }
-        }
-    }
-
-    /// Review S28: the two blocks pasted into an interactive zsh started with no startup
-    /// files (`zsh -f -i`, so `#` is not a comment there), with stub `cb`, `git` and `gh` on
-    /// PATH that log their arguments: the id reaches every command, and a `cb score` that
-    /// finds the patch rejected (exit 0, as the real one does) stops the chain before
-    /// `git add`. Skipped, saying so, where zsh is not installed.
-    #[test]
-    fn the_command_blocks_paste_into_an_interactive_zsh() {
-        use std::os::unix::fs::PermissionsExt;
-        if !have_shell(
-            "/bin/zsh",
-            "the_command_blocks_paste_into_an_interactive_zsh",
-        ) {
-            return;
-        }
-        for blocks in pasted_blocks() {
-            for status in ["valid", "rejected"] {
-                let dir = crate::paths::scratch("brief-zsh-paste");
-                let bin = dir.join("bin");
-                let work = dir.join("work");
-                std::fs::create_dir_all(&bin).unwrap();
-                std::fs::create_dir_all(&work).unwrap();
-                let log = dir.join("log");
-                // Each stub logs its name and arguments; `cb score` writes the claim, `gh repo
-                // fork` makes the clone's directory.
-                for (name, extra) in [
-                    (
-                        "cb",
-                        format!(
-                            "if [ \"$1\" = score ]; then printf '{{\\n  \"status\": \"%s\"\\n}}\\n' '{status}' > score.json; fi"
-                        ),
-                    ),
-                    ("git", String::new()),
-                    (
-                        "gh",
-                        "if [ \"$1\" = repo ]; then mkdir -p \"${3#*/}\"; fi".to_string(),
-                    ),
-                    ("cargo", String::new()),
-                ] {
-                    let f = bin.join(name);
-                    std::fs::write(
-                        &f,
-                        format!(
-                            "#!/bin/sh\nprintf '%s' '{name}' >> \"$CB_LOG\"\nfor a in \"$@\"; do printf ' [%s]' \"$a\" >> \"$CB_LOG\"; done\necho >> \"$CB_LOG\"\n{extra}\nexit 0\n"
-                        ),
-                    )
-                    .unwrap();
-                    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-                }
-                // The participant changes the first line, as the prose says.
-                let paste = format!("{}\n{}\n", blocks[0], blocks[1]).replacen(
-                    "ID=yourlogin-short-name",
-                    "ID=alice-unrolled",
-                    1,
-                );
-                let mut child = std::process::Command::new("/bin/zsh")
-                    .args(["-f", "-i"])
-                    .current_dir(&work)
-                    .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-                    .env("CB_LOG", &log)
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                {
-                    use std::io::Write;
-                    let mut stdin = child.stdin.take().unwrap();
-                    stdin.write_all(paste.as_bytes()).unwrap();
-                    stdin.write_all(b"exit\n").unwrap();
-                }
-                let out = child.wait_with_output().unwrap();
-                let log = std::fs::read_to_string(&log).unwrap_or_default();
-                let why = format!(
-                    "{paste}\nlog:\n{log}\nstderr:\n{}",
-                    String::from_utf8_lossy(&out.stderr)
-                );
-                let lines: Vec<&str> = log.lines().collect();
-                // Every command that names the id got it.
-                assert!(!log.contains("[]") && !log.contains("yourlogin"), "{why}");
-                assert!(
-                    lines.contains(&"git [switch] [-c] [alice-unrolled]"),
-                    "{why}"
-                );
-                assert!(lines.contains(&"cb [work] [aiken-lms]"), "{why}");
-                assert!(
-                    lines.contains(&"cb [patch] [aiken-lms] [--id] [alice-unrolled] [--summary] [what you changed]"),
-                    "{why}"
-                );
-                assert!(
-                    lines.contains(&"cb [score] [aiken-lms] [--patch] [challenges/aiken-lms/submissions/alice-unrolled.patch]"),
-                    "{why}"
-                );
-                let sent = [
-                    "git [add] [challenges/aiken-lms/submissions/alice-unrolled.patch]",
-                    "git [commit] [-m] [aiken-lms: alice-unrolled]",
-                    "git [push] [-u] [origin] [alice-unrolled]",
-                    "gh [pr] [create] [--fill]",
-                ];
-                for l in sent {
-                    // A rejected patch stops the chain before `git add`.
-                    assert_eq!(lines.contains(&l), status == "valid", "{l}\n{why}");
-                }
-            }
-            // With the placeholder left in, both blocks pasted: no branch is made and nothing
-            // after the chain's guard runs; only the fork, setup and `cb work` lines run.
-            let dir = crate::paths::scratch("brief-zsh-guard");
-            let bin = dir.join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            for name in ["cb", "git", "gh", "cargo"] {
-                let f = bin.join(name);
+    fn patch_mode_briefs_have_no_id_paste_block() {
+        for join in [false, true] {
+            let repo = crate::pages::fixture::pq_repo();
+            if join {
+                let toml = repo.join("site.toml");
+                let t = std::fs::read_to_string(&toml).unwrap();
                 std::fs::write(
-                    &f,
-                    format!("#!/bin/sh\necho {name} \"$1\" >> \"$CB_LOG\"\n"),
+                    &toml,
+                    t.replace("[site]\n", "[site]\njoin = \"scripts/join.sh\"\n"),
                 )
                 .unwrap();
-                std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
-            let log = dir.join("log");
-            let mut child = std::process::Command::new("/bin/zsh")
-                .args(["-f", "-i"])
-                .current_dir(&dir)
-                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-                .env("CB_LOG", &log)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap();
+            let out = crate::paths::scratch("brief-patch-flow");
+            crate::pages::write(&repo.join("challenges"), &out, &[], "t", "https://x").unwrap();
+            let b = std::fs::read_to_string(out.join("aiken-lms/agent.md")).unwrap();
+            let site = std::fs::read_to_string(out.join("agent.md")).unwrap();
+            let _ = std::fs::remove_dir_all(&out);
+            // The brief's own text: what follows `## Prompt` is the repository's PROMPT.md
+            // (the fixture's still describes the old flow).
+            let own = &b[..b.find("\n## Prompt\n").unwrap()];
+            for text in [own, site.as_str()] {
+                for gone in ["ID=yourlogin", "cb patch", "$ID", "gh pr create"] {
+                    assert!(!text.contains(gone), "{gone}: {text}");
+                }
+                assert!(
+                    text.contains("cb score aiken-lms") && text.contains("cb submit aiken-lms"),
+                    "{text}"
+                );
+            }
+            let setup = if join {
+                "```sh\nscripts/join.sh aiken-lms\nsource .cb/env\ncb score aiken-lms\n"
+            } else {
+                "```sh\nscripts/get-cb.sh\nexport PATH=\"$PWD/bin:$PATH\"\ngit switch -c yourlogin-short-name\ncb work aiken-lms\ncb score aiken-lms\n"
+            };
+            assert!(b.contains(setup), "{b}");
+            assert!(
+                b.contains("In a clone of your fork (`gh repo fork Ryun1/cardano-pq-challenges --clone`, then `cd cardano-pq-challenges`), run:\n\n```sh\n"),
+                "{b}"
+            );
+            assert_eq!(
+                b.contains("## Enter\n\nChange `yourlogin-short-name`"),
+                !join,
+                "{b}"
+            );
+            // The build-on command, as written, parses against the real CLI.
+            let from = builds_on_note("aiken-lms");
+            let from = from.split('`').find(|p| p.starts_with("cb work ")).unwrap();
+            assert_eq!(from, "cb work aiken-lms --from <id> --force");
+            let words = from.replace("<id>", "alice-unrolled");
             {
-                use std::io::Write;
-                let mut stdin = child.stdin.take().unwrap();
-                write!(stdin, "{}\n{}\nexit\n", blocks[0], blocks[1]).unwrap();
+                use clap::Parser;
+                crate::Cli::try_parse_from(words.split(' ')).unwrap();
             }
-            child.wait().unwrap();
-            let log = std::fs::read_to_string(&log).unwrap_or_default();
-            let ran: Vec<&str> = log
-                .lines()
-                .filter(|l| !["gh repo", "cargo install"].contains(l))
-                .collect();
-            assert_eq!(ran, ["cb work"], "{log}");
-        }
-    }
-
-    /// Review S30: the chain's check matches the top-level `"status": "valid"` of the claim
-    /// as `cb score` writes it (`serde_json::to_string_pretty`, main.rs), and nothing else: not
-    /// a rejected claim, and not one whose `metrics` holds a nested `"status": "valid"`.
-    #[test]
-    fn the_chain_reads_only_the_claims_top_level_status() {
-        let main = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs"),
-        )
-        .unwrap();
-        assert!(
-            main.contains("let text = serde_json::to_string_pretty(&v).unwrap();")
-                && main.contains("std::fs::write(&out, text + \"\\n\")"),
-            "cb score no longer writes score.json as this test assumes"
-        );
-        let dir = crate::paths::scratch("brief-valid-claim");
-        std::fs::create_dir_all(&dir).unwrap();
-        for (claim, valid) in [
-            (
-                json!({"schema": 1, "slug": "s", "status": "valid", "value": 1.2,
-                    "metrics": {"m": 1.2}}),
-                true,
-            ),
-            (
-                json!({"schema": 1, "slug": "s", "status": "rejected", "reason": "verify failed"}),
-                false,
-            ),
-            (
-                json!({"schema": 1, "slug": "s", "status": "rejected", "reason": "build: x",
-                    "metrics": {"status": "valid"}, "verify": {"ok": false}}),
-                false,
-            ),
-            (
-                json!({"status": "infra_failed", "paired": {"status": "valid"}}),
-                false,
-            ),
-        ] {
-            let text = serde_json::to_string_pretty(&claim).unwrap();
-            std::fs::write(dir.join("score.json"), text.clone() + "\n").unwrap();
-            let ok = std::process::Command::new("/bin/sh")
-                .args(["-c", VALID_CLAIM])
-                .current_dir(&dir)
-                .status()
-                .unwrap()
-                .success();
-            assert_eq!(ok, valid, "{text}");
+            assert!(b.contains(&format!("`{from}`")), "{b}");
+            assert!(site.contains("  Loop: `cb score aiken-lms` judges an attempt; `cb submit aiken-lms --summary \"what you changed\"` sends it, only when the participant says.\n"), "{site}");
         }
     }
 
@@ -1011,7 +590,7 @@ mod tests {
             "record": {"value": 60.0, "by": "alice"}, "to_beat": 60.6, "editable": ["candidate/"],
             "max_bytes": 64, "submit_steps": ["Open a PR\nfrom a branch.", "CI scores it."],
             "feed": "feeds/toy.json", "prompt": null});
-        assert!(enter_commands(&inplace, &cfg).is_none());
+        assert!(crate::pages::prompt::by_hand(&inplace, &cfg).is_none());
         let b = challenge_brief(&inplace, &cfg, "https://x");
         assert!(
             b.starts_with("# Toy\n\nRecord: 60.0000 by alice\nTo set a record: score ≥ 60.6000"),

@@ -29,37 +29,6 @@
     return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
   }
 
-  // "#attempts?by=alice&status=bad" -> {by: "alice", status: "bad"}. Any other hash, an
-  // unknown key or a value that does not decode leaves that field "".
-  function parseFilter(hash) {
-    var f = { by: "", status: "" };
-    if (typeof hash !== "string" || hash.indexOf("#attempts?") !== 0) return f;
-    var seen = { by: false, status: false };
-    hash.slice(10).split("&").forEach(function (kv) {
-      var i = kv.indexOf("=");
-      if (i < 0) return;
-      var k = kv.slice(0, i), v = decode(kv.slice(i + 1));
-      if (k === "by" && !seen.by && v !== null) { f.by = v; seen.by = true; }
-      if (k === "status" && !seen.status && v !== null) { f.status = v; seen.status = true; }
-    });
-    return f;
-  }
-
-  // The inverse: "#attempts", then each non-empty field, percent-encoded.
-  function filterHash(f) {
-    var parts = [];
-    if (f && typeof f.by === "string" && f.by) parts.push("by=" + encodeURIComponent(f.by));
-    if (f && typeof f.status === "string" && f.status) parts.push("status=" + encodeURIComponent(f.status));
-    return "#attempts" + (parts.length ? "?" + parts.join("&") : "");
-  }
-
-  // Whether row {by, status} passes filter f; an empty field matches every row.
-  function rowMatches(row, f) {
-    row = row || {};
-    f = f || {};
-    return (!f.by || row.by === f.by) && (!f.status || row.status === f.status);
-  }
-
   // The old single-page hub linked "index.html#<slug>": that slug's page, if it is listed.
   function legacyTarget(hash, slugs) {
     if (typeof hash !== "string" || hash.charAt(0) !== "#" || !Array.isArray(slugs)) return null;
@@ -90,9 +59,6 @@
 
   var CB = Object.freeze({
     relTime: relTime,
-    parseFilter: parseFilter,
-    filterHash: filterHash,
-    rowMatches: rowMatches,
     legacyTarget: legacyTarget,
     safeGithubUrl: safeGithubUrl,
     prUrl: prUrl,

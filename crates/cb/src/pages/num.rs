@@ -283,25 +283,6 @@ pub(crate) fn min_step(c: &Value) -> String {
     }
 }
 
-/// Said while the baseline is the standing value (page and hub): `No record yet: the first
-/// record needs ≥ 1.0100, 1% past the baseline.`, with no step part when there is none and no
-/// bar part when there is no bar.
-pub(crate) fn no_record_note(c: &Value) -> String {
-    let Some(bar) = target_text(c) else {
-        return "No record yet.".into();
-    };
-    let step = challenge_bar(c)
-        .filter(|b| !b.1)
-        .and(step_pct(c["min_improvement_bips"].as_u64().unwrap_or(0)));
-    match step {
-        Some(pct) => format!(
-            "No record yet: the first record needs {}, {pct} past the baseline.",
-            minus(&bar)
-        ),
-        None => format!("No record yet: the first record needs {}.", minus(&bar)),
-    }
-}
-
 /// What a paired promotion's runs had to measure against the record, with step `bips`: `at
 /// least 1.0100×`, `more than 1×` (no step), `at most 0.9900×`, `less than 1×`.
 pub(crate) fn ratio_needed(maximise: bool, bips: u64) -> String {
@@ -497,13 +478,9 @@ pub(crate) fn outcome(stage: &str, status: &str) -> (&'static str, &'static str,
     }
 }
 
-/// What an attempt that was promoted reads once a later promotion has taken the record.
-pub(crate) const FORMER_RECORD: (&str, &str, &str) = ("△", "Former record", "good");
-
 /// Whether `attempts[i]` of `c` is the current record: a decision on main that promoted it,
 /// with no promotion on main after it (attempts are newest first), and a record that is not
-/// the baseline. Every page that badges an attempt asks this, so a beaten record reads
-/// `Former record` everywhere.
+/// the baseline. The activity feed asks this, to mark a beaten record `former_record`.
 pub(crate) fn holds_record(c: &Value, i: usize) -> bool {
     let promoted = |e: &Value| e["stage"] == "promotion" && e["status"] == "promoted";
     let attempts = c["attempts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -515,21 +492,6 @@ pub(crate) fn holds_record(c: &Value, i: usize) -> bool {
         && c["record"]["at"].as_str().is_some_and(|t| !t.is_empty())
         && c["record"]["at"] == e["at"]
         && !attempts[..i].iter().any(promoted)
-}
-
-/// `outcome` of `attempts[i]` of `c`, except that a promotion no longer holding the record
-/// reads `FORMER_RECORD`.
-pub(crate) fn attempt_outcome(c: &Value, i: usize) -> (&'static str, &'static str, &'static str) {
-    let e = &c["attempts"][i];
-    let (stage, status) = (
-        e["stage"].as_str().unwrap_or(""),
-        e["status"].as_str().unwrap_or(""),
-    );
-    if (stage, status) == ("promotion", "promoted") && !holds_record(c, i) {
-        FORMER_RECORD
-    } else {
-        outcome(stage, status)
-    }
 }
 
 /// Whether the challenge's standing value is its baseline, not a record someone holds:

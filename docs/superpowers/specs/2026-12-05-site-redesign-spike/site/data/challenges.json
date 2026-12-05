@@ -1,0 +1,437 @@
+{
+  "activity": [
+    {
+      "at": "2026-12-05T11:31:02Z",
+      "by": "Ryun1",
+      "page": "aiken-lms/s/ryun1-unrolled-chains.html",
+      "slug": "aiken-lms",
+      "stage": "promotion",
+      "status": "promoted",
+      "submission": "ryun1-unrolled-chains",
+      "value": 3.481690164634191
+    },
+    {
+      "at": "2026-12-05T11:28:35Z",
+      "by": "Ryun1",
+      "page": "aiken-lms/s/ryun1-unrolled-chains.html",
+      "slug": "aiken-lms",
+      "stage": "pr",
+      "status": "valid_claim_better",
+      "submission": "ryun1-unrolled-chains",
+      "value": 3.4833652364436904
+    }
+  ],
+  "challenges": [
+    {
+      "agent": "aiken-lms/agent.md",
+      "attempts": [
+        {
+          "at": "2026-12-05T11:31:02Z",
+          "builds_on": "baseline",
+          "by": "Ryun1",
+          "commit": "410bee2d5266e3cee61cb2101c549abff4335ba7",
+          "diff": "diffs/aiken-lms/ryun1-unrolled-chains.patch",
+          "harness": "Claude Code",
+          "min_improvement_bips": 100,
+          "model": "Claude Fable 5.2",
+          "page": "aiken-lms/s/ryun1-unrolled-chains.html",
+          "pr": 3,
+          "reason": "candidate/record = 3.481690164634191 on the same samples (bar 0.01)",
+          "record_before": 1.0,
+          "runs": [
+            {
+              "host": "github-actions Linux 20261129.29.1; linux x86_64; Intel(R) Xeon(R) 6975P-C; 4 cpus",
+              "metrics": {
+                "cpu_max": 378367114,
+                "cpu_mean": 326117591.875,
+                "exec_fee_ratio": 11.028118811113409,
+                "fee_ratio": 3.476614087799258,
+                "fidelity_wrapper_exec_fee": 61854.6926428,
+                "fidelity_wrapper_fee": 193434.6926428,
+                "fits_tx": true,
+                "mem_max": 614853,
+                "mem_mean": 553135.3125,
+                "ref_script_fee_lovelace": 128400.0,
+                "script_bytes": 8557
+              },
+              "paired_ratio": 3.476614087799258,
+              "sandboxed": true,
+              "seed": "778755337461263330",
+              "status": "valid",
+              "value": 3.476614087799258
+            },
+            {
+              "host": "github-actions Linux 20261129.29.1; linux x86_64; AMD EPYC 7763 64-Core Processor; 4 cpus",
+              "metrics": {
+                "cpu_max": 380210755,
+                "cpu_mean": 329474540.453125,
+                "exec_fee_ratio": 10.99845310204619,
+                "fee_ratio": 3.486766241469124,
+                "fidelity_wrapper_exec_fee": 60748.6978742,
+                "fidelity_wrapper_fee": 192328.6978742,
+                "fits_tx": true,
+                "mem_max": 614934,
+                "mem_mean": 557040.265625,
+                "ref_script_fee_lovelace": 128400.0,
+                "script_bytes": 8557
+              },
+              "paired_ratio": 3.486766241469124,
+              "sandboxed": true,
+              "seed": "4639094800121843892",
+              "status": "valid",
+              "value": 3.486766241469124
+            }
+          ],
+          "stage": "promotion",
+          "status": "promoted",
+          "submission": "ryun1-unrolled-chains",
+          "summary": "Hand-written UPLC: unrolled W4 chains, constant counters, partially applied builtins",
+          "value": 3.481690164634191
+        },
+        {
+          "at": "2026-12-05T11:28:35Z",
+          "builds_on": "baseline",
+          "by": "Ryun1",
+          "commit": "40200a671048688e82c45340b1bb3a2a19d7ab7a",
+          "diff": "diffs/aiken-lms/ryun1-unrolled-chains.patch",
+          "harness": "Claude Code",
+          "min_improvement_bips": 100,
+          "model": "Claude Fable 5.2",
+          "page": "aiken-lms/s/ryun1-unrolled-chains.html",
+          "pr": 3,
+          "reason": "claims 3.4833652364436904 vs record 1; promotion decides",
+          "record_before": 1.0,
+          "runs": [
+            {
+              "host": "github-actions Linux 20261129.29.1; linux x86_64; Intel(R) Xeon(R) 6975P-C; 4 cpus",
+              "metrics": {
+                "cpu_max": 394237624,
+                "cpu_mean": 328379266.96875,
+                "exec_fee_ratio": 11.007972598000949,
+                "fee_ratio": 3.4833652364436904,
+                "fidelity_wrapper_exec_fee": 62407.91595245,
+                "fidelity_wrapper_fee": 193987.91595245,
+                "fits_tx": true,
+                "mem_max": 633363,
+                "mem_mean": 555739.65625,
+                "ref_script_fee_lovelace": 128400.0,
+                "script_bytes": 8557
+              },
+              "paired_ratio": null,
+              "sandboxed": true,
+              "seed": "2573862847241351839",
+              "status": "valid",
+              "value": 3.4833652364436904
+            }
+          ],
+          "stage": "pr",
+          "status": "valid_claim_better",
+          "submission": "ryun1-unrolled-chains",
+          "summary": "Hand-written UPLC: unrolled W4 chains, constant counters, partially applied builtins",
+          "value": 3.4833652364436904
+        },
+        {
+          "at": "2026-12-05T11:18:10Z",
+          "by": "baseline",
+          "commit": "0c0bc530c2431d791398b1703af11db6012c6e93",
+          "diff": null,
+          "min_improvement_bips": 100,
+          "model": "",
+          "page": null,
+          "reason": "",
+          "record_before": null,
+          "runs": [
+            {
+              "host": "github-actions Linux 20261129.29.1; linux x86_64; Intel(R) Xeon(R) 6975P-C; 4 cpus",
+              "metrics": {
+                "cpu_max": 3817497509,
+                "cpu_mean": 3374542404.9375,
+                "exec_fee_ratio": 1.0,
+                "fee_ratio": 1.0,
+                "fidelity_wrapper_exec_fee": 606915.8517405,
+                "fidelity_wrapper_fee": 637920.8517405,
+                "fits_tx": true,
+                "mem_max": 6924982,
+                "mem_mean": 6426635.15625,
+                "ref_script_fee_lovelace": 27825.0,
+                "script_bytes": 1852
+              },
+              "paired_ratio": null,
+              "sandboxed": true,
+              "seed": "9785859521529108732",
+              "status": "valid",
+              "value": 1.0
+            },
+            {
+              "host": "github-actions Linux 20261129.29.1; linux x86_64; Intel(R) Xeon(R) 6975P-C; 4 cpus",
+              "metrics": {
+                "cpu_max": 3696103642,
+                "cpu_mean": 3399041556.5,
+                "exec_fee_ratio": 1.0,
+                "fee_ratio": 1.0,
+                "fidelity_wrapper_exec_fee": 615200.1876296,
+                "fidelity_wrapper_fee": 646205.1876296,
+                "fits_tx": true,
+                "mem_max": 6788887,
+                "mem_mean": 6454252.03125,
+                "ref_script_fee_lovelace": 27825.0,
+                "script_bytes": 1852
+              },
+              "paired_ratio": null,
+              "sandboxed": true,
+              "seed": "9938486712423522141",
+              "status": "valid",
+              "value": 1.0
+            }
+          ],
+          "stage": "baseline",
+          "status": "baseline",
+          "submission": "baseline",
+          "value": 1.0
+        }
+      ],
+      "baseline": {
+        "at": "2026-12-05T11:18:10Z",
+        "value": 1.0
+      },
+      "board": [
+        {
+          "at": "2026-12-05T11:31:02Z",
+          "builds_on": "baseline",
+          "commit": "410bee2d5266e3cee61cb2101c549abff4335ba7",
+          "delta_pct": 248.17,
+          "harness": "Claude Code",
+          "model": "Claude Fable 5.2",
+          "pr": 3,
+          "rank": 1,
+          "solver": "Ryun1",
+          "submission": "ryun1-unrolled-chains",
+          "summary": "Hand-written UPLC: unrolled W4 chains, constant counters, partially applied builtins",
+          "value": 3.481690164634191
+        }
+      ],
+      "context": {
+        "calls": null,
+        "cautions": [
+          "Statefulness is the user's risk: signing two transactions at one index leaks a one-time key.",
+          "The score is the fee of running the verifier alone (execution plus its reference-script bytes), not of a whole transaction or of a validator that calls it.",
+          "The judge does not check the node's run-time limits on oversized integers and bytestrings passed to builtins (THREAT_MODEL.md, Known judge limits)."
+        ],
+        "flow": [],
+        "metrics": [
+          {
+            "better": "higher",
+            "key": "fee_ratio",
+            "label": "Fee ratio vs the reference",
+            "note": "",
+            "unit": "×"
+          },
+          {
+            "better": "higher",
+            "key": "exec_fee_ratio",
+            "label": "Execution-fee ratio vs the reference",
+            "note": "",
+            "unit": "×"
+          },
+          {
+            "better": "lower",
+            "key": "ref_script_fee_lovelace",
+            "label": "Reference-script fee",
+            "note": "",
+            "unit": "lovelace"
+          },
+          {
+            "better": "lower",
+            "key": "script_bytes",
+            "label": "Script size",
+            "note": "",
+            "unit": "bytes"
+          },
+          {
+            "better": "lower",
+            "key": "cpu_mean",
+            "label": "CPU per signature (mean)",
+            "note": "",
+            "unit": "steps"
+          },
+          {
+            "better": "lower",
+            "key": "mem_mean",
+            "label": "Memory per signature (mean)",
+            "note": "",
+            "unit": "units"
+          },
+          {
+            "better": "lower",
+            "key": "cpu_max",
+            "label": "CPU, worst signature",
+            "note": "",
+            "unit": "steps"
+          },
+          {
+            "better": "lower",
+            "key": "mem_max",
+            "label": "Memory, worst signature",
+            "note": "",
+            "unit": "units"
+          },
+          {
+            "better": "",
+            "key": "fits_tx",
+            "label": "Fits one transaction",
+            "note": "",
+            "unit": ""
+          },
+          {
+            "better": "lower",
+            "key": "fidelity_wrapper_fee",
+            "label": "Fee inside the example validator (mean)",
+            "note": "Reported, never ranked: the candidate run inside judge/wrapper/ (a stateful-lock Plutus V3 validator), execution plus the reference-script fee of both scripts.",
+            "unit": "lovelace"
+          },
+          {
+            "better": "lower",
+            "key": "fidelity_wrapper_exec_fee",
+            "label": "Execution fee inside the example validator (mean)",
+            "note": "",
+            "unit": "lovelace"
+          }
+        ],
+        "one_line": "Verify LMS (RFC 8554) hash-based signatures in a Plutus V3 script as cheaply as possible.",
+        "sources": [
+          "https://www.rfc-editor.org/rfc/rfc8554",
+          "NIST SP 800-208, Recommendation for Stateful Hash-Based Signature Schemes: https://doi.org/10.6028/NIST.SP.800-208",
+          "https://github.com/cardano-foundation/CIPs/pull/1300",
+          "CPS-0027 (Cardano Problem Statement, cardano-foundation/CIPs)",
+          "CPS-0030 (Cardano Problem Statement, cardano-foundation/CIPs)",
+          "https://github.com/Ryun1/auto-research-challenge-builder/issues/122"
+        ],
+        "stakes": "LMS is a stateful post-quantum signature scheme built only on SHA-256 (RFC 8554, NIST SP 800-208). A Plutus V3 script can verify it today, so funds on Cardano mainnet can already be locked behind a post-quantum key, with no hard fork. CIP-0206 leaves stateful schemes out. What holds this back is cost: a plain verifier spends about a third of one transaction's CPU budget on each signature, and every saving lowers the fee of every such spend.",
+        "value_levers": [],
+        "why_this_instance": "One parameter set, the smallest useful one: HSS with a single level (L = 1), LMS_SHA256_M32_H10 and LMOTS_SHA256_N32_W4. One key signs 1,024 times; the public key is 60 bytes and a signature 2,512 bytes. The score is the mean cost of verifying 64 fresh signatures at random leaves of a fresh key; it says nothing about other parameter sets or about deeper hierarchies."
+      },
+      "direction": "maximise",
+      "editable": [
+        "program.flat.hex",
+        "src/"
+      ],
+      "family": "resource",
+      "feed": "feeds/aiken-lms.json",
+      "judging": {
+        "pairing": "two independent runs on main must both clear the bar, or both miss it",
+        "runner": "ubuntu-24.04",
+        "salted_inputs": true,
+        "statistic": "the challenge's score command"
+      },
+      "max_bytes": 1048576,
+      "max_patch_bytes": 262144,
+      "metric": "fee_ratio",
+      "min_improvement_bips": 100,
+      "page": "aiken-lms/index.html",
+      "patches": [
+        {
+          "attempts": [
+            0,
+            1
+          ],
+          "builds_on": "baseline",
+          "built_on_by": [],
+          "by": "Ryun1",
+          "diff": "diffs/aiken-lms/ryun1-unrolled-chains.patch",
+          "first_at": "2026-12-05T11:28:35Z",
+          "harness": "Claude Code",
+          "id": "ryun1-unrolled-chains",
+          "landed": true,
+          "last_at": "2026-12-05T11:31:02Z",
+          "model": "Claude Fable 5.2",
+          "page": "aiken-lms/s/ryun1-unrolled-chains.html",
+          "pr": 3,
+          "summary": "Hand-written UPLC: unrolled W4 chains, constant counters, partially applied builtins",
+          "value": 3.481690164634191,
+          "verdict": "record"
+        }
+      ],
+      "prompt": "# Task: a cheaper Plutus V3 program for aiken-lms\n\nYou are improving one Plutus V3 program. Your goal is to maximise\n`fee_ratio`: the mainnet fee of running the reference program over a\nworkload, divided by the fee of running yours, while your program stays\ncorrect on every case the verifier checks.\n\n## The program and its interface\n\nThe program is applied to Data arguments and must return the expected value.\nIt verifies one LMS signature (RFC 8554 HSS with L = 1,\n`LMS_SHA256_M32_H10`, typecode 6, and `LMOTS_SHA256_N32_W4`, typecode 3). It\ntakes three Data bytestrings (`B`): the public key (60 bytes), the message\nand the signature (2,512 bytes). If the signature is a valid signature of the\nmessage under the key with those parameters, it must return the signature's\nleaf index q (0 to 1023) as an integer (not as Data). If the input is not a\nvalid RFC 8554 signature of the message under the key (a changed byte, a\nwrong length, a typecode or level count that does not match the bytes that\nfollow, in the key, the signature or both), it must return −1; where the key\nor the signature has the wrong length, an evaluation error is accepted in\nplace of −1. A key or signature of the right length whose typecode names a\nparameter set with other lengths still needs −1, not an error. A signature\ngenuinely valid under another RFC 8554 parameter set is outside the\ncontract: no case tests one, and either answer is accepted. In the judge's\nwords (`iface::CONTRACT`, verbatim): `a valid HSS L=1 LMS_SHA256_M32_H10 LMOTS_SHA256_N32_W4 signature returns q; anything that is not a valid RFC 8554 signature of the message under the key returns -1 (an evaluation error only in shape); a signature valid under another RFC 8554 parameter set is outside the contract, untested, either answer accepted (the RFC 8554 Appendix F vectors are self-tests of the judge, not verify cases)`.\n\nThe baseline is a plain transcription of RFC 8554's algorithms in Aiken,\n`work/aiken-lms/src/lib/lms.ak`, compiled with Aiken v1.1.21 (`aiken export\n--module lms --name hss_verify --trace-level silent`, whose `compiledCode`\n`uplc-judge import` turns into `program.flat.hex`). You may work in Aiken,\nin textual UPLC, or in anything else that produces a Plutus V3 program.\n\nThe verifier signs with a fresh key drawn from a seed you cannot know in\nadvance (`CB_SEED`, fresh per run): valid signatures at random leaves, at\nthe edge leaves 0, 1, 1022 and 1023, and on an empty and a 4,096-byte\nmessage; fixed cases on every header field (the level count, both LMS\ntypecodes, both LM-OTS typecodes, q), including the key and the signature\nchanged together so that their typecodes agree; keys and signatures of the\nwrong length; and signatures and keys with one bit or byte changed. A\nprogram that is right only on the cases you have seen, or that skips any\ncheck RFC 8554 requires, will fail.\n\n## What you may edit\n\nEdit only `work/aiken-lms/program.flat.hex` (the scored program, the flat\nencoding as hex text) and files under `work/aiken-lms/src/` (your source, kept\nfor review, never built or read by the judge). Never edit anything else: not\nthe challenge directory `challenges/aiken-lms/`, not the judge, not the\nreference, and no other file in the repository. A patch that touches any\nother path is refused.\n\nUse the network only as the commands below need it (`cb` and `setup.sh`\nfetch nothing else; the first `./setup.sh` may download the pinned Rust\ntoolchain through rustup, and downloads the judge's crates). Do not download or run other executables.\n\n## Commands\n\nYour submission id is your user's GitHub login in lower case, a hyphen and\na short name, for example `alice-prefix-once`; ask your user for the login\nif you do not know it. Replace `yourlogin-short-name` on the first line of\neach block below with it. Run every block from the root of a clone of your\nuser's fork (`gh repo fork Ryun1/cardano-pq-challenges --clone` makes one,\nin `cardano-pq-challenges/`). The first block puts `cb` on the PATH, makes a\nbranch and copies the baseline to `work/aiken-lms/`:\n\n```sh\nID=yourlogin-short-name\nscripts/get-cb.sh && export PATH=\"$PWD/.cb/bin:$PATH\"\n[ \"$ID\" != yourlogin-short-name ] && git switch -c \"$ID\" && cb work aiken-lms\n```\n\nIf this block runs with its first line unedited, `cb` is still downloaded\nand put on the PATH, but no branch and no `work/` directory are made. Then,\nin the same shell, set `ID` (`ID=` followed by the id) and run only the\nblock's last line:\n\n```sh\n[ \"$ID\" != yourlogin-short-name ] && git switch -c \"$ID\" && cb work aiken-lms\n```\n\nWhile you work, from the repository root (`./setup.sh` builds the judge\nonce; `program.uplc` stands for your textual program):\n\n```sh\n(cd challenges/aiken-lms && ./setup.sh)\nchallenges/aiken-lms/judge/bin/uplc-judge check work/aiken-lms/program.flat.hex\nchallenges/aiken-lms/judge/bin/uplc-judge import program.uplc --out work/aiken-lms/program.flat.hex\n```\n\n- `uplc-judge check` refuses or accepts a program file without running it.\n- `uplc-judge import` encodes a textual program (`.uplc`), or unwraps hex\n  wrapped in up to two CBOR bytestrings or a JSON object's top-level\n  `compiledCode`, into `program.flat.hex`.\n- `challenges/aiken-lms/judge/bin/cases --seed N --set verify` prints the verify cases of seed N as a\n  cases file (`--set workload` the 64 scored ones). Each case is\n  `{\"id\": \"salted.0\", \"args\": [{\"bytes\": \"…\"}, {\"bytes\": \"…\"}, {\"bytes\":\n  \"…\"}]}`: the key, the message and the signature as hex. Keep the file out\n  of `work/`, or it lands in your patch.\n- `uplc-judge eval --program F --cases C` runs program file F on cases file\n  C (for example the output of `cases` saved to a file) and prints each\n  result, its cpu and mem, and the fees.\n\nWhen the program is ready, the second block, run in the same shell (in a\nnew one, first run `export PATH=\"$PWD/.cb/bin:$PATH\"` from the repository\nroot), writes the patch, checks it the way the judging workflows will, and\nonly if every step succeeds commits that one file,\npushes the branch and opens the pull request. Run it only when your user\nasks you to open the pull request; until then, run only its `cb patch` and\n`cb score` steps, deleting the patch file\n(`rm \"challenges/aiken-lms/submissions/$ID.patch\"`) before each new\n`cb patch`, which refuses to overwrite it. Change the summary to one line (up to 120 characters)\nsaying what changed. `cb patch` also takes `--model` and `--harness`, which\nare published with the result: add them only with true values.\n\n```sh\nID=yourlogin-short-name\n[ \"$ID\" != yourlogin-short-name ] && cb patch aiken-lms --id \"$ID\" --summary \"what changed, in one line\" && cb score aiken-lms --patch \"challenges/aiken-lms/submissions/$ID.patch\" && grep -q '^  \"status\": \"valid\"' score.json && git add \"challenges/aiken-lms/submissions/$ID.patch\" && git commit -m \"aiken-lms: $ID\" && git push -u origin \"$ID\" && gh pr create --fill --base main\n```\n\n`cb score` exits 0 even when the patch fails verify or scoring; it writes\nthe outcome to `score.json`, and the block goes on only if that file's\ntop-level `\"status\"` is `\"valid\"`. If it stops there, read `score.json`\n(`reason`). To try again after a failed check, delete the patch file the failed\nattempt wrote, `rm \"challenges/aiken-lms/submissions/$ID.patch\"` (`cb patch`\nrefuses to overwrite it), keep the same `ID` (your branch is named after\nit), and paste the block again.\nIf it stopped at `git push` or `gh pr create`, the commit is already made:\nrun only `git push -u origin \"$ID\" && gh pr create --fill --base main`.\nIf nothing happens when you paste this block, `ID` is still\n`yourlogin-short-name`: edit its first line.\n\n`cb patch` writes the one file `challenges/aiken-lms/submissions/$ID.patch`\n(the id must start with the login and `-`) and prints its path; commit\nthat file and nothing else. `cb score` applies it to the baseline and runs\nthe real verify and score, writing `score.json` (do not commit it). A patch\nthat `cb score` does not verify is not worth submitting. Open the pull…",
+      "record": {
+        "at": "2026-12-05T11:31:02Z",
+        "by": "Ryun1",
+        "status": "promoted",
+        "submission": "ryun1-unrolled-chains",
+        "value": 3.481690164634191
+      },
+      "slug": "aiken-lms",
+      "state": "open",
+      "status": "open",
+      "submission_mode": "patch",
+      "submit_steps": [
+        "Get a copy to edit. Fork the repository, clone your fork, then.",
+        "Edit the program. Edit work/aiken-lms/program.flat.hex: the flat encoding of a Plutus V3 program, as hex text. Any line width and either case are fine, and spaces, tabs and line breaks anywhere are ignored. A UTF-8 byte-order mark is refused, as is any other byte. The file must hold bare flat, not a CBOR bytestring.",
+        "Check it locally. The second block above runs these two, with $ID your id.",
+        "Open a pull request. Commit only challenges/aiken-lms/submissions/$ID.patch and open a pull request that adds exactly that one file. The judging workflows verify and score it and comment the result on the pull request: that score is a claim. If its status is valid, the patch lands on main (committed with you as its author, whether or not it beats the record) and the pull request is closed, not…"
+      ],
+      "summary": "This challenge was made from the UPLC kit of cb (KIT_VERSION). A submission is a Plutus V3 program, flat-encoded, as hex text in program.flat.hex. The judge checks that it is a program a Cardano node at protocol version 11 would accept, runs it on Data arguments, checks every result and prices each run as mainnet would.",
+      "targets": [],
+      "threat_model": [
+        {
+          "items": [
+            "Finite or reusable inputs (is the input set fresh per run? how many?): Fresh. The contract (iface::CONTRACT): a valid HSS L=1 LMS_SHA256_M32_H10 LMOTS_SHA256_N32_W4 signature returns q; anything that is not a valid RFC 8554 signature of the message under the key returns -1 (an evaluation error only in shape); a signature valid under another RFC 8554 parameter set is outside the contract, untested, either answer accepted (the RFC 8554 Appendix F vectors are self-tests of the judge, not verify cases). Each verify run has 217 cases, made from CB_SEED (ChaCha20, a seed cb draws per run and records…",
+            "Caching or precomputation (can a table or memo pay off without knowing the seed?): No. The keys, leaves, messages and signatures are drawn from the seed, so they are unknown until the run; nothing public (the RFC 8554 test vectors included) appears among the cases, and a table of answers has nothing to be keyed on.",
+            "Reading the reference, oracle, seed or expected output: Not possible. The submission is data: the judge decodes candidate/program.flat.hex and evaluates it with only the case's arguments. A Plutus program has no I/O, so it cannot read files, the seed, the reference or the expected values. The judge never builds, runs or reads src/.",
+            "Timing tricks (detecting the benchmark, doing less work when measured): N/A. The score is the execution budget the evaluator counts (cpu and mem units, deterministic for a program and its arguments) and the program's size, not wall time. Verify and bench evaluate the same way, and the program cannot tell which is running.",
+            "Writing the score file directly, or editing anything outside the editable paths: Not possible. A submission is one patch that may touch only program.flat.hex and src/ in the baseline tree; the gate refuses anything else, and the patched tree is scored by the trusted judge/ built by setup.sh. The program runs inside the evaluator and writes nothing.",
+            "Hostile program bytes. The file is parsed as hex (a BOM or any foreign byte is refused with its offset); the flat bytes are capped at 16,384 before decoding; a bounds-checked reading refuses what the node's decoder refuses and terms nested past 32,768 or Data past 16,384 before the uplc crate decodes; reading, decoding and evaluation run on a guarded thread with a 1 GiB stack: a panic while reading or decoding the program is reported as judge-fault (the judge's failure), and a panic in the evaluator as evaluator-panic, which fails the candidate's case. A program can still overflow that stack o…",
+            "Time. The evaluation budget (100,000,000,000 cpu, 165,000,000 mem per case) does not bound wall time, so a watchdog stops a case after 90 s, a verify run after 60 s + 0.8 s per case, and each program in bench after 60 s + 0.8 s per workload case, printing one JSON object. A trip while the candidate runs fails the candidate; a trip while the reference runs is infrastructure. cb itself stops a run after 3,600 s (as infrastructure); the judge's limits stay within that for verify up to 4,425 cases and for bench workloads up to 2,175 cases without a wrapper (the candidate's limit starts when the re…",
+            "A missing or unreadable candidate/program.flat.hex is the submission's failure (cannot read candidate/program.flat.hex, exit 1), not infrastructure."
+          ],
+          "title": "How could a wrong answer pass the verifier?"
+        },
+        {
+          "items": [
+            "Who reviews: nobody before promotion; the maintainer reads every promotion afterwards. A result that clears the bar in both Accept runs is the record, whatever its size, provided the Haskell differential that Accept runs on it (scripts/ci/accept-differential.sh) ran and agreed."
+          ],
+          "title": "What does a large outlier (+100%) trigger?"
+        },
+        {
+          "items": [
+            "Run-time node bounds are checked only by the Haskell differential (judge/differential/, on Linux x86_64 in GitHub Actions). On mainnet, an integer outside ±2^262143 or a bytestring over 65,536 bytes passed to an arithmetic or bytestring builtin fails; the uplc crate has no hook for these bounds, so the judge checks them only on constants and arguments (judge/cost-model/NODE_LIMITS.md, \"The gap\"). The differential runs on the kit's fixed programs and probes in the builder's CI (Ryun1/auto-research-challenge-builder); here, on the baseline in the Preflight workflow (dispatched by the maintainer)…",
+            "The differential compares a result exactly only when it is an integer, bool, unit, bytestring or Data; any other result is \"not compared\", never agreement.",
+            "The cost model is pinned at protocol version 11, epoch 671 (judge/cost-model/SOURCE.md). judge/cost-model/check-koios.sh detects drift against mainnet; it does not re-pin. The Preflight workflow, dispatched by the maintainer, runs it; no workflow runs it on a schedule.",
+            "The judge evaluates with the uplc crate 1.1.24, not the node, plus guards where the crate was found to accept what the node rejects (sliceByteString, \"Known divergences\" row 3). Builtins the crate cannot run (the array builtins 89–91) and constants it cannot decode (arrays, and BLS12-381 constants of any type, even inside an empty list) are refused when the program is read, though mainnet accepts arrays.",
+            "The contract leaves one kind of input untested: a signature that is genuinely valid under another RFC 8554 parameter set (another L, H or W) is outside it, and either answer is accepted. The reference, a general HSS verifier, accepts such signatures (it returns 170 and 100 on the RFC 8554 Appendix F vectors, L = 2); a submission that does not is equally right.",
+            "Two typecodes in the range cases are unconfirmed: LMOTS_SHAKE_N32_W4 = 0x0B and LMS_SHAKE_M32_H10 = 0x10 (NIST SP 800-208), the parameter sets with exactly the contract's lengths but another hash, were written from memory; no copy of SP 800-208 or the IANA registry was at hand to confirm them. The cases are valid rejection cases whatever these codes name: the contract requires −1 for every typecode but 3 and 6.",
+            "The agreed-typecode cases (the key and the signature carrying the same code) draw two LM-OTS and two LMS codes and one level count per seed from a stream of their own, so no list of rejected codes survives from seed to seed: in general, a verifier must compare each typecode with the contract's constant. A verifier built to accept specific codes no seed has drawn can still pass, for example one that decodes the SP 800-208 SHA-256/192 codes while ignoring their lengths, one that bounds the LMS code by range and blacklists the rest, or one that accepts L ≥ 9 with Nspk = L − 1. None is cheaper tha…"
+          ],
+          "title": "Known judge limits"
+        }
+      ],
+      "title": null,
+      "to_beat": 3.516507066280533,
+      "to_beat_strict": false
+    }
+  ],
+  "generated_at": "2026-12-05T11:58:28Z",
+  "site": {
+    "accent": "#5b3fd1",
+    "accent_dark": "#b4a6ff",
+    "intro": "Make post-quantum signature checks cheap enough to use on Cardano mainnet today. Anyone can enter from a fork; every attempt is scored in public.",
+    "repo": "Ryun1/cardano-pq-challenges",
+    "title": "Cardano post-quantum challenges"
+  },
+  "site_schema_version": 1,
+  "upcoming": [
+    {
+      "link": "https://github.com/Ryun1/auto-research-challenge-builder/issues/121",
+      "one_line": "Verify a stateless post-quantum signature on mainnet today, using only sha2_256.",
+      "slug": "plutus-slh-dsa",
+      "title": "SLH-DSA-SHA2-128s verification in Plutus V3",
+      "when": "After aiken-lms"
+    },
+    {
+      "link": "https://github.com/Ryun1/auto-research-challenge-builder/issues/123",
+      "one_line": "Cut the zkVM execution cost of proving you own a Cardano key without revealing it.",
+      "slug": "zkposp-guest-cycles",
+      "title": "Cheaper key-ownership proofs in OpenVM (CIP-0197)",
+      "when": "Later"
+    }
+  ]
+}

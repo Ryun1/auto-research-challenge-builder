@@ -1,7 +1,7 @@
 # The status site
 
 `cb feed` writes the machine-readable feeds and a static status site beside
-them: a hub, one page per challenge and one page per submission. The output is
+them: a hub and one page per challenge, with each submission's raw patch. The output is
 plain files. It needs no build step other than `cb feed`, no server code and
 nothing from another origin, and it works when served from a sub-path such as
 `https://<owner>.github.io/<repo>/`.
@@ -37,6 +37,9 @@ For the test fixture (one patch-mode challenge, `aiken-lms`), the output is:
   agent.md                       the brief for coding agents: every challenge
   challenges.json                the data the pages are rendered from
   state.json                     a placeholder (see below)
+  people/index.html              People: everyone who has entered, and the record holders
+  how/index.html                 How it works: how entries are scored, and why it is safe
+  join/index.html                Bring your agent: a card and agent prompt per open challenge
   assets/
     style.css                    the whole visual system
     accent.css                   the accent colours from site.toml
@@ -49,10 +52,6 @@ For the test fixture (one patch-mode challenge, `aiken-lms`), the output is:
   aiken-lms/
     index.html                   the challenge page
     agent.md                     the challenge's brief
-    s/
-      alice-unrolled.html        one page per submission
-      bob-constant.html
-      ...
   diffs/
     aiken-lms/
       alice-unrolled.patch       the raw patch of each submission that has one
@@ -85,11 +84,13 @@ The rules behind that tree:
   `<slug>/agent.md` when its slug is page-safe (it passes
   `challenge::is_slug`) and is not `assets`, `feeds` or `diffs`. Otherwise it
   stays in `challenges.json` with no page, and stderr says why.
-- **Submission pages.** `<slug>/s/<key>.html`. In patch mode the key is the
-  submission id (lower-case letters, digits and hyphens, 3 to 63 characters,
-  never `baseline`). In place it is the full 40-character commit. The
-  baseline has no page. A research challenge has no submission pages: its page
-  draws each submission in a panel.
+- **No submission pages.** A submission has no page of its own. Its raw patch
+  stays at `diffs/<slug>/<key>.patch` (see "Diffs"), named by the `diff` of its
+  rows in `challenges.json`; the challenge page links each record's raw patch
+  (from that `diff`, only when it is there), and a research challenge's page
+  draws each submission in a panel. Sites built
+  before `site_schema_version` 2 wrote `<slug>/s/<key>.html`; each build
+  rewrites the challenge's directory whole, so those URLs now get `404.html`.
 - **Diffs.** `diffs/<slug>/<key>.patch`.
   - In place: the change a promoted or record-claiming commit made to the
     editable paths, from the git history the site is built in. A commit that is
@@ -104,8 +105,8 @@ The rules behind that tree:
     takes the file of that id: see "What is public"). Nothing is read from
     git's object store: a patch that never
     landed, or that landed and was later removed (a rejected patch is deleted
-    from `main`), has no diff file, no `diff` path in `challenges.json` and no
-    diff on its page, even when its blob is still in the repository. Its
+    from `main`), has no diff file and no `diff` path in `challenges.json`,
+    even when its blob is still in the repository. Its
     summary, verdict and values stay public.
   - Research: for a `builds-on` submission, the change from its parent's
     directory to its own.
@@ -119,13 +120,39 @@ The rules behind that tree:
   is true; nothing else does.
 
 Each build rewrites `diffs/` whole and each listed or upcoming challenge's
-directory whole, so a page or diff whose row left the results goes too. It also
+directory whole, so a diff whose row left the results goes too. It also
 deletes `assets/app.js`, the script of the old single-page site.
 
-`challenges.json` holds `site_schema_version` (1), `generated_at`, `site` (the
+`challenges.json` holds `site_schema_version` (2), `generated_at`, `site` (the
 title, intro, accents and, only when `public_repo` is true, `repo`),
 `upcoming`, `activity` (the hub's 15 most recent attempts) and `challenges`.
-Changes to it and to the feeds are additions only.
+Changes to the feeds are additions only, and so, from version 2 on, are changes
+to `challenges.json`: a field is removed or changes meaning only with a new
+`site_schema_version`. Version 2 removed
+the `page` of each attempt, patch and activity row (no submission has a page),
+and added to each challenge:
+
+- `patch_mode`: whether submissions are patch files (`false` in place and for a
+  research challenge).
+- `rules_file`: whether `challenges/<slug>/RULES.md` is a file (not a link);
+  absent for a research challenge.
+- `display`: the display fields of `context.toml` that are set (`name`,
+  `title`, `headline`, `params`, `plain`, `diagram`, `diagram_title`,
+  `diagram_caption`, `rules`; see "Display fields in `context.toml`").
+  `name` falls back to the slug, `title` to the challenge's title (from
+  `candidates/` or the README, else the slug), and `headline` to `one_line`;
+  the others are left out when not set. The whole parsed `context` is published too: the How it works page
+  reads its `scoring`, `checks`, `judge_note` and `cautions` from there.
+- `cost`: `{"unit", "per", "was", "now"}` from `[cost]`, or `null` without it.
+  `was` is `[cost].baseline`; `now` is `baseline ÷` the record's score. With no
+  record yet `now` equals `was`; a record whose score is not a finite number
+  above 0 has `now: null`. A research challenge's is `null`.
+- `budget`: one `{"key", "label", "limit", "started", "now"}` per `[[budget]]`
+  entry, in order: `started` is the mean of the metric over the baseline
+  entry's runs, and `now` the mean over the current record's runs (the
+  baseline's while nothing has beaten it). A value is `null` when the runs do
+  not carry the metric. `[]` without `[[budget]]`, and for a research
+  challenge.
 
 ## `site.toml`
 
@@ -151,37 +178,42 @@ Lengths are counted in characters.
 | `intro` | At most 600 characters. | none |
 | `repo` | `owner/name` on GitHub: owner 1 to 39 of `A-Z a-z 0-9 -`, name 1 to 100 of `A-Z a-z 0-9 . _ -`. | none |
 | `public_repo` | `true` or `false`. | `true` |
-| `accent` | `#rrggbb` (either case; stored lower-case), at least 4.5:1 against the light paper `#F5F6F8` and the light surface `#FFFFFF`. | `#0f6b7a` |
-| `accent_dark` | `#rrggbb`, at least 4.5:1 against the dark paper `#161A21` and the dark surface `#1D222B`. | `#5cc3d1` |
+| `accent` | `#rrggbb` (either case; stored lower-case), at least 4.5:1 against the light paper `#F7F7F5` and the light surface `#FFFFFF`. | `#0f6b7a` |
+| `accent_dark` | `#rrggbb`, at least 4.5:1 against the dark paper `#0E1016` and the dark surface `#161922`. | `#5cc3d1` |
 | `setup` | At most 4 lines, each not blank, at most 120 characters, no control characters, and no `#`, `<` or `>` (each line is pasted into a shell). | none |
+| `headline` | Not blank; at most 120 characters; no control, bidi or zero-width character. | the hub's default headline |
+| `wordmark` | Not blank; at most 4 lines of at most 60 columns, of printable ASCII, `·` (U+00B7), `×` (U+00D7), arrows (U+2190–U+21FF), box drawing (U+2500–U+257F), blocks (U+2580–U+259F) and geometric shapes (U+25A0–U+25FF, such as `●`). | the site title, as plain text |
+| `join` | A relative path `scripts/<name>.sh`, the name of `a-z 0-9 _ -`. | none: the setup lines and `cb work` |
 | `[[upcoming]]` | At most 8 entries. | none |
 | `[[upcoming]]` `slug` | Required: lower-case letters, digits and `-`, 3 to 63 characters, starting with a letter or digit. | |
 | `[[upcoming]]` `title` | Required; not blank; at most 120 characters. | |
 | `[[upcoming]]` `one_line` | Required; not blank; at most 200 characters. | |
-| `[[upcoming]]` `when` | Free text such as `After aiken-lms`; at most 80 characters. | empty: the hub says only `Not open yet.` |
+| `[[upcoming]]` `when` | Free text such as `After aiken-lms`; at most 80 characters. | empty: the hub's pill says `Not open yet` |
 | `[[upcoming]]` `link` | A `https://github.com/` URL of at most 200 characters with no whitespace, control or invisible character and none of `" < > \`. | no link |
 
 What each key does:
 
-- `title`: the header of every page, the end of every `<title>`
-  (`<page>: <title>`; the hub's is the title alone), the hub's heading and the
+- `title`: the brand in the header of every page, the end of every `<title>`
+  (`<page>: <title>`; the hub's is the title alone) and the
   heading of `agent.md`.
-- `intro`: the paragraph under the hub's heading, the
+- `intro`: the paragraph under the hub's headline, the
   `<meta name="description">` of every page that has no summary of its own (the
   hub, `404.html`, a challenge without a README summary), and the second
   paragraph of `agent.md`.
-- `repo`: with `public_repo` true, the first line of a patch-mode challenge's
-  Enter commands, on the page and in its brief
-  (`gh repo fork <repo> --clone && cd <name>`). With `public_repo` false `cb`
-  names the repository nowhere: there is no fork line, and the Enter box and the
-  brief say "The repository is private: entry is by invitation, and invited
+- `repo`: with `public_repo` true, the fork and `cd` lines of a patch-mode
+  challenge's generated agent prompt (`gh repo fork <repo> --clone`, then
+  `cd <name>`), and the same two commands named above its "By hand" commands,
+  on the page and in its brief. With `public_repo` false `cb` names the
+  repository nowhere: there is no fork line, and the prompt, the Enter box and
+  the brief say "The repository is private: entry is by invitation, and invited
   participants get access to it." instead. Files the maintainer wrote
   (`PROMPT.md`, `SUBMITTING.md`, the README, `context.toml`, `site.toml`'s
   `setup` and links) are published as written: if they name the repository, so
   does the site.
 - `public_repo`: with `repo` set and `public_repo` true, the pages link to the
-  repository: the footer's Repository link, the "Open pull requests on GitHub"
-  link, pull-request and commit links on submission pages, and the link to the
+  repository: the footer's Licence (its `LICENSE` on `main`) and Repository
+  links, the "Open pull requests on GitHub"
+  link, pull-request and commit links, and the link to the
   full threat model. `challenges.json` then carries `site.repo` (`null` when
   `public_repo` is false), and the
   challenge page lists the open pull requests from `state.json`. Set it to
@@ -192,9 +224,21 @@ What each key does:
   numbers each inside fixed CSS; no string from `site.toml` reaches a style
   sheet.
 - `setup`: commands a participant runs after forking and before `cb work`, one
-  per line, in a patch-mode challenge's Enter commands (page and brief).
-- `[[upcoming]]`: the hub's Upcoming section, each with "Not open yet." and
-  its `when`. The title is linked to `link` when it has one. An entry whose slug
+  per line, in a patch-mode challenge's generated prompt and "By hand" commands
+  (page and brief) when there is no `join`.
+- `headline`: the hub's headline, in place of the default "Make Cardano
+  quantum-safe, one cheaper check at a time."
+- `wordmark`: the text art in the footer of every page, in place of the site
+  title. It is shown as text, hidden from screen readers.
+- `join`: the repository's join script. With it, a patch-mode challenge's
+  generated agent prompt and "By hand" commands run `<join> <slug>`, then
+  `source .cb/env` (the script runs as a child process, so the pinned `cb` it
+  writes to `.cb/env` is not on the shell's `PATH` until then); without it,
+  they use the `setup` lines and `cb work`. `cb` does not check that the
+  script exists.
+- `[[upcoming]]`: greyed rows at the end of the hub's challenges table, each
+  with its `when` (or "Not open yet") and a "Design ↗" link to `link` when it
+  has one; and the menu's greyed items. An entry whose slug
   is already a listed challenge is dropped, with
   `site.toml: upcoming <slug> is already listed` on stderr.
 
@@ -249,14 +293,12 @@ At most 12 entries. A broken entry makes the whole `context.toml` fail to load:
 preflight fails on it, and the site leaves the challenge's context off its page
 with `site: <slug>: no context section: …` on stderr.
 
-With labels, the challenge page's Measured table has one row per entry, in the
-order given: the label and unit, the value on the baseline and on the record
-(the mean over that entry's runs; `yes`, `no` or `mixed` for a yes/no value), the
-change, and which way is better. The change is signed so that `+` is better, and
-only when `better` is `higher` or `lower`; any other metric shows `–`. A key no
-run carries shows `–`. Without labels, the page shows the record's (else the
-baseline's) first run's raw keys and values in a collapsed table, "All measured
-values".
+The challenge page shows the label of the challenge's own metric (`metric`)
+under its score ("Fee ratio vs the reference, higher is better"); without one,
+the key. The other labels are published in `challenges.json` with the rest of
+the context; no page shows a table of them (the challenge page's Measured table
+was dropped in the redesign: the values stay in `challenges.json` and
+`results.jsonl`).
 
 The `aiken-lms` fixture's table:
 
@@ -277,123 +319,309 @@ The `aiken-lms` fixture's table:
 preflight fails and that `cb`'s site drops the context section. Add the table
 only once the `cb` your workflows install has this support.
 
+## Display fields in `context.toml`
+
+These optional keys give the redesigned pages their copy. A challenge without
+them renders with the fallbacks in the table.
+
+Unlike the rest of `context.toml`, a display field whose value breaks its rule
+(a length, a count, a character, a number that is not finite and above 0, a
+given but blank string) does not fail the file. It is left out, as if absent,
+and `cb feed` prints one line for it,
+`site: <slug>: <field…>: <problem>; <field> left out`. The rest of the
+context, the other display fields included, is kept. A table such as `[cost]`
+or `[[budget]]` is left out whole when any of its values breaks a rule.
+Preflight does not warn about these.
+
+A display field of the wrong shape still fails the whole file, as it does
+today: an unknown key (in the file or in one of these tables), a required key
+missing from a table (such as `[cost]` without `per`), or a value of the wrong
+type (such as `baseline = "643118"`, `cases = -1` or `plain = "text"`).
+Preflight fails on it, and the site leaves the challenge's context off its
+page, as described under `[[metrics]]`.
+
+Every string refuses control, bidi and zero-width characters (as `state.json`
+values do). Only `diagram` and `agent_prompt` may hold line breaks. Lengths are
+in characters. A string that is given must not be blank (only spaces or line
+breaks): it would hide the fallback. A list item must not be blank.
+
+| Key | Rule | Fallback |
+|---|---|---|
+| `name` | At most 60 characters. | the slug |
+| `title` | At most 120 characters. | the challenge's title as the pages show it today |
+| `headline` | At most 120 characters. | `one_line` |
+| `params` | At most 60 characters, e.g. `RFC 8554 · SHA-256 · H10 · W4`. | none |
+| `plain` | 1 to 4 paragraphs, each at most 600 characters. | none |
+| `diagram` | At most 12 lines of at most 48 columns, of printable ASCII, `·` (U+00B7), `×` (U+00D7), arrows (U+2190–U+21FF), box drawing (U+2500–U+257F), blocks (U+2580–U+259F) and geometric shapes (U+25A0–U+25FF, such as `●`). | no diagram |
+| `diagram_title` | At most 60 characters. | none |
+| `diagram_caption` | At most 200 characters. | none |
+| `rules` | At most 6 items, each at most 200 characters. | none |
+| `agent_prompt` | At most 2000 characters; line breaks allowed. | the generated prompt |
+| `judge_note` | At most 1500 characters. | none |
+| `[cost]` | Turns the score into a cost per check. | no cost shown |
+| `[cost]` `baseline` | Required: a finite number above 0, the baseline's cost per `per` in `unit`, as the README states it. | |
+| `[cost]` `unit` | Required; not blank; at most 40 characters. `lovelace` is shown as ada. | |
+| `[cost]` `per` | Required; not blank; at most 60 characters, e.g. `signature check`. | |
+| `[[budget]]` | At most 8 entries: the bars of "Room left in a transaction". | no budget card |
+| `[[budget]]` `key` | Required: a metric key, `[a-z][a-z0-9_]{0,39}`, not used twice. | |
+| `[[budget]]` `label` | Required; not blank; at most 60 characters. | |
+| `[[budget]]` `limit` | Required: a finite number above 0, in the metric's unit. | |
+| `[scoring]` | How the score is worked out. | none |
+| `[scoring]` `formula` | Required; not blank; at most 200 characters. | |
+| `[scoring]` `explain` | At most 12 paragraphs, each at most 1500 characters. | none |
+| `[[checks]]` | At most 8 entries: the test-group table. | none |
+| `[[checks]]` `group` | Required; not blank; at most 200 characters. | |
+| `[[checks]]` `cases` | Required: a whole number, 0 or more. | |
+| `[[checks]]` `catches` | At most 200 characters. | empty |
+
+The cost now is `baseline ÷` the record's score, since `fee_ratio` is the
+baseline fee over the candidate fee. Because `baseline` is above 0 and
+finite, it never shows as `inf` or `NaN`.
+
+**Warning.** As with `[[metrics]]`, a `cb` built before these keys were added
+refuses a `context.toml` that has any of them. Add them only once the `cb` your
+workflows install has this support.
+
 ## The pages
+
+Every page has the same header and footer; `404.html` differs only in the
+menu (see below).
+
+**Header.** A sticky bar: the site title (`a.brand`, a link to the hub), then
+`nav.top` with the **Challenges** menu, People (`people/index.html`) and How it
+works (`how/index.html`), then the "Bring your agent" button
+(`join/index.html`) and the theme button. The menu is a `<details
+class="menu">`: its `<summary>` says "Challenges", and its panel lists, under
+the label "Open now" (`p.mgroup`), each
+open or pending challenge of `challenges.json`, in its order and of any mode
+(`a.mi`: the `display.name`, the `display.headline`, and with a `[cost]` in
+lovelace the cost per check now in ada; one without a page to link is left
+out), then under "Coming up" each upcoming challenge of
+`site.toml` that is not also listed (`div.mi.soon`, greyed out: its title and
+when it opens, or its one line when that is empty); a group with no items has
+no label. Then "All challenges →"
+to the hub. The header has no breadcrumb: the menu and the brand take you
+anywhere a trail would (a challenge page's hero has its own one-step link back
+to the hub). On a screen 720 px wide or less the nav wraps onto its own row
+and the open menu is a full-width list in the header that scrolls when it is
+taller than the window.
+
+**Footer.** `site.toml`'s `wordmark` as text art (`pre.footart`,
+`aria-hidden`: the header's brand already names the site), or without one the
+site title as plain text (`p.foottitle`); then, when the repository is public,
+the Licence and Repository links, the "Data: challenges.json" link and the
+build time.
+
+A challenge whose slug is `people`, `how` or
+`join` (or `assets`, `feeds`, `diffs`) gets no page.
+
+`404.html` differs only in the menu: it has a plain Challenges link to the hub
+in its place. Its links (header and footer alike) are absolute, under
+`--base-url`, as everything on that page is.
 
 ### The hub
 
-`index.html`: the title and intro, "How entering works", the open challenges
-(each with its record or baseline and the bar), the upcoming ones from
-`site.toml`, the closed ones, and the recent activity. The hub has no
-breadcrumb: a trail of one item would only repeat its title.
+`index.html`, in this order:
 
-With no record yet, a challenge's line says what the first record needs: "No
-record yet: the first record needs ≥ 1.0100, 1% past the baseline." (without
-the step when there is none; "No record yet." with no baseline either). The
-challenge page says the same under its bar, and its step row reads "1% past the
-baseline" until there is a record.
+1. **Hero.** `site.toml`'s `headline` (else "Make Cardano quantum-safe, one
+   cheaper check at a time."), its `intro`, and two buttons: "Bring your agent →"
+   (`join/index.html`) and "See the open challenge" (its page; "See the
+   challenge" when it is only pending; "See the challenges", to the table, when more than one is open or pending; none when
+   nothing is). Beside them the "pq" shield over a wire mesh, and a terminal
+   typing `cb score <slug>` for the first open challenge that is not research: its record's value,
+   and with a `[cost]` in lovelace the cost per check and how many times cheaper
+   that is than the baseline, with `♛` when someone holds the record; the
+   baseline's value and cost when no one does. The terminal is titled
+   `~/<repo name>` (`~` for a private repository) and holds only site text,
+   the slug and numbers `cb` formats, never a login. With no open challenge
+   but research there is no terminal.
+2. **Five steps**: "Pick a challenge", "Bring your agent", "Score it locally",
+   "Open a PR", "♛ Take the crown". "Open a PR" says CI scores it again "on
+   fresh inputs" only when there is an open or pending challenge that is not
+   research and every such one salts its inputs (`judging.salted_inputs` not
+   false).
+3. **Challenges**: a table of every listed challenge in `challenges.json` order
+   (pill Open, Opening or Closed), then the upcoming ones greyed (`tr.soon`,
+   with their `when` and a "Design ↗" link). Columns: the challenge
+   (`display.name`, else the slug, linked to its page, `display.headline`, then `♛ <login>` when
+   someone holds the record, or "No one has beaten the starting program yet"
+   for an open challenge with only its baseline); the cost per check now in ada
+   and "was" the baseline's, for a `[cost]` in lovelace only (a cost in another
+   unit, or none, is a dash); how many times cheaper (`was ÷ now`, `1.00×` with
+   only a baseline); the number of people who entered (a `by` that passes the
+   login rule, as on the People page); and a "View →" link. A
+   research challenge has no crown line. With nothing listed or upcoming: "No
+   challenges are open yet."
+4. **Latest activity**: the 15 newest attempts (who, what, challenge, score,
+   when), each with a pill: "♛ New record" (a decision on main that promoted
+   it), "Scored" (a valid pull request), "Landed" (valid on main, not a record),
+   "Refused" (failed checks, or rejected on main); any other outcome reads its word ("Run failed").
+   "Everyone →" links to People. With none: "Quiet so far. Be the first."
+5. **New here?**: two plain sentences, then links to How it works and Bring
+   your agent.
 
-"How entering works" appears when a challenge is open or pending. It lists the
-patch-mode steps when any of them is in patch mode, else the in-place steps
-when any is in place. When the steps shown do not cover every open challenge
-(a research challenge, or an in-place one beside a patch-mode one), it adds
-"Each challenge page says how to enter it."; with no steps to show, that
-sentence is all it says. The steps say "with fresh seeds" only when every open
-challenge they describe salts its inputs (`judging.salted_inputs`); one with
-fixed inputs drops it. With `public_repo` false the first step is not
-"Fork the repository" but "Get access to the repository (it is private: entry
-is by invitation)".
+Costs in ada have three decimals (`0.185 ₳`), or, when that would round to
+`0.000`, three significant figures (`0.000120 ₳`; below one lovelace
+`< 0.000001 ₳`), so a cost above zero never reads `0.000 ₳`. The hub shows no bar to beat: the challenge page does.
 
 ### The challenge page
 
-`<slug>/index.html`, in this order: the bar to beat, with the ruler under it;
-Enter (commands or the steps from `SUBMITTING.md`, the agent prompt from
-`PROMPT.md`, the limits); Progress (the chart); the Leaderboard; Measured (its
-column "Improvement" is the change from the baseline to the record, signed so
-that better is `+`); then every attempt, the Lineage (patch mode), how it is
-judged, "What is checked, and what is not", why it matters, reference points
-and the data links. A closed challenge that never had a run on main says
-"Closed without a result." where the bar would be. A research challenge's page
+`<slug>/index.html` (patch mode and in place), plain language first, in this
+order:
+
+1. **`#hero`**: a breadcrumb back to the hub with `display.title`; the state
+   pill (Open, Opening, Closed) and `display.params`; `display.headline` as the
+   page's one `<h1>` (falling back to `one_line`, then the title); the
+   `display.plain` paragraphs (the README's summary without them); two buttons,
+   "Enter this challenge →" (`#enter`; "See the records" when closed) and "How
+   it works". Beside them, when `context.toml` has a `diagram`, the diagram in a
+   terminal window titled `diagram_title` over a faded, faceted low-poly mesh
+   (seeded from the slug), with `diagram_caption` under it. No diagram, no art.
+2. **`#stands`, "Where it stands"**, its header counting people and records.
+   One sentence: with a record and a `[cost]` in lovelace, "One signature check
+   now costs 0.185 ₳, down from 0.643 ₳. That's 3.48× cheaper than where we
+   started." (`[cost].per` names the unit); with a record and no such cost, the
+   record against the baseline ("The record is 127, +29.83% on the starting
+   program's 181."); with only the baseline, "No one has beaten the starting
+   program yet." (and what one check costs, which is then also the cost it
+   started at); closed, "Closed. …", "Closed. No record was set; the baseline
+   was …" or "Closed without a result."; pending, "The bar is set by the first
+   run on main." Then four stats: Cost per check (now, and "started at"; only
+   with a `[cost]` in lovelace), Score (the record's, else the baseline's, with
+   the metric's label and which way is better), Record holder (`♛ <login>` and
+   since when; "No one yet" with only the baseline: no crown), and To take the
+   crown (the bar, `≥ …`, and the step; while open). A paired challenge adds its
+   note under them. A pending challenge has the sentence only.
+3. **`#progress`**: the chart (below), with the same facts as a sentence.
+4. **`#budget`, "Room left in a transaction"**, only when `[[budget]]` gives an
+   entry with a limit and a value now: per entry, its share of the limit in
+   words ("**Compute** 38% of a transaction (was 39%)"; "under 1%" below a
+   half; no "was" when it reads the same) and a bar of three SVG `rect`s whose
+   widths are attributes out of 1000 (the limit, where it started, now), then
+   a legend.
+5. **`#records`**: every promoted entry, newest first: who (`♛` on the
+   holder) and "with <model>", what they changed (the summary), the score and
+   its cost per check, when, and links to the pull request (public repository
+   only) and the raw patch (`diffs/<slug>/<key>.patch`, when the row's `diff`
+   names one). The first five show; the rest are in a `<details>` "Show all N
+   records". With none, "The starting program still holds. The first valid
+   entry that beats it by 1% takes the crown." Under the records, the open pull
+   requests: a link to them on GitHub, and `enhance.js`'s list from
+   `state.json` (public repository only).
+6. **`#enter`**: for an open or pending patch-mode challenge, the generated
+   agent prompt, "By hand", "The rules, briefly" and links (below, "The Enter
+   section"). In place and research, the Enter box as before: the lead, the
+   `SUBMITTING.md` steps, the `PROMPT.md` text with its Copy button, the agent
+   line and the limits. A closed challenge says "This challenge is closed to new
+   submissions." and nothing else.
+
+Removed from the page in the redesign: the every-attempt table, the Lineage,
+the Measured table, "How it is judged", "What is checked, and what is not",
+"Why it matters" (the plain paragraphs replace it), reference points and the
+data links. The data stays in `challenges.json` and `results.jsonl`. A research challenge's page
 instead holds the map, tree and panel drawn by `research.js`, the submissions
 (the accepted ones, then a "Not accepted" table of every other submission with
 its outcome: failed checks, run failed, or valid and not yet accepted), the
 rules at a glance, the taxonomy, Enter, why it matters, what is checked and
 what is not, reference points and the data links.
 
-In "How it is judged", the Pairing row is the pipeline's rule, not the
-maintainer's text: "A record needs two independent runs on main with fresh
-seeds, and both must clear the bar. If one clears it and the other does not,
-the decision is recorded as a failed run and sets no record." (without "with
-fresh seeds" when the inputs are fixed).
+How an entry is judged (the steps from a pull request to a record, the gate's
+rules, the facts of the measurement) is `cb`'s own fixed text in
+`pages/judging.rs`, which the How it works page shows. Its Pairing fact is the
+pipeline's rule, not the maintainer's text: "A record needs two independent
+runs on main with fresh seeds, and both must clear the bar. If one clears it
+and the other does not, the decision is recorded as a failed run and sets no
+record." (without "with fresh seeds" when the inputs are fixed).
 
-#### The Enter commands
+#### The Enter section
 
-Patch mode. The commands come in two blocks, each with its own Copy button:
-"Set up" and "After editing". Every line pastes into bash and into macOS's
-default interactive zsh as it is: nothing a Copy button copies holds a `#`
-(an interactive zsh does not read it as a comment, so a trailing comment would
-leave `$ID` empty), a `<` or a `>` (redirections). Explanations are prose above
-each block. Above "Set up": `ID` is your GitHub login in lower case, a hyphen
-and a short name for this attempt; change it on the first line. Above "After
-editing": the optional `--model "…"` and `--harness "…"` flags of `cb patch`;
-that the chain stops at the first command that fails, so a failed check opens
-no pull request; and how to try again after a failed check: delete the patch it
-wrote (`rm "challenges/<slug>/submissions/$ID.patch"`), keep the same `ID`, and
-paste the block again. (`cb patch` refuses to overwrite a patch file: "…
-already exists; delete it to write it again, or choose another --id". A new id
-would commit on the old id's branch and push to a branch that does not exist.)
+Patch mode (`pages/prompt.rs`, `pages/challenge.rs`). In order:
 
-Set up:
+1. A lead ("Copy this into Claude Code, Codex or any coding agent…"), the
+   pending note when no baseline has been scored, then the generated agent
+   prompt in a `pre.code` (`#prompt-<slug>`) with its Copy button.
+2. `<details class="byhand">` "By hand": what is needed (git, the GitHub CLI
+   signed in, Rust) and where to run the commands (a clone of your fork, named
+   with `gh repo fork <repo> --clone` and `cd <name>` for a public repository),
+   then the commands in a `pre.code` (`#byhand-<slug>`) with its Copy button,
+   then a sentence on `work/<slug>/`, `cb score` and `cb submit` (which also
+   takes `--model "…"` and `--harness "…"`), and how to make another attempt
+   later (`cb submit <slug> --id <login>-<new-name> --summary "…"`, a new
+   branch from main).
+3. "The rules, briefly": `context.toml`'s `rules` as a list; without any, the
+   limits a submission must stay within (`#limits`, as before).
+4. Links: How it works, and `challenges/<slug>/RULES.md` on GitHub when the
+   repository is public and `cb feed` found that file (a file, not a link:
+   `rules_file` in `challenges.json`).
 
-```sh
-ID=yourlogin-short-name
-gh repo fork <repo> --clone && cd <name>
-<the setup lines from site.toml>
-[ "$ID" != yourlogin-short-name ] && git switch -c "$ID"
-cb work <slug>
+Whether the repository is named is decided in one place, `prompt::where_to_run`
+and the prompt's lines it shares a check with: only a `public_repo` whose
+`repo` is a valid `owner/name` gets the fork and `cd` commands; a private one
+gets the private-repository sentence; any other, "your clone of the
+repository".
+
+The generated prompt is `context.toml`'s `agent_prompt` when set, else:
+
+```
+Join the <slug> challenge on <site title>: <display title>.
+My GitHub login is <your-github-login>.
+
+In a new folder, run:
+  gh repo fork <repo> --clone
+  cd <repo name>
+  <join> <slug>
+  source .cb/env
+
+Read AGENT.md and challenges/<slug>/PROMPT.md; their rules are required.
+Judge every attempt with `cb score <slug>` and tell me the result.
+Open a pull request (`cb submit`) only when I say.
 ```
 
-The fork line is there for a public repository only. An unedited paste makes
-no branch named after the placeholder; `cb work` still runs, which is harmless:
-it only copies the baseline into `work/<slug>/` (which git ignores) and refuses
-to overwrite a non-empty one, so pasting again after editing `ID` loses
-nothing.
+The display title's first letter is lower-cased unless its first word has
+another capital ("LMS", "OpenVM"), and a `.`, `?` or `!` at its end is dropped.
+Without `join` the `<join> <slug>` and `source .cb/env` lines become the
+`setup` lines and `cb work <slug>`. For a private repository the "In a new folder" line and the
+fork and `cd` lines become the private-repository sentence and "In your clone
+of it, run:".
 
-After editing:
+The "By hand" commands:
 
 ```sh
-[ "$ID" != yourlogin-short-name ] && cb patch <slug> --id "$ID" --summary "what you changed" &&
-cb score <slug> --patch "challenges/<slug>/submissions/$ID.patch" && grep -q '^  "status": "valid"' score.json && git add "challenges/<slug>/submissions/$ID.patch" && git commit -m "<slug>: $ID" && git push -u origin "$ID" && gh pr create --fill
+<join> <slug>
+source .cb/env
+cb score <slug>
+cb submit <slug> --summary "what you changed"
 ```
 
-The chain refuses to run while `ID` is still the placeholder. `cb score`
-exits 0 for a patch that does not verify (its claim says `rejected`), so the
-chain goes on only when `score.json` says `"status": "valid"` at its top level.
-`cb score` writes it with `serde_json::to_string_pretty` (two-space indent), so
-the pattern `^  "status"` matches the top-level key and never a nested one (a
-`"status"` inside `metrics`); a test runs the real serialisation of valid,
-rejected and nested cases through the same command.
+Without `join`, the first two lines are the `setup` lines, `git switch -c
+yourlogin-short-name` and `cb work <slug>`: `cb submit` refuses to send from
+`main`, and a join script makes the branch itself. The lead then asks the
+participant to change the placeholder to their login and a short name.
 
-Tests run both blocks through `bash -n` and `zsh -n`, and paste them into
-`zsh -f -i` with stub `cb`, `git` and `gh` that log their arguments: the id
-reaches every command, and a rejected patch stops the chain before `git add`.
-Where zsh is not installed those halves print that they were skipped, unless
-`CB_REQUIRE_ZSH=1` is set: then a missing zsh fails them. CI installs `zsh` and
-sets `CB_REQUIRE_ZSH=1` on its `cargo test` step. Under
-the commands, the steps taken from `SUBMITTING.md` are headed "What the
-commands do".
+Every line pastes into bash and into an interactive zsh as it is: nothing a
+Copy button copies of the commands holds a `#`, a `<` or a `>`. Tests run the
+block through `bash -n` and `zsh -n` (where zsh is not installed that half is
+skipped, saying so, unless `CB_REQUIRE_ZSH=1`, as CI sets), and parse every `cb` line
+against the CLI's own definition.
 
-A test parses every `cb` command, each flag included, against the CLI's own
-definition. The brief carries the same blocks and the same prose. Steps taken from `SUBMITTING.md`
-keep a list under a step (its items joined into the step's text), and a step
-over 400 characters is cut at a word, ending `…`.
+In place, the Enter box is as it was: the lead (the editable paths), the steps
+taken from `SUBMITTING.md`, the `PROMPT.md` text with its Copy button, the line
+"Read <base>/<slug>/agent.md and follow it." and the limits. Steps keep a list
+under a step (its items joined into the step's text), and a step over 400
+characters is cut at a word, ending `…`.
 
-#### The chart and the ruler
+#### The chart
 
-The chart draws, over time:
+The chart is an image (`role="img"`, labelled with its description) styled by
+classes in `style.css` only: no `style` and no presentation attribute. It
+draws, over time:
 
-- a step line through the baseline and every record (each `promoted` entry);
+- a step line through the baseline and every record (each `promoted` entry),
+  over a tinted area, with a dot per record;
 - a dashed line at the bar a new record must reach, labelled `bar ≥ …`, while
   the challenge is open;
+- with a `[cost]` in lovelace, a right-hand axis giving each tick's cost per
+  check in ada (`[cost].baseline` divided by the score at that tick);
 - a hollow dot for each other scored attempt;
 - a tick, in a band under the time axis, for each failure.
 
@@ -407,7 +635,7 @@ Which attempts become dots and ticks depends on the mode:
   measured on main is drawn as a dashed hollow dot; its label ends "(claim, not
   measured on main)", for example "Rejected on main: 1.3601 (claim, not
   measured on main), …" (the label names the outcome from the decision on main
-  when there is one). The lineage marks the same values `(claim)`. When any dot
+  when there is one). When any dot
   is a claim, the chart's description and the note under it say what the dashed
   dot means. Ticks are failed checks at the pull request.
 - **In place.** A pull request's check and its decision on main share no key
@@ -423,152 +651,135 @@ the number of records. An open challenge's time axis ends at `--at`; a closed
 one's ends at its last point. The record line draws itself once on load; when the
 visitor asks for reduced motion it appears without the animation.
 
-The ruler, in the bar section under the bar, sets the bar on a scale with the
-baseline (a hollow mark) and each record. Better is always to the right. While the challenge is open, the bar has
-its own mark and the band beyond it, where a new record would fall, is hatched.
+An attempt's outcome has one word everywhere (`num::outcome`): Baseline,
+Record, Claims a record, Valid, not a record, Rejected on main, Failed checks,
+Run failed, and Unrecognised for anything else. The chart's labels use these
+words; the hub's Latest activity has its own pills and falls back to them. A
+research challenge's submissions put a glyph before its word (▲
+Accepted, ◌ Valid, not yet accepted, ✕ Failed checks, ! Run failed, ?
+Unrecognised): the glyph is decoration; the word carries the meaning.
 
-#### The lineage
+### How it works
 
-Patch mode only: who built on whom, from the baseline. Each line shows the
-submission's id (linked to its page), its author, its verdict, and its value.
+`how/index.html` (`pages/how.rs`): a hero ("How it works", the `<h1>` "How
+entries are scored, and why you can trust the result.", one lede, the shield
+over a wire mesh), then `div.doc`: a sticky contents list (`nav.toc`, one
+`p.tocgroup` per group, linking its heading and each `h3`) beside `div.prose`
+with two groups.
 
-- A value marked `(claim)` was not measured on main: no decision on main
-  carries a value for that submission, so the value is its claim at the pull
-  request. Every other value was measured on main.
-- The record's node is filled with the accent.
-- An edge is the submission's declared `Builds-on`. The gate checks that it is
-  `baseline` or a landed submission's id (gate rule 7), but it is attribution
-  only: every patch applies to the frozen baseline, and nothing checks that the
-  work derives from what it names.
-- A parent is linked only through the page of the submission it names; the
-  declared text is never built into a link. A submission whose parent is not in
-  the tree is listed under "Builds on a submission not in this record", with
-  the declared parent as text. One whose chain of parents never reaches the
-  baseline is listed under "Builds on a loop of submissions that never reaches
-  the baseline".
-- Each submission is drawn once. The tree is drawn to a depth of 24 below the
-  baseline (`lineage::MAX_DEPTH`); what lies deeper is counted in a note
-  ("… N more further down this line, not drawn here; each is in the attempts
-  table.").
+1. **`h2.group#g-score`, "How it's scored"**: The idea; The formula
+   (`[scoring]`: `formula` in `p.formula`, then each `explain` paragraph);
+   The score (the metric's label and direction; with a `[cost]` in lovelace
+   the starting cost and the record's cost, both "about", the record's being
+   the starting cost divided by the score; the bar, `num::min_step` from
+   `min_improvement_bips`; the facts of `judging::facts`); the inputs
+   ("Fresh inputs every time" when `judging.salted_inputs` is true, "The same
+   inputs every time" when false, left out when unsaid, with the total of the
+   `[[checks]]` cases when there are any); From entry to crown (the fixed
+   flow in `pre.flow`, then `judging::steps` for the mode and inputs, and with
+   salted inputs a note to aim past the bar); Shown, but not scored (it names
+   a cost only when a challenge here has a `[cost]`, and a transaction's
+   limits only when one has a `[[budget]]`).
+2. **`h2.group#g-safe`, "Why it's safe"**: Can a wrong answer win? (the
+   verifier comes first; with salted inputs, why memorising fails; the
+   `[[checks]]` as a table: test group, cases, what it tries); Can an entry
+   attack the scoring system? (`cb`'s words for the mode, below, then the
+   gate's rules, `judging::gate_rules`); Is the judge the real thing?
+   (`judge_note`, only when set); Can I use a record in production? (records
+   are not audited, then the `cautions`); Found a problem? (the repository's
+   security policy, `/security/policy`, and issues, only when `public_repo`).
 
-The verdicts, everywhere on the site: ▲ Record, △ Former record, ● Valid, not
-a record, ✕ Rejected on main, ◌ Deciding, ✕ Failed checks, ! Run failed, and ?
-Unrecognised for anything else. The glyph is decoration; the word carries the
-meaning.
+Every sentence not taken from the challenge's files is `cb`'s own and true of
+any challenge: nothing names a subject (signatures, a node, ada). "Can an
+entry attack the scoring system?" says only what `docs/pipeline.md`
+describes. In patch mode: the gate reads the pull request only as stored
+files and runs nothing from it, and writes the patched files out as data for
+the judge, which comes from `main`; the program is verified and scored as an
+unprivileged user with no network, in a copy it cannot write and without the
+workflow's tokens; and a patch is checked again against `main` as it stands
+before it lands. In place: the check and the scoring run `main`'s copy of
+the workflow with a read-only token and no secrets, the files are read as
+data, the program is built offline and then verified and scored as an
+unprivileged user with no network, in a copy it cannot write and without the
+workflow's tokens, and nothing reaches `main` before a maintainer merges it,
+where two sandboxed runs score it again. With both modes open, each mode's
+words are introduced by it.
 
-### The submission page
+The page speaks for the open and opening challenges (`state` `open` or
+`pending`) that are not research; with none, it has only the shared parts.
+With one, its parts are
+the page's own `h3` sections. With several, the shared parts stay `h3`
+sections, once, and in each group every challenge gets an `h3` with its
+`display.name` (`#g-score-<slug>`, `#g-safe-<slug>`) and its own parts under
+it as `h4`s (`#<section>-<slug>`); the inputs heading of each follows that
+challenge's own inputs. A section with nothing to say is left out, and the
+count of correctness cases (which links to the test-group table) counts only
+`[[checks]]` with a group, the table's rows.
 
-`<slug>/s/<key>.html`: the heading (the summary, else the id), the verdict
-sentence, the facts (author, pull request, whether it landed, model, harness,
-when, `Builds-on` and what was built on it), a table per run, the author's
-notes and the diff.
+### People
 
-A patch that never reached main (no decision on main and its patch not
-landed) shows only its summary, its outcome, its author, its pull request and
-when: "Not on main: only the summary is public." It has no diff: its patch is
-not published anywhere on the site.
+`people/index.html` (`pages/people.rs`): a hero ("People", the `<h1>` "9 people
+have taken part." (or "1 person has", or "No one has taken part yet."), a lede
+on what the ♛ crown means, and `art::CROWN` as `pre.asciiart`, hidden from
+screen readers, over a wire mesh), then `#standings`, "Standings": one table
+(`table.people`) across every listed challenge, a row per person, sorted by
+records, then entries, then who joined first, then login.
 
-Each runs table sits in its own region, named by its caption (`aria-labelledby`),
-so the regions of a page with several runs tables have distinct names. A paired
-ratio prints with four decimals (`1.0000`).
+- **Who**: the login, linked to its GitHub profile, and for each challenge
+  (not research) whose current record they hold, "Holds the <name> record ♛"
+  (`span.crown`, the challenge's `display.name`). A former holder keeps the
+  records but not the crown.
+- **Records**: their promotions on main that set a record (stage `promotion`,
+  status `promoted`), the beaten ones included.
+- **Entries**: distinct entries: a submission id counts once however many
+  results rows it has (a pull request run and its promotion, a re-run); a row
+  without one counts on its own.
+- **Best**: their best record, on the challenge where it beats the baseline by
+  the most in that challenge's direction, with the challenge's name below.
+- **AI models used**: the distinct `model` of their entries (from `cb submit
+  --model`), compared as they show (whitespace controls as spaces, invisible
+  characters dropped), sorted, each cut to 60 characters, at most five and then
+  "and N more".
+- **Joined**: the day of their first entry (UTC).
 
-#### What a verdict sentence means
+A person is a login that passes the agent briefs' rule
+(`^[A-Za-z0-9-]{1,39}$`, `brief::login`). The baseline's rows (stage or status
+`baseline`) are no one's, and
+an entry whose `by` fails the rule counts for no one: it is not listed, and a
+record holder whose login fails it wears no crown. Logins and models are
+printed through `untrusted` (escaped, invisible characters dropped, in a
+`<bdi>`).
 
-A verdict sentence states the rule the pipeline applied to that entry, with the
-numbers from the entry itself:
+With fewer than five people, `p.invite` follows: "There's plenty of room on
+the first board. Bring your agent →" (`join/index.html`). When no challenge
+that is not research has a record beyond its baseline, the hero adds "No one
+has beaten the starting program yet." and nobody is crowned.
 
-- **Paired** (every run on main carries a candidate/record ratio measured on the
-  same samples): the decision is on the mean ratio. "Record: on main its runs
-  averaged 1.0250× the record on the same samples; it needed at least
-  1.0100×." With a step of 0 it reads "more than 1×" (or "less than 1×" for a
-  minimised metric). The ratio is printed to 4 decimals, or more when 4 would
-  put it on the other side of the bar.
-- **Unpaired**: each run's value against the record before it. "Record: both
-  runs on main beat the record before it, 1.2003, by at least 1%." Both runs
-  must agree for a promotion, which is what "both runs" states. The step is left
-  out when it is 0 or the record is at or below zero, where the record itself is
-  what had to be beaten.
-- **Valid, not the record**: the same two rules, saying what it did not
-  reach: "Valid on main, but its runs did not beat the record before it, 1.2003,
-  by 2.5%."
+### Bring your agent
 
-The step is the `min_improvement_bips` that `pipeline::record` stores in each
-entry it writes. Entries recorded before that field existed get a sentence with
-no step and no claim about each run: "Record: on main its runs averaged
-1.0250× the record on the same samples." or "Record: promoted on main over the
-record before it, 1.2003." When an entry has neither ratios on every run nor a
-`record_before`, the sentence is neutral: "Record: promoted on main." / "Valid
-on main; it did not become the record." The page never takes the step from the
-challenge's current `challenge.toml`, and never parses it out of the reason.
+`join/index.html` (`pages/join.rs`): a hero ("Bring your agent", the `<h1>`
+"Enter with an AI coding agent.", the spike's lede) with the list of challenges
+beside it (`ul.joinlist`, in menu order): each open or pending challenge links
+to its card (`#join-<slug>`), with "Open now" ("Open, not scored yet" when
+pending) under its name, and each upcoming one from `site.toml` is greyed
+out (`li.soon`) with its `when` ("Coming soon" without one).
 
-The other verdicts:
+Then a card per open or pending challenge, in the same order
+(`article.joincard#join-<slug>`): its display title and headline, and
 
-- "Was the record until <the next record>."
-- "Rejected on main: <reason>. Its patch was removed." (in place: "The change
-  was reverted.")
-- "Landed; waiting for the two runs on main." Patch-mode promotions are
-  scored by the Accept drain (`cb pending`). When the newest decision on main
-  of a landed patch failed for reasons outside it (`infra_failed`), the drain
-  runs it again: "Landed; its runs on main failed for reasons outside the
-  submission, and the next run on main tries again." At three such entries
-  (`pending::STUCK_AFTER`) the drain stops and lists it as stuck: "Landed; its
-  runs on main failed for reasons outside the submission, and it is waiting for
-  a maintainer."
-- "Checked at the pull request. Not on main."
-- "Failed checks at the pull request: <reason>. Not on main." (in place, without
-  "Not on main.")
-- In place, at the pull request: "Claims a record at the pull request; only the
-  two runs on main decide. Decisions on main are separate rows in Attempts."
-  (Attempts links to the challenge page's attempts table) and "Valid at the pull request, but not past the
-  record by the minimum step."
-- A run that failed for reasons outside the submission (`infra_failed`):
-  - at the pull request (either mode): "The last run failed for reasons outside
-    the submission; push again to re-run." A new push runs the check again;
-  - in place, on main: "Its runs on main failed for reasons outside the change,
-    and the change was reverted. Open a new pull request to try again." The
-    Promote workflow reverts every promotion that does not become the record,
-    and nothing runs it again;
-  - patch mode, on main, for a patch that is not in the tree: "Its runs on main
-    failed for reasons outside the submission; it is waiting for a
-    maintainer."
-- For an outcome the page does not know: "The outcome recorded for this
-  submission is not one this page knows."
+- patch mode: the generated agent prompt (as on the challenge page) in a
+  `pre.code` (`#prompt-<slug>`) with its Copy button, what the agent needs
+  (git, the GitHub CLI signed in, Rust; macOS, Linux or Windows through WSL)
+  and a link to the challenge page;
+- in place and research: "Enter from the challenge page" with a link to it, and
+  no prompt.
 
-The reason is the public category only (see "What is public").
-
-#### The diff viewer
-
-The notes and the diff are rendered on the server as text, with no script: a
-`<details open>` per file, `<pre>` lines, and every cut said in a sentence. A
-"Raw patch" link leads to `diffs/<slug>/<key>.patch`.
-
-- At most 4000 lines of a diff are rendered (`MAX_RENDERED_LINES`), each cut at
-  1000 characters (`MAX_LINE_CHARS`, never inside a character), with "… N more
-  characters in the raw patch". Notes lines are cut the same way, and at most
-  200 notes lines are rendered. The file list names at most 200 files
-  (`MAX_LISTED_FILES`) and each path at most 200 characters.
-- The HTML is capped too (about 200 KB of notes, 300 KB of file list and
-  1.2 MB of diff), so the notes and diff of one page stay under about 1.81 MB
-  whatever the input. When a cap stops rendering, the page says "Showing the
-  first N lines. The rest is in the raw patch." (or the files or notes
-  equivalent).
-- The `+n −n` counts are of the whole file, lines not rendered included. A
-  hunk's lines are told apart by position, from its `@@` counts, so for a diff
-  git wrote the counts match `git diff --numstat`. The page says "N files: +A −D
-  lines, counted over the whole patch." When the patch was cut at 512 KiB before
-  it was published, it says instead "counted over the first 512 KiB; the patch
-  was cut": the counts, the rendered diff and the raw patch then hold only that
-  first part, and the rest is not on the site.
-- Control, bidirectional and zero-width characters (everything
-  `patch::is_invisible` names, except a tab) are not dropped but shown as
-  visible marks, such as `U+202E`, so a reviewer sees them.
-- A carriage return in a changed or context line is file content: it is
-  marked `U+000D`, so `-y` and `+y\r` read differently, and a file with any such
-  line says "(CRLF line endings in this change)" in its summary. Only header and
-  `@@` lines lose a trailing carriage return, for parsing.
-- Binary patches are not shown ("Binary patch: not shown. It is in the raw
-  patch."). A file path from a diff is only ever text: never a link, an id or a
-  class. Notes are not Markdown, and nothing in them becomes a link.
+A closed challenge has no card. When any card is patch mode, "What your agent
+reads" (`#reads`, `ul.joinreads`) follows: `AGENT.md`,
+`challenges/<slug>/PROMPT.md` and `challenges/<slug>/RULES.md`, each with what
+it is for. Without a script every card shows, one after the other; with
+`enhance.js`, a select shows one patch-mode card at a time (see "Without
+JavaScript").
 
 ### Numbers
 
@@ -586,13 +797,15 @@ The notes and the diff are rendered on the server as text, with no script: a
   (`< r`). The challenge JSON carries it as `to_beat` and `to_beat_strict`
   (an addition). The step is not capped: a step over 10000 bips gives the bar
   the pipeline would decide by (past zero, when minimising), and a bar that
-  overflows is not shown. The verdict sentences use the same function.
-- A value printed beside the bar (the attempts table, the leaderboard) gets
+  overflows is not shown.
+- With no record yet, the step under the bar reads "1% past the baseline"
+  until there is a record.
+- A value printed beside the bar (a record's score) gets
   more decimals when the usual ones would put it on the other side of the bar
   than it is: a claim of 1.009996 under `≥ 1.0100` reads `1.009996`.
 - **Paired challenges.** When the newest decision on main carries a paired
   ratio on every run (the Promote workflow scores every promotion with
-  `--against-record`), the page, the hub and the brief add under the bar: "At
+  `--against-record`), the page (under the stats in Where it stands) and the brief add: "At
   the pull request a claim must reach this; on main both runs must measure at
   least 1.0100× the record on the same samples." (with the challenge's own
   step; `at most …` when lower is better). The page knows this only from the
@@ -644,8 +857,7 @@ entry's: time, stage, status, value, `record_before`, `min_improvement_bips`,
 login, model, commit, submission id, `Builds-on`, harness, summary, pull
 request number, and the reason's category. Text fields (the login, commit and
 time among them) have invisible characters dropped. There is no cap on the
-number of attempt rows: every entry is a row of the challenge page's attempts
-table. Per run, at most 8 runs: the seed (only 1 to 24 digits),
+number of attempts. Per run, at most 8 runs: the seed (only 1 to 24 digits),
 value, status (a short word), whether it was sandboxed, the paired ratio, the
 host (at most 120 characters) and its metrics (at most 40 keys of
 `[a-z][a-z0-9_]{0,39}`, whose values are finite numbers, true/false or short
@@ -666,18 +878,18 @@ Never published:
 What each mode publishes of a change, which matters when choosing a mode:
 
 - **Patch mode publishes only what is in the tree.** A patch file holds its
-  author's notes and diff, and both are published, on the submission page and
-  as `diffs/<slug>/<id>.patch`, only while the file is in the tree the site is
+  author's notes and diff, and both are published, as
+  `diffs/<slug>/<id>.patch`, only while the file is in the tree the site is
   built from. A patch that never landed is never published: in patch mode what
   the site shows of a change is reproducible from the tree alone, not from
-  whichever pull-request heads happen to be in git's object store, and its page
-  says "Not on main: only the summary is public."
+  whichever pull-request heads happen to be in git's object store; only its
+  summary, verdict and values are public.
 - **In place re-hosts unlanded pull-request content.** An in-place challenge
   publishes a diff for every record claim at the pull request
   (`valid_claim_better`), taken from the PR's head commit. That commit may
   never land; the Site workflow fetches every pull request's head from GitHub
   before building, so the change of a pull request that was closed unmerged is
-  still published, as `diffs/<slug>/<commit>.patch` and on its submission page.
+  still published, as `diffs/<slug>/<commit>.patch`.
   Promotions on main are published from `main`'s history.
 
 Patch mode relies on one rule to match a row to its file: an entry that
@@ -772,18 +984,26 @@ How each kind of untrusted text reaches a page:
 `agent.md` (the site) and `<slug>/agent.md` (one challenge) are plain Markdown
 for a participant's coding agent: what the challenge is, where it stands, the
 commands to enter, the limits, the links and the prompt. The site brief lists
-the open and closed challenges with a link to each brief and page.
+the open and closed challenges with a link to each brief and page, and for an
+open patch-mode challenge a "Loop" line: `cb score <slug>` judges an attempt;
+`cb submit <slug> --summary "what you changed"` sends it, only when the
+participant says.
 
 A challenge brief holds:
 
 - the title and the one line from `context.toml` (else the README summary);
 - the record (value, login and patch id) and the bar to beat, or "none yet";
-- Enter: the patch-mode commands in the same two blocks as the page's Enter
-  box, with the same prose ("Set up": the `ID=` line, the fork line for a
-  public repository, the `setup` lines, `git switch -c`, `cb work`; "After
-  editing": `cb patch`, `cb score`, the status check, commit, push and
-  `gh pr create` in one chain) and how to declare
-  `Builds-on`, or the steps from `SUBMITTING.md`;
+- Enter, in patch mode: where to run the commands (a clone of the fork, with
+  the `gh repo fork` and `cd` commands for a public repository; the
+  private-repository sentence otherwise; without `join`, first how to change
+  the branch placeholder), the page's "By hand" commands in one `sh` block,
+  then what to do: read `AGENT.md` and `PROMPT.md`, edit only in
+  `work/<slug>/`, judge every attempt with `cb score <slug>` and report it, run
+  `cb submit <slug> --summary "…"` only when the participant says (with true
+  `--model` and `--harness` values only), how to make another attempt later
+  (`--id <login>-<new-name>`), and how to build on a landed
+  submission (`cb work <slug> --from <id> --force`). In place and research:
+  the steps from `SUBMITTING.md`;
 - the limits: editable paths, patch file and tree sizes, the id format, and
   that `Builds-on` is attribution only;
 - links to the page, the feed and the site brief, as absolute URLs under
@@ -803,13 +1023,15 @@ check; anything else reads `(see the page)`. Never a summary, model, harness,
 ## Without JavaScript
 
 Every page is complete as `cb feed` writes it. Without scripts a visitor still
-sees: the bar, the ruler and the chart, the leaderboard, the measured values,
-the Enter commands and the prompt, every attempt, the lineage, the judging and
-context sections, each submission's verdict, facts, runs, notes and diff, and,
-on a research challenge, the accepted submissions, the rules at a glance and
+sees: on a challenge page, the hero, where it stands, the chart, the room left
+in a transaction, every record (the ones past five in a `<details>`) and the
+Enter section (the agent prompt and the "By hand" commands, or the steps and the prompt); on the join page, every card; and, on a research challenge, the accepted submissions, the rules at a glance and
 the taxonomy. Times read as UTC (`2026-12-03 11:00 UTC`). The open pull
 requests are a link, "Open pull requests on GitHub", when the repository is
 public.
+
+The header's Challenges menu is a `<details>` element: it opens and closes by
+click, tap or keyboard (Enter or Space on its summary) with no script.
 
 What only the scripts add:
 
@@ -817,16 +1039,22 @@ What only the scripts add:
   `cb-theme`); its accessible name starts with its visible text ("Theme: …");
 - the Copy buttons for the commands and the agent prompt;
 - relative times (`2 days ago`; the UTC time moves to the tooltip);
-- the attempts filter (by outcome and by author, kept in the URL as
-  `#attempts?by=…&status=…`);
 - the list of open pull requests that touch the challenge, from `state.json`,
   with how old the list is ("as of 2 h ago", from its `generated_at`);
 - the redirect of an old `index.html#<slug>` link to `<slug>/index.html`;
+- closing the header's Challenges menu on a click outside it or on Escape
+  (Escape inside the menu puts the focus back on its summary);
+- on the join page, a "Show the prompt for" `select#joinpick` (with its
+  `<label for>`) of the patch-mode challenges, the cards that carry a prompt:
+  every other patch-mode card gets the `hidden` class, the first is shown at
+  load (or the one the address's `#join-<slug>` names, also on back and
+  forward), and the list's links to a patch-mode card pick it. In-place and research cards, which have no
+  prompt to switch, and the upcoming list always show;
 - on a research challenge, the trade-off map, the direction tree, the
   submission panel and its diff view. Without scripts, that page says what only
   the script draws and links the same data.
 
-The theme button, the Copy buttons and the filter form are `hidden` in the
+The theme button and the Copy buttons are `hidden` in the
 HTML; `enhance.js` shows each one only once it works. Each feature runs on its
 own, so one that fails leaves the others, and its part of the page, as the
 server wrote it. `404.html` loads no scripts.
@@ -851,26 +1079,43 @@ challenges:
 - no `tabindex` above 0, no `autofocus`, no `<noscript>`;
 - every `role="region"` has a name, and no two on a page share it.
 
-Other tests hold every text colour of both schemes, and a configured accent, to
-at least 4.5:1 on the paper and the surface. Colour is never the only signal:
-each outcome has a glyph and a word. Focus shows as a 2 px outline in the
-accent. The only animation is the record line drawing once (the line has
-`pathLength="1"`, so the dash covers it whatever its length); under
-`prefers-reduced-motion: reduce` no animation or transition runs.
+Other tests hold every text colour of both schemes (`--ink`, `--dim`,
+`--good`, `--red`, `--bar` and the accent), and a configured accent, to at
+least 4.5:1 on the paper (`--bg`) and the surface (`--card`). `--faint` is for
+decoration only (the wordmark, an upcoming challenge's dot), never for words.
+Colour is never the only signal: each outcome has a glyph and a word. Focus
+shows as a 2 px outline in the accent, the menu's summary included.
 
-On a phone, the leaderboard, measured, attempts, activity and runs tables stack
+The header's Challenges menu is a `<details>`/`<summary>`: a button to
+assistive technology, opened with Enter or Space, its links in reading order;
+its chevron is an `aria-hidden` SVG. The art is decorative: the mesh and the
+shield are `aria-hidden` SVGs, and a `site.toml` wordmark in the footer is an
+`aria-hidden` `<pre>` (without one, the footer shows the site title as plain
+text). A terminal window's lines are real text in a `<pre>`, so it reads
+whole; with motion allowed they appear one after another (0.35 s apart), then
+the cursor blinks.
+
+Two things move: the record line draws once (the line has `pathLength="1"`,
+so the dash covers it whatever its length), and a typed terminal shows its
+lines in turn. Under `prefers-reduced-motion: reduce` no animation or
+transition runs, and every terminal line shows at once.
+
+On a phone, the records, challenges, activity and runs tables stack
 their cells, with the column name before each value. The stacked tables keep
 their ARIA table roles, and the column name is generated content with empty
 alternative text, so it is not read twice. A table that can be wider than its
-column (the leaderboard, the runs, reference points, all measured values,
-research submissions) sits in a box that scrolls sideways, takes keyboard focus
+column (the runs, reference points, research submissions) sits in a box that scrolls sideways, takes keyboard focus
 (so the arrow keys scroll it) and is named after the table. The structure test
 also holds that every `role="region"` has a name and that no two regions on a
 page share one.
 
 What has been checked by hand, in headless Chrome only: the accessibility tree
 of a challenge page at desktop and phone width and of a submission page, the
-tab order, the focus rings, and reduced motion.
+tab order, the focus rings, and reduced motion. Those checks predate the redesigned
+header, menu and footer, which have been looked at only in headless Chromium
+screenshots (light and dark, 1280 and 390 px wide, scripts off, reduced
+motion, the menu open and closed);
+their tab order and accessibility tree have not been checked by hand.
 
 What has **not** been checked:
 
@@ -920,8 +1165,8 @@ preview, because the placeholder `state.json` has no `generated_at`.
 
 ## Testing the scripts
 
-`lib.js` holds the pure functions the scripts share (relative times, the filter
-hash, the legacy redirect target, the GitHub URL checks, the pull-request
+`lib.js` holds the pure functions the scripts share (relative times, the legacy
+redirect target, the GitHub URL checks, the pull-request
 lookup). Its tests run under Node's test runner:
 
 ```sh
@@ -935,15 +1180,12 @@ then a missing `node` fails it. CI sets `CB_REQUIRE_NODE=1` on its `cargo test`
 step.
 
 The script scan (`pages::script_check`) and the byte budgets run with
-`cargo test` too. The budgets: `style.css` at most 24 KiB, `lib.js` and
+`cargo test` too. The budgets: `style.css` at most 32 KiB, `lib.js` and
 `enhance.js` together at most 16 KiB, `research.js` at most 34 KiB, the font at
 most 60 KiB and `accent.css` at most 256 bytes.
 
 ## Known limits and what is not verified
 
-- **Old entries name no step.** Entries written before `min_improvement_bips`
-  was stored get verdict sentences with no step (see above). Every entry in this
-  repository's own `results.jsonl` files predates the field.
 - **In place, a pull request's check and its decision on main are separate
   rows**, and the chart draws only decisions on main.
 - **`Builds-on` is attribution only**: nothing checks that a patch derives

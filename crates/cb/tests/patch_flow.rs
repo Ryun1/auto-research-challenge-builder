@@ -308,12 +308,9 @@ fn patch_flow_from_work_to_record() {
     assert_eq!(r["entry"]["submission"], "baseline", "{r}");
     f.commit("record baseline");
 
-    // (c) Patch mode has no "score the checkout as it is".
+    // (c) Patch mode has no "score the checkout as it is": no flags means work/<slug>/.
     let err = f.refused(&["score", "toy", "--out", &f.p("x.json")]);
-    assert!(
-        err.contains("patch mode: give --patch, --id, --baseline or --submission"),
-        "{err}"
-    );
+    assert!(err.contains("no work/toy/ yet"), "{err}");
 
     // 2. Work, edit, patch.
     f.make_patch("bob-forty", "40\n", "forty");
@@ -419,6 +416,73 @@ fn patch_leaves_nothing_in_tmpdir() {
     assert!(left.is_empty(), "left in TMPDIR: {left:?}");
 }
 
+/// `cb score <slug>` with no flags scores `work/<slug>/` as `cb patch` + `--patch` would,
+/// says so on stderr, and leaves nothing in `$TMPDIR`.
+#[test]
+fn score_without_flags_scores_the_work_tree() {
+    let _serial = serial();
+    let f = Flow::new();
+    // `cb work` points at the flow: edit, `cb score`, then `cb submit`.
+    let o = f.run(&["work", "toy"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    assert!(
+        err.contains(
+            "Edit the files there, then run `cb score toy`; when it is good, \
+             `cb submit toy --summary \"…\"`."
+        ) && !err.contains("cb patch"),
+        "{err}"
+    );
+    std::fs::write(f.repo.join("work/toy/answer"), "42").unwrap(); // the edit make_patch makes
+    let o = f.run(&["score", "toy", "--out", &f.p("work.json")]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["status"], "valid");
+    assert_eq!(v["value"], 42.0);
+    assert!(err.contains("scored work/toy/: valid 42×"), "{err}");
+    assert_eq!(f.file_json(&f.out("work.json")), v);
+    let left: Vec<_> = std::fs::read_dir(f.tmp.join("tmp"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "left in TMPDIR: {left:?}");
+    // No patch was written into submissions/.
+    assert!(!f.repo.join("challenges/toy/submissions").exists());
+    let by_patch = f.json(&[
+        "score",
+        "toy",
+        "--out",
+        &f.p("patch.json"),
+        "--patch",
+        &f.make_patch("alice-x", "42", "s"),
+    ]);
+    assert_eq!(v["value"], by_patch["value"]);
+}
+
+#[test]
+fn score_without_flags_and_without_work_says_run_cb_work() {
+    let _serial = serial();
+    let f = Flow::new();
+    let e = f.refused(&["score", "toy"]);
+    assert!(
+        e.contains("no work/toy/") && e.contains("cb work toy"),
+        "{e}"
+    );
+}
+
+/// An unedited work tree is refused in one line, not scored as the baseline.
+#[test]
+fn score_without_flags_and_without_edits_says_no_changes() {
+    let _serial = serial();
+    let f = Flow::new();
+    f.ok(&["work", "toy"]);
+    let e = f.refused(&["score", "toy", "--out", &f.p("x.json")]);
+    assert!(e.contains("no changes"), "{e}");
+    assert_eq!(e.trim_end().lines().count(), 1, "{e}");
+    assert!(!f.out("x.json").exists());
+}
+
 #[test]
 fn version_flag_prints_the_crate_version() {
     let _serial = serial();
@@ -430,7 +494,7 @@ fn version_flag_prints_the_crate_version() {
         String::from_utf8_lossy(&out.stdout).trim(),
         concat!("cb ", env!("CARGO_PKG_VERSION"))
     );
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.2.0");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.3.0");
 }
 
 /// Every test in this binary holds this lock for its whole run. On Linux,

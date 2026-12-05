@@ -1,10 +1,12 @@
 //! The JSON the pages render beyond what the page script already had: the
 //! public part of each attempt's runs, one object per patch submission with
-//! its verdict, value and lineage, the page of each attempt, the hub's recent
-//! activity and upcoming challenges, and each challenge's threat model.
+//! its verdict, value and lineage, the hub's recent activity and upcoming
+//! challenges, each challenge's threat model, and its display fields, cost and
+//! budget from `context.toml`.
 //!
-//! Everything here comes from `results.jsonl`, which a stranger's submission
-//! or run wrote: every field is treated as JSON of any type and any size.
+//! Everything here but `context.toml` (the maintainer's, checked when it is
+//! parsed) comes from `results.jsonl`, which a stranger's submission or run
+//! wrote: every field is treated as JSON of any type and any size.
 //! Only allowlisted keys and shapes are copied, strings are clipped and have
 //! invisible characters stripped, and nothing panics.
 
@@ -147,7 +149,7 @@ pub(crate) fn verdict(
 }
 
 /// The one check of a submission id from results.jsonl before it names anything (a diff path,
-/// a page, a `patches` item, the record holder): it passes `patch::is_id` and is not
+/// a `patches` item, the record holder): it passes `patch::is_id` and is not
 /// `baseline`, the lineage root.
 pub(crate) fn submission_id(v: &Value) -> Option<&str> {
     v.as_str().filter(|id| is_id(id) && *id != "baseline")
@@ -155,7 +157,6 @@ pub(crate) fn submission_id(v: &Value) -> Option<&str> {
 
 /// Patch mode: one object per submission id, in order of first appearance.
 pub(crate) fn patches(
-    slug: &str,
     attempts_newest_first: &[Value],
     landed: &dyn Fn(&str) -> bool,
     current_record_id: Option<&str>,
@@ -201,7 +202,6 @@ pub(crate) fn patches(
                 "first_at": entries.first().and_then(|e| text(&e["at"], MAX_AT)),
                 "last_at": entries.last().and_then(|e| text(&e["at"], MAX_AT)),
                 "attempts": attempts,
-                "page": attempt_page(slug, true, &json!({"submission": id})),
                 "diff": entries.iter().rev().find_map(|e| e["diff"].as_str()),
             })
         })
@@ -220,20 +220,6 @@ pub(crate) fn patches(
         p["built_on_by"] = Value::Array(c);
     }
     out
-}
-
-/// The page of an attempt: "<slug>/s/<id>.html" (patch mode, id passes patch::is_id) or "<slug>/s/<commit>.html" (in-place, 40 lower-hex); else None.
-/// The baseline entry has none.
-pub(crate) fn attempt_page(slug: &str, patch_mode: bool, attempt: &Value) -> Option<String> {
-    if attempt["stage"] == "baseline" || attempt["status"] == "baseline" {
-        return None;
-    }
-    let key = if patch_mode {
-        submission_id(&attempt["submission"])?
-    } else {
-        attempt["commit"].as_str().filter(|c| is_commit(c))?
-    };
-    Some(format!("{slug}/s/{key}.html"))
 }
 
 /// Exactly 40 lower-case hex characters: a full git object id.
@@ -336,15 +322,15 @@ pub(crate) fn threat_model(dir: &Path) -> Value {
         .collect()
 }
 
-/// The n newest non-baseline attempts across challenges: {slug, at, by, submission?, stage, status, value, page?}.
+/// The n newest non-baseline attempts across challenges: {slug, at, by, submission?, commit?, stage, status, value}.
 ///
 /// Newest by `at` read as a time (an offset converted to UTC, so `13:00+01:00` is before
 /// `12:30Z`); an `at` that is not a time sorts after every one that is, by its text; ties
 /// broken by results order (later first). Only challenges whose
 /// `attempts` is an array take part (a research challenge's is a count object). Every field
 /// is re-checked as it is copied: `by` and `at` as clipped text, `submission` through
-/// `submission_id`, `stage` and `status` as short words, `value` finite; `page` is the
-/// attempt's own page, and only when its challenge has a page.
+/// `submission_id`, `commit` only when `is_commit`, `stage` and `status` as short words,
+/// `value` finite.
 pub(crate) fn activity(challenges: &[Value], n: usize) -> Vec<Value> {
     // ((at as a time, at as text), results index, row)
     let mut rows: Vec<((Option<i64>, String), usize, Value)> = Vec::new();
@@ -352,7 +338,6 @@ pub(crate) fn activity(challenges: &[Value], n: usize) -> Vec<Value> {
         let (Some(slug), Some(attempts)) = (c["slug"].as_str(), c["attempts"].as_array()) else {
             continue;
         };
-        let has_page = c["page"].is_string();
         for (i, a) in attempts.iter().enumerate() {
             if a["stage"] == "baseline" || a["status"] == "baseline" {
                 continue;
@@ -369,14 +354,14 @@ pub(crate) fn activity(challenges: &[Value], n: usize) -> Vec<Value> {
             if let Some(id) = submission_id(&a["submission"]) {
                 row["submission"] = id.into();
             }
+            if let Some(commit) = a["commit"].as_str().filter(|c| is_commit(c)) {
+                row["commit"] = commit.into();
+            }
             if a["stage"] == "promotion"
                 && a["status"] == "promoted"
                 && !super::num::holds_record(c, i)
             {
                 row["former_record"] = true.into();
-            }
-            if let Some(page) = a["page"].as_str().filter(|_| has_page) {
-                row["page"] = page.into();
             }
             // `attempts` is newest first: index `i` is results entry `len - 1 - i`.
             rows.push(((super::num::epoch(&at), at), attempts.len() - 1 - i, row));
@@ -399,6 +384,133 @@ pub(crate) fn upcoming(cfg: &SiteConfig, listed: &[&str]) -> Vec<Value> {
         })
         .map(|u| json!(u))
         .collect()
+}
+
+/// The display fields of `context.toml` (as `pages::context` publishes it) that are set:
+/// `name`, `title`, `headline`, `params`, `plain`, `diagram`, `diagram_title`,
+/// `diagram_caption`, `rules`. `context::Context` has already cleared a field that broke its
+/// rule; an empty string or list is a field left out. `name` falls back to the slug, `title`
+/// to the challenge's `title` (its candidate or README title, else the slug), and `headline` to
+/// `one_line`.
+pub(crate) fn display(ctx: &Value, slug: &str, title: &str) -> Value {
+    let set = |k: &str| match &ctx[k] {
+        Value::String(s) if !s.trim().is_empty() => Some(ctx[k].clone()),
+        Value::Array(a) if !a.is_empty() => Some(ctx[k].clone()),
+        _ => None,
+    };
+    let mut d = Map::new();
+    d.insert("name".into(), set("name").unwrap_or_else(|| slug.into()));
+    d.insert("title".into(), set("title").unwrap_or_else(|| title.into()));
+    if let Some(h) = set("headline").or_else(|| set("one_line")) {
+        d.insert("headline".into(), h);
+    }
+    for k in [
+        "params",
+        "plain",
+        "diagram",
+        "diagram_title",
+        "diagram_caption",
+        "rules",
+    ] {
+        if let Some(v) = set(k) {
+            d.insert(k.into(), v);
+        }
+    }
+    Value::Object(d)
+}
+
+/// A positive finite number, else None.
+fn positive(v: &Value) -> Option<f64> {
+    v.as_f64().filter(|x| x.is_finite() && *x > 0.0)
+}
+
+/// `{unit, per, was, now}` from `context.toml`'s `[cost]`, or null without one. `was` is
+/// `cost.baseline`; `now` is `baseline / score` of `record`, the promoted record (the score is
+/// how many times cheaper than the baseline it is). With no record `now` is `was`; a record
+/// whose score is not a finite number above 0 has no `now` (null), so nothing divides by zero.
+pub(crate) fn cost(ctx: &Value, record: Option<&Value>) -> Value {
+    let c = &ctx["cost"];
+    let Some(was) = positive(&c["baseline"]) else {
+        return Value::Null;
+    };
+    let now = match record {
+        None => Some(was),
+        Some(r) => positive(&r["value"]).map(|v| was / v),
+    };
+    json!({"unit": c["unit"], "per": c["per"], "was": was, "now": now})
+}
+
+/// The mean of metric `key` over the public runs of `entry` that have it as a number.
+fn run_mean(entry: Option<&Value>, key: &str) -> Option<f64> {
+    let runs = public_runs(entry?);
+    let xs: Vec<f64> = runs
+        .as_array()?
+        .iter()
+        .filter_map(|r| r["metrics"][key].as_f64())
+        .collect();
+    (!xs.is_empty()).then(|| xs.iter().sum::<f64>() / xs.len() as f64)
+}
+
+/// One row per `[[budget]]` of `context.toml`: `{key, label, limit, started, now}`, where
+/// `started` is the mean of the metric over the baseline entry's runs and `now` over the
+/// current record's (the baseline's when nothing has beaten it). A metric the runs lack is null.
+pub(crate) fn budget(ctx: &Value, baseline: Option<&Value>, record: Option<&Value>) -> Value {
+    ctx["budget"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| {
+            let key = b["key"].as_str()?;
+            Some(json!({
+                "key": key,
+                "label": b["label"],
+                "limit": positive(&b["limit"]),
+                "started": run_mean(baseline, key),
+                "now": run_mean(record, key),
+            }))
+        })
+        .collect()
+}
+
+/// A challenge's cost `(now, was)` from its `cost`, when it has one with both.
+pub(crate) fn cost_of(c: &Value) -> Option<(f64, f64)> {
+    let cost = &c["cost"];
+    Some((positive(&cost["now"])?, positive(&cost["was"])?))
+}
+
+/// [`cost_of`] for a `[cost]` in lovelace, the only unit the site shows in ada.
+pub(crate) fn ada_cost(c: &Value) -> Option<(f64, f64)> {
+    cost_of(c).filter(|_| c["cost"]["unit"] == "lovelace")
+}
+
+/// The challenge's name: `display.name` when it is not blank, else its slug.
+pub(crate) fn display_name(c: &Value) -> &str {
+    [&c["display"]["name"], &c["slug"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|n| !n.trim().is_empty())
+        .unwrap_or("")
+}
+
+/// Lovelace as ada. Three decimals (`184714.0` is `0.185 ₳`) unless that rounds a cost above
+/// zero to `0.000`; then three significant figures, counted after rounding (`123.0` is
+/// `0.000123 ₳`, `99.996` is `0.000100 ₳`); and below one lovelace, `< 0.000001 ₳`. So a
+/// cost above zero never reads `0.000 ₳`. (`cost_of` only gives costs above zero; zero or
+/// less reads with three decimals.)
+pub(crate) fn ada(lovelace: f64) -> String {
+    let v = lovelace / 1e6;
+    let three = format!("{v:.3}");
+    if three != "0.000" || v.is_nan() || v <= 0.0 {
+        format!("{three} ₳")
+    } else if lovelace < 1.0 {
+        "< 0.000001 ₳".into()
+    } else {
+        // v rounded to 3 significant figures, which fixes the decimals: v is in
+        // [1e-6, 5e-4], so 6 to 8 of them.
+        let r: f64 = format!("{v:.2e}").parse().unwrap_or(v);
+        let d = (2 - r.log10().floor() as i32).clamp(3, 8) as usize;
+        format!("{v:.d$} ₳")
+    }
 }
 
 #[cfg(test)]
@@ -435,14 +547,16 @@ mod tests {
             ("bob-constant", "failed_checks"),
             ("carol-bitwise-digits", "former_record"),
             ("dave-tidy", "valid"),
-            ("alice-unrolled", "record"),
+            ("alice-unrolled", "former_record"),
             ("erin-kc-appends", "rejected"),
             ("mallory-xss", "valid"),
-            ("frank-w-batch", "deciding"),
+            ("frank-w-batch", "former_record"),
+            ("grace-merkle-path", "former_record"),
+            ("heidi-flat-chains", "record"),
         ] {
             assert_eq!(by_id(id)["verdict"], v, "{id}");
         }
-        assert_eq!(c["patches"].as_array().unwrap().len(), 8);
+        assert_eq!(c["patches"].as_array().unwrap().len(), 10);
         assert_eq!(
             by_id("alice-prefix-once")["built_on_by"],
             json!(["carol-bitwise-digits", "dave-tidy"])
@@ -457,10 +571,7 @@ mod tests {
             2
         );
         assert_eq!(by_id("alice-unrolled")["value"], 1.3418);
-        assert_eq!(
-            by_id("alice-unrolled")["page"],
-            "aiken-lms/s/alice-unrolled.html"
-        );
+        assert_eq!(by_id("heidi-flat-chains")["value"], 3.4817);
         assert_eq!(by_id("erin-kc-appends")["diff"], Value::Null);
     }
 
@@ -491,30 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn attempt_pages_only_for_safe_keys() {
-        let commit = "a".repeat(40);
-        assert_eq!(
-            attempt_page("t", true, &json!({"submission": "bob-x"})).as_deref(),
-            Some("t/s/bob-x.html")
-        );
-        assert_eq!(
-            attempt_page("t", true, &json!({"submission": "../x"})),
-            None
-        );
-        assert_eq!(
-            attempt_page("t", false, &json!({"commit": commit})),
-            Some(format!("t/s/{commit}.html"))
-        );
-        assert_eq!(attempt_page("t", false, &json!({"commit": "HEAD"})), None);
-        // The baseline has no page.
-        assert_eq!(
-            attempt_page("t", true, &json!({"submission": "baseline"})),
-            None
-        );
-    }
-
-    #[test]
-    fn in_place_attempts_gain_runs_and_pages_but_no_patches() {
+    fn in_place_attempts_gain_runs_but_no_patches() {
         let dir = crate::pipeline::tests::repo();
         let root = dir.join("challenges");
         crate::pipeline::tests::record_baseline(&root);
@@ -722,7 +810,7 @@ mod tests {
             json!({"submission": "eve-x", "stage": "pr", "status": "infra_failed", "by": "eve\u{200B}",
                    "harness": "", "at": "t0", "value": 2.0}),
         ];
-        let p = patches("toy", &attempts, &|_| false, Some("eve-x"));
+        let p = patches(&attempts, &|_| false, Some("eve-x"));
         assert_eq!(p.len(), 1);
         let p = &p[0];
         assert_eq!(p["id"], "eve-x");
@@ -746,8 +834,8 @@ mod tests {
         );
         assert_eq!(p["built_on_by"], json!([])); // building on itself is no lineage
         assert_eq!(p["diff"], Value::Null);
-        assert_eq!(p["page"], "toy/s/eve-x.html");
-        assert!(patches("toy", &[], &|_| true, None).is_empty());
+        assert!(p.get("page").is_none());
+        assert!(patches(&[], &|_| true, None).is_empty());
     }
 
     #[test]
@@ -789,19 +877,14 @@ mod tests {
     }
 
     #[test]
-    fn the_record_names_its_submission_and_attempts_their_pages() {
+    fn the_record_names_its_submission() {
         let c = aiken();
-        assert_eq!(c["record"]["submission"], "alice-unrolled");
-        assert_eq!(c["record"]["by"], "alice");
+        assert_eq!(c["record"]["submission"], "heidi-flat-chains");
+        assert_eq!(c["record"]["by"], "heidi");
         let attempts = c["attempts"].as_array().unwrap();
         let base = attempts.iter().find(|a| a["stage"] == "baseline").unwrap();
-        assert!(base["page"].is_null() && base["runs"].as_array().unwrap().len() == 2);
+        assert!(base["runs"].as_array().unwrap().len() == 2);
         assert!(base["diff"].is_null());
-        let mallory = attempts
-            .iter()
-            .find(|a| a["submission"] == "mallory-xss")
-            .unwrap();
-        assert_eq!(mallory["page"], "aiken-lms/s/mallory-xss.html");
         // Every attempt of a landed patch publishes it, not only the scored ones.
         let dave = attempts
             .iter()
@@ -825,7 +908,6 @@ mod tests {
         crate::pipeline::tests::record_baseline(&root);
         let (c, _) = build(&root, "toy");
         assert!(c["record"].get("submission").is_none());
-        assert!(c["attempts"][0]["page"].is_null()); // the baseline
     }
 
     #[test]
@@ -850,7 +932,6 @@ mod tests {
             );
             let (c, patches) = build(&root, "toy");
             assert!(c["attempts"][0]["diff"].is_null(), "{bad}");
-            assert!(c["attempts"][0]["page"].is_null(), "{bad}");
             assert!(patches.is_empty(), "{bad}: {patches:?}");
             assert!(c["patches"]
                 .as_array()
@@ -864,7 +945,7 @@ mod tests {
     }
 
     /// Ruling S21: a patch that never landed is never re-hosted from the object store, and
-    /// nothing in the written site names a diff for it; its page keeps its summary.
+    /// nothing in the written site names a diff for it; its summary is still published.
     #[test]
     fn a_blob_in_the_object_store_is_never_published() {
         let dir = crate::patchgate::tests::patch_repo();
@@ -908,10 +989,8 @@ mod tests {
             let t = String::from_utf8_lossy(&std::fs::read(f).unwrap()).into_owned();
             assert!(!t.contains("zed-never.patch"), "{}", f.display());
         }
-        let page = std::fs::read_to_string(out.join("toy/s/zed-never.html")).unwrap();
-        assert!(page.contains("a never landed summary"));
-        assert!(page.contains("Not on main: only the summary is public."));
-        assert!(!page.contains("id=\"diff\"") && !page.contains("id=\"notes\""));
+        let data = std::fs::read_to_string(out.join("challenges.json")).unwrap();
+        assert!(data.contains("a never landed summary"));
     }
 
     #[test]
@@ -985,7 +1064,6 @@ mod tests {
                     c["attempts"][0]["diff"].is_null() && patches.is_empty(),
                     "{commit}"
                 );
-                assert!(c["attempts"][0]["page"].is_null(), "{commit}");
             }
         }
         assert!(!target.exists());
@@ -1120,8 +1198,26 @@ mod tests {
             ]
         );
         assert_eq!(act[0]["by"], "bob");
-        assert!(act[0].get("page").is_none() && act[0].get("summary").is_none());
-        assert_eq!(act[1]["page"], "p/s/x.html");
+        // A row names no page: submissions have none.
+        assert!(act
+            .iter()
+            .all(|r| r.get("page").is_none() && r.get("summary").is_none()));
+        // A commit is copied only when it is a full lower-case object id.
+        let commit = "c".repeat(40);
+        let rows = |c: Value| {
+            let a = json!({"slug": "ip", "attempts": [
+                {"at": "2026-01-01", "stage": "pr", "status": "rejected", "commit": c}]});
+            activity(&[a], 1)
+        };
+        assert_eq!(rows(json!(commit))[0]["commit"], commit);
+        for bad in [
+            json!("C".repeat(40)),
+            json!("HEAD"),
+            json!("--output=x"),
+            json!(7),
+        ] {
+            assert!(rows(bad.clone())[0].get("commit").is_none(), "{bad}");
+        }
         assert_eq!(activity(&[], 15), Vec::<Value>::new());
         assert_eq!(act.len(), 4);
         assert_eq!(activity(&act, 1).len(), 0); // rows are not challenges
@@ -1136,6 +1232,186 @@ mod tests {
             .map(|r| r["submission"].clone())
             .collect();
         assert_eq!(ids, [json!("c-utc"), json!("c-offset"), json!("c-text")]);
+    }
+
+    #[test]
+    fn cost_is_baseline_over_record_score() {
+        let c = aiken();
+        assert_eq!(c["record"]["value"], 3.4817);
+        let cost = &c["cost"];
+        assert_eq!(
+            (&cost["unit"], &cost["per"], &cost["was"]),
+            (
+                &json!("lovelace"),
+                &json!("signature check"),
+                &json!(643118.0)
+            )
+        );
+        let now = cost["now"].as_f64().unwrap();
+        assert_eq!(now.round(), 184714.0);
+        assert_eq!(cost_of(&c), Some((now, 643118.0)));
+        assert_eq!(ada(184714.0), "0.185 ₳");
+        assert_eq!(ada(643118.0), "0.643 ₳");
+        assert_eq!(ada(now), "0.185 ₳");
+        // Small costs keep three significant figures, never `0.000 ₳`.
+        assert_eq!(ada(499.0), "0.000499 ₳");
+        assert_eq!(ada(500.0), "0.001 ₳");
+        assert_eq!(ada(123.0), "0.000123 ₳");
+        assert_eq!(ada(12.0), "0.0000120 ₳");
+        assert_eq!(ada(1.0), "0.00000100 ₳");
+        assert_eq!(ada(0.4), "< 0.000001 ₳");
+        assert_eq!(ada(99.996), "0.000100 ₳");
+        assert_eq!(ada(499.9999), "0.000500 ₳");
+        assert_eq!(
+            display_name(&json!({"slug": "s", "display": {"name": " "}})),
+            "s"
+        );
+        assert_eq!(
+            display_name(&json!({"slug": "s", "display": {"name": "N"}})),
+            "N"
+        );
+        // Only lovelace reads as ada.
+        let mut other = c.clone();
+        other["cost"]["unit"] = json!("cycles");
+        assert_eq!(ada_cost(&other), None);
+        assert_eq!(ada_cost(&c), cost_of(&c));
+        // No [cost]: null, and no cost to show.
+        assert_eq!(cost_of(&json!({"cost": null})), None);
+        assert_eq!(cost_of(&json!({})), None);
+    }
+
+    /// Review Focus 4: a challenge with only its baseline costs what it started at; a record
+    /// that is not a finite score above 0 gives no "now", never `inf`.
+    #[test]
+    fn cost_without_a_record_is_the_baseline() {
+        let dir = crate::pipeline::tests::repo();
+        let root = dir.join("challenges");
+        crate::pipeline::tests::record_baseline(&root);
+        std::fs::write(
+            root.join("toy").join(crate::context::FILE),
+            "one_line = \"x\"\nstakes = \"y\"\n[cost]\nbaseline = 500000\nunit = \"lovelace\"\nper = \"call\"\n",
+        )
+        .unwrap();
+        let (c, _) = build(&root, "toy");
+        assert!(c["record"].is_null());
+        assert_eq!(c["cost"]["was"], 500000.0);
+        assert_eq!(c["cost"]["now"], c["cost"]["was"]);
+        assert_eq!(cost_of(&c), Some((500000.0, 500000.0)));
+        let ctx = json!({"cost": {"baseline": 10.0, "unit": "lovelace", "per": "x"}});
+        for bad in [
+            json!({"value": 0.0}),
+            json!({"value": -1.0}),
+            json!({"value": null}),
+        ] {
+            let cost = cost(&ctx, Some(&bad));
+            assert!(cost["now"].is_null(), "{bad}");
+            assert_eq!(cost_of(&json!({ "cost": cost })), None, "{bad}");
+        }
+        assert_eq!(cost(&ctx, None)["now"], 10.0);
+        assert!(cost(&json!({}), None).is_null());
+        assert!(cost(&Value::Null, None).is_null());
+    }
+
+    #[test]
+    fn budget_uses_the_mean_of_record_and_baseline_runs() {
+        let ctx = json!({"budget": [
+            {"key": "cpu", "label": "Compute", "limit": 100.0},
+            {"key": "mem", "label": "Memory", "limit": 50.0},
+        ]});
+        let run = |cpu: Value| json!({"value": 1.0, "metrics": {"cpu": cpu, "mem": 4}});
+        let base = json!({"runs": [run(json!(10)), run(json!(20))]});
+        let rec = json!({"runs": [run(json!(3)), run(json!(4)), run(json!("x"))]});
+        let b = budget(&ctx, Some(&base), Some(&rec));
+        assert_eq!(
+            b,
+            json!([
+                {"key": "cpu", "label": "Compute", "limit": 100.0, "started": 15.0, "now": 3.5},
+                {"key": "mem", "label": "Memory", "limit": 50.0, "started": 4.0, "now": 4.0},
+            ])
+        );
+        // A metric the runs lack, or no entry at all: null.
+        let b = budget(
+            &ctx,
+            None,
+            Some(&json!({"runs": [{"metrics": {"mem": 1}}]})),
+        );
+        assert_eq!(
+            (&b[0]["started"], &b[0]["now"]),
+            (&Value::Null, &Value::Null)
+        );
+        assert_eq!(b[1]["now"], 1.0);
+        assert_eq!(budget(&json!({}), Some(&base), Some(&rec)), json!([]));
+        // The fixture: three rows, from the baseline's runs to the record's.
+        let c = aiken();
+        let b = c["budget"].as_array().unwrap();
+        let keys: Vec<&str> = b.iter().map(|r| r["key"].as_str().unwrap()).collect();
+        assert_eq!(keys, ["cpu_max", "mem_max", "script_bytes"]);
+        assert_eq!(b[0]["label"], "Compute");
+        assert_eq!(b[0]["limit"], 1e10);
+        assert_eq!(b[0]["started"], 3879000000.0);
+        assert_eq!(b[0]["now"], (3879000000.0_f64 / 3.4817).round());
+        assert_eq!(b[2]["started"], 1852.0);
+        assert_eq!(b[2]["now"], 1492.0);
+    }
+
+    #[test]
+    fn display_fields_and_their_fallbacks() {
+        let c = aiken();
+        let d = &c["display"];
+        assert_eq!(d["name"], "LMS");
+        assert_eq!(d["title"], "LMS signatures in Plutus V3");
+        assert_eq!(
+            d["headline"],
+            "Make quantum-safe signatures affordable on Cardano."
+        );
+        assert_eq!(d["params"], "RFC 8554 · SHA-256 · H10 · W4");
+        assert_eq!(d["plain"].as_array().unwrap().len(), 3);
+        assert_eq!(d["rules"].as_array().unwrap().len(), 5);
+        assert_eq!(d["diagram_title"], "lms-key.txt");
+        assert!(d["diagram"].as_str().unwrap().contains("public key (root)"));
+        assert!(d["diagram_caption"]
+            .as_str()
+            .unwrap()
+            .starts_with("How an LMS key works"));
+        assert!(d.get("agent_prompt").is_none() && d.get("cost").is_none());
+        assert_eq!(c["patch_mode"], true);
+        // Without display fields: the slug, today's title and the one-liner.
+        let ctx = json!({"one_line": "Do x.", "name": "", "plain": [], "headline": ""});
+        assert_eq!(
+            display(&ctx, "toy", "Toy title"),
+            json!({"name": "toy", "title": "Toy title", "headline": "Do x."})
+        );
+        assert_eq!(
+            display(&Value::Null, "toy", "toy"),
+            json!({"name": "toy", "title": "toy"})
+        );
+        let dir = crate::pipeline::tests::repo();
+        let root = dir.join("challenges");
+        crate::pipeline::tests::record_baseline(&root);
+        let (c, _) = build(&root, "toy");
+        assert_eq!(c["patch_mode"], false);
+        assert_eq!(c["display"]["name"], "toy");
+        assert!(c["cost"].is_null());
+        assert_eq!(c["budget"], json!([]));
+    }
+
+    #[test]
+    fn attempts_carry_no_page_field() {
+        let c = aiken();
+        for k in ["attempts", "patches"] {
+            for r in c[k].as_array().unwrap() {
+                assert!(r.get("page").is_none(), "{k}: {r}");
+            }
+        }
+        let dir = crate::pipeline::tests::repo();
+        let root = dir.join("challenges");
+        crate::pipeline::tests::record_baseline(&root);
+        let (c, _) = build(&root, "toy");
+        assert!(c["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a.get("page").is_none()));
     }
 
     #[test]

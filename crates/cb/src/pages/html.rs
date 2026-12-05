@@ -14,8 +14,8 @@
 //!     (leaking a `Box`, `String` or `Vec`, a lazily-initialised static, `include_str!`) to get
 //!     one into `lit` is forbidden; a test greps the `pages` sources for it, and the scanner
 //!     refuses incomplete or non-allowlisted markup whatever its origin.
-//!   - [`text`] (cb's own words), [`untrusted`] / [`untrusted_plain`] (submission text) and
-//!     [`visible`] (notes and diff lines): escaping.
+//!   - [`text`] (cb's own words) and [`untrusted`] / [`untrusted_plain`] (submission text):
+//!     escaping.
 //!   - [`el`]: an element whose tag and attribute names are on the allowlists below and whose
 //!     values are escaped and double-quoted.
 //!   - [`a`] / [`a_attrs`], [`script`], [`link`], [`blank_icon`]: the only elements that carry
@@ -48,7 +48,7 @@
 //! characters dropped, then `& < > " '` escaped.
 
 use super::config::Rgb;
-use crate::patch::{is_invisible, strip_invisible};
+use crate::patch::strip_invisible;
 use serde_json::Value;
 use std::fmt;
 
@@ -114,8 +114,8 @@ fn escape(s: &str) -> String {
 }
 
 /// Whitespace controls (`\n`, `\r`, `\t`, U+0085, U+2028, U+2029) as one space each, then
-/// every other `patch::is_invisible` character dropped.
-fn spaced(s: &str) -> String {
+/// every other `patch::is_invisible` character dropped: the text as `untrusted` shows it.
+pub(crate) fn visible(s: &str) -> String {
     let mapped: String = s
         .chars()
         .map(|c| match c {
@@ -135,35 +135,13 @@ pub(crate) fn text(s: &str) -> Html {
 /// dropped, escaped, then `<bdi>…</bdi>` (in that order, so the text can neither reorder what
 /// follows it nor close the `<bdi>`).
 pub(crate) fn untrusted(s: &str) -> Html {
-    Html(format!("<bdi>{}</bdi>", escape(&spaced(s))))
+    Html(format!("<bdi>{}</bdi>", escape(&visible(s))))
 }
 
 /// `untrusted` without the `<bdi>`, for elements whose content is text only (`<title>`,
 /// `<option>`, an SVG `<title>`), where a tag would show as text.
 pub(crate) fn untrusted_plain(s: &str) -> Html {
-    Html(escape(&spaced(s)))
-}
-
-/// One line of notes or a diff: escaped; a tab stays a tab (whitespace inside `<pre>`); each
-/// other `patch::is_invisible` character is shown as
-/// `<span class="inv" title="U+XXXX">U+XXXX</span>` instead of itself. Callers split lines
-/// first: a `\n` is a debug-build panic and is marked in a release build. Every marked
-/// character is at most U+FEFF, so the marker is always 46 bytes: the output is at most 46
-/// times the input's size (one-byte control characters such as U+0000 are the worst case).
-pub(crate) fn visible(s: &str) -> Html {
-    debug_assert!(!s.contains('\n'), "visible: one line at a time");
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if c != '\t' && is_invisible(c) {
-            let code = format!("U+{:04X}", u32::from(c));
-            out.push_str(&format!(
-                "<span class=\"inv\" title=\"{code}\">{code}</span>"
-            ));
-        } else {
-            escape_into(&mut out, c);
-        }
-    }
-    Html(out)
+    Html(escape(&visible(s)))
 }
 
 /// Tags `el` and `lit` accept. `script`, `style` and `link` are made only by their typed
@@ -445,12 +423,6 @@ fn is_ident(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b' ' | b'-'))
 }
 
-/// `s` if it may be the value of an `id`, `class`, `for` or other id reference:
-/// `[A-Za-z0-9_ -]+`. For values derived from data (a submission id is `[a-z0-9-]`).
-pub(crate) fn ident(s: &str) -> Option<&str> {
-    is_ident(s).then_some(s)
-}
-
 fn is_paint(s: &str) -> bool {
     let hex =
         |h: &str| matches!(h.len(), 3 | 4 | 6 | 8) && h.bytes().all(|b| b.is_ascii_hexdigit());
@@ -601,7 +573,7 @@ fn attrs_markup(tag: &str, attrs: &[(&'static str, &str)]) -> String {
             "el: attribute {name:?} twice on <{tag}>"
         );
         if rule.is_some_and(|r| value_ok(r, value)) {
-            out.push_str(&format!(" {name}=\"{}\"", escape(&spaced(value))));
+            out.push_str(&format!(" {name}=\"{}\"", escape(&visible(value))));
         } else {
             DROPPED.with(|d| d.set(d.get() + 1));
         }
@@ -920,7 +892,6 @@ impl Href {
     }
 
     /// `^[A-Za-z0-9-]{1,39}$`
-    #[allow(dead_code)] // wired in Task 10
     pub fn user(login: &str) -> Option<Href> {
         ((1..=39).contains(&login.len())
             && login
@@ -949,14 +920,6 @@ impl Href {
             .then(|| Href::new(format!("{base}/{path}"), Kind::Absolute))
     }
 
-    /// An internal page's section: `<path>#<id>`, `id` a fixed section name. Panics, in every
-    /// build, if `id` is not `[A-Za-z][A-Za-z0-9-]*`.
-    pub fn internal_at(path: &str, depth: usize, id: &'static str) -> Option<Href> {
-        assert!(name_at(id) == Some(id), "Href::internal_at: {id:?}");
-        let h = Href::internal(path, depth)?;
-        Some(Href::new(format!("{}#{id}", h.url), Kind::Internal))
-    }
-
     /// `#id` on the same page, for an id written in `cb`'s source. Panics, in every build, if
     /// `id` is not `[A-Za-z][A-Za-z0-9-]*`.
     pub fn fragment(id: &'static str) -> Href {
@@ -976,6 +939,7 @@ impl Href {
         .then(|| Href::new(format!("#{id}"), Kind::Fragment))
     }
 
+    #[cfg(test)]
     pub fn as_str(&self) -> &str {
         &self.url
     }
@@ -1025,22 +989,6 @@ pub(crate) fn table_wrap(name: &'static str, table: Html) -> Html {
     )
 }
 
-/// [`table_wrap`] for a table of which a page may have several alike (a submission's runs):
-/// the region is named by the table's own caption, `aria-labelledby` its id, so every region
-/// on the page has a distinct name.
-pub(crate) fn table_wrap_by(caption_id: &str, table: Html) -> Html {
-    el(
-        "div",
-        &[
-            ("class", "table-wrap"),
-            ("tabindex", "0"),
-            ("role", "region"),
-            ("aria-labelledby", caption_id),
-        ],
-        table,
-    )
-}
-
 /// `<table class="<class> stack" role="table">`: `caption`, a head row of `cols` (from
 /// [`stack_col`]) and `rows` (from [`stack_row`]).
 pub(crate) fn stack_table(class: &str, caption: Html, cols: Html, rows: Html) -> Html {
@@ -1081,17 +1029,12 @@ pub(crate) fn stack_cell(label: &str, class: &'static str, body: Html) -> Html {
     el("td", &attrs, body)
 }
 
-/// A `stack` table's one row when it has none: a cell across all `cols` columns.
-pub(crate) fn stack_note_row(cols: usize, body: Html) -> Html {
-    let n = cols.to_string();
-    stack_row(&[], el("td", &[("role", "cell"), ("colspan", &n)], body))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pages::config::Rgb;
     use crate::pages::fixture::{HOSTILE_NOTES, HOSTILE_SUMMARY, LONG_TOKEN_LEN};
+    use crate::patch::is_invisible;
 
     #[test]
     fn html_escapes_and_links_only_through_the_allowlist() {
@@ -1100,10 +1043,6 @@ mod tests {
             "&lt;a href=&quot;x&quot;&gt;&amp;&#39;"
         );
         assert_eq!(untrusted("a\u{202E}<b>").as_str(), "<bdi>a&lt;b&gt;</bdi>");
-        assert_eq!(
-            visible("x\u{202E}y").as_str(),
-            "x<span class=\"inv\" title=\"U+202E\">U+202E</span>y"
-        );
         assert_eq!(
             el("td", &[("data-label", "\"><script>")], text("v")).as_str(),
             "<td data-label=\"&quot;&gt;&lt;script&gt;\">v</td>"
@@ -1157,8 +1096,6 @@ mod tests {
         assert!(Repo::parse("a/b/c").is_none());
     }
 
-    const MARKER_LEN: usize = 46;
-
     /// Undoes `escape`; None if the text holds a raw `< > " '` or an `&` that `escape` did not write.
     fn unescape(s: &str) -> Option<String> {
         let mut out = String::new();
@@ -1181,38 +1118,6 @@ mod tests {
             } else {
                 out.push(c);
                 rest = &rest[c.len_utf8()..];
-            }
-        }
-        Some(out)
-    }
-
-    /// Reads `visible`'s output back into the text it was given.
-    fn unvisible(s: &str) -> Option<String> {
-        let mut out = String::new();
-        let mut rest = s;
-        while !rest.is_empty() {
-            match rest.find("<span class=\"inv\" title=\"U+") {
-                Some(0) => {
-                    let code = rest.get(27..31)?;
-                    let marker = format!("<span class=\"inv\" title=\"U+{code}\">U+{code}</span>");
-                    if !rest.starts_with(&marker) {
-                        return None;
-                    }
-                    let c = char::from_u32(u32::from_str_radix(code, 16).ok()?)?;
-                    if !is_invisible(c) || c == '\t' {
-                        return None;
-                    }
-                    out.push(c);
-                    rest = &rest[marker.len()..];
-                }
-                Some(i) => {
-                    out.push_str(&unescape(&rest[..i])?);
-                    rest = &rest[i..];
-                }
-                None => {
-                    out.push_str(&unescape(rest)?);
-                    rest = "";
-                }
             }
         }
         Some(out)
@@ -1281,19 +1186,6 @@ mod tests {
             assert_eq!(unescape(inner), Some(spaced_ref(s)), "untrusted {s:?}");
             assert!(!inner.chars().any(is_invisible), "untrusted {s:?}");
             assert_eq!(untrusted_plain(s).as_str(), inner, "untrusted_plain {s:?}");
-            // `visible` takes one line: callers split on '\n' first.
-            for line in s.split('\n') {
-                let v = visible(line);
-                assert_eq!(
-                    unvisible(v.as_str()).as_deref(),
-                    Some(line),
-                    "visible {line:?}"
-                );
-                assert!(
-                    !v.as_str().chars().any(|c| is_invisible(c) && c != '\t'),
-                    "visible {line:?}"
-                );
-            }
             let e = el("td", &[("data-label", s), ("title", s)], untrusted(s));
             let rest = e.as_str().strip_prefix("<td data-label=\"").unwrap();
             let (label, rest) = rest.split_once('"').unwrap();
@@ -1310,31 +1202,19 @@ mod tests {
 
     #[test]
     fn hostile_fixture_text_stays_text() {
-        let notes = Html::concat(HOSTILE_NOTES.split('\n').map(visible));
-        for h in [
-            untrusted(HOSTILE_SUMMARY),
-            text(HOSTILE_SUMMARY),
-            notes.clone(),
-        ] {
+        for h in [untrusted(HOSTILE_SUMMARY), text(HOSTILE_SUMMARY)] {
             for bad in ["<img", "<script", "</pre"] {
                 assert!(!h.as_str().contains(bad), "{bad}");
             }
         }
-        // `text` is for trusted text and keeps what it is given; the other two drop or mark bidi.
+        // `text` is for trusted text and keeps what it is given; `untrusted` drops bidi.
         assert!(!untrusted(HOSTILE_SUMMARY).as_str().contains('\u{202E}'));
-        assert!(!notes.as_str().contains('\u{202E}'));
         assert!(untrusted(HOSTILE_SUMMARY)
             .as_str()
             .contains("&lt;img src=x onerror=alert(1)&gt;"));
         assert!(untrusted(HOSTILE_SUMMARY)
             .as_str()
             .ends_with(&format!("{}</bdi>", "A".repeat(LONG_TOKEN_LEN))));
-        assert!(notes
-            .as_str()
-            .contains("&lt;/pre&gt;&lt;script&gt;alert(1)&lt;/script&gt;"));
-        assert!(notes
-            .as_str()
-            .contains("see <span class=\"inv\" title=\"U+202E\">U+202E</span>txt.exe"));
     }
 
     #[test]
@@ -1365,60 +1245,6 @@ mod tests {
         assert_eq!(
             el("p", &[("title", "a\nb\u{202E}")], Html::default()).as_str(),
             "<p title=\"a b\"></p>"
-        );
-    }
-
-    #[test]
-    fn visible_marks_every_invisible_character_but_tab() {
-        let m = |code: &str| format!("<span class=\"inv\" title=\"U+{code}\">U+{code}</span>");
-        assert_eq!(visible("\u{202E}").as_str(), m("202E"));
-        assert_eq!(
-            visible("é\u{200B}日\u{FEFF}").as_str(),
-            format!("é{}日{}", m("200B"), m("FEFF"))
-        );
-        assert_eq!(visible("x\0").as_str(), format!("x{}", m("0000")));
-        assert_eq!(
-            visible("\u{0085}\u{2029}\r").as_str(),
-            format!("{}{}{}", m("0085"), m("2029"), m("000D"))
-        );
-        assert_eq!(visible("\tif x {\t").as_str(), "\tif x {\t");
-        // Escaped spellings of characters stay text: the browser never decodes them.
-        assert_eq!(
-            visible("&#x202E;\\uD800&#xD800;").as_str(),
-            "&amp;#x202E;\\uD800&amp;#xD800;"
-        );
-        assert_eq!(visible("<'\">").as_str(), "&lt;&#39;&quot;&gt;");
-        assert_eq!(m("0000").len(), MARKER_LEN);
-        // Worst case: one-byte control characters, MARKER_LEN times the input.
-        let worst = "\0".repeat(4096);
-        assert_eq!(visible(&worst).as_str().len(), MARKER_LEN * worst.len());
-        let all: String = (0..=0x10FFFFu32)
-            .filter_map(char::from_u32)
-            .filter(|c| is_invisible(*c) && !matches!(c, '\t' | '\n'))
-            .collect();
-        // A tag character (U+E0000–E007F, four bytes) takes a marker two bytes longer: still
-        // under MARKER_LEN times its own length.
-        let long = all.chars().filter(|c| u32::from(*c) > 0xFFFF).count();
-        assert_eq!(long, 0x80);
-        assert_eq!(
-            visible(&all).as_str().len(),
-            MARKER_LEN * all.chars().count() + 2 * long
-        );
-        assert!(visible("\u{E0041}").as_str().contains(">U+E0041<"));
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    fn visible_takes_one_line_in_debug() {
-        assert!(std::panic::catch_unwind(|| visible("a\nb")).is_err());
-    }
-
-    #[cfg(not(debug_assertions))]
-    #[test]
-    fn visible_marks_a_newline_in_release() {
-        assert_eq!(
-            visible("a\nb").as_str(),
-            "a<span class=\"inv\" title=\"U+000A\">U+000A</span>b"
         );
     }
 
@@ -1572,9 +1398,9 @@ mod tests {
             .as_str(),
             "<circle fill=\"#5b3fd1\" r=\"2\"></circle>"
         );
-        assert_eq!(ident("alice-x"), Some("alice-x"));
+        assert!(is_ident("alice-x"));
         for bad in ["", "a\"b", "a<b", "a\u{202E}", "a:b", "a.b"] {
-            assert_eq!(ident(bad), None, "{bad:?}");
+            assert!(!is_ident(bad), "{bad:?}");
         }
     }
 
