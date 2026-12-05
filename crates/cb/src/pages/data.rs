@@ -1,13 +1,15 @@
 //! The JSON the pages render beyond what the page script already had: the
 //! public part of each attempt's runs, one object per patch submission with
-//! its verdict, value and lineage, and the page of each attempt.
+//! its verdict, value and lineage, the page of each attempt, the hub's recent
+//! activity and upcoming challenges, and each challenge's threat model.
 //!
 //! Everything here comes from `results.jsonl`, which a stranger's submission
 //! or run wrote: every field is treated as JSON of any type and any size.
 //! Only allowlisted keys and shapes are copied, strings are clipped and have
 //! invisible characters stripped, and nothing panics.
 
-use super::{clip, MAX_PATCH};
+use super::config::SiteConfig;
+use super::{clip, plain, MAX_PATCH};
 use crate::patch::{is_id, strip_invisible};
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -22,6 +24,12 @@ const MAX_HOST: usize = 120;
 const MAX_FIELD: usize = 200;
 /// Longest timestamp of a patch object.
 const MAX_AT: usize = 64;
+/// THREAT_MODEL.md: the most bytes read, sections and items kept, and characters per item.
+const MAX_THREAT_FILE: u64 = 64 * 1024;
+const MAX_THREAT_SECTIONS: usize = 8;
+const MAX_THREAT_ITEMS: usize = 8;
+const MAX_THREAT_ITEM: usize = 600;
+const MAX_THREAT_TITLE: usize = 200;
 
 /// `^[a-z][a-z0-9_]{0,39}$`: a metric key that can be shown and selected on as it is.
 fn metric_key(k: &str) -> bool {
@@ -269,6 +277,156 @@ pub(crate) fn blob_patch(repo: &Path, sha: &str) -> Option<String> {
     }
     let text = String::from_utf8(cat_file(repo, &["blob", sha])?).ok()?;
     crate::patch::split(&text).is_ok().then_some(text)
+}
+
+/// At most `max` bytes of a file, as text (invalid UTF-8 replaced), cut at its last whole
+/// line when the file is longer. None if it cannot be read.
+fn read_capped(path: &Path, max: u64) -> Option<String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(max + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > max {
+        buf.truncate(max as usize);
+        let end = buf.iter().rposition(|b| *b == b'\n').unwrap_or(0);
+        buf.truncate(end);
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// A threat-model line as plain text: Markdown inline syntax and invisible characters dropped.
+fn plain_line(s: &str, max: usize) -> String {
+    clip(&plain(&strip_invisible(s)), max)
+}
+
+/// THREAT_MODEL.md: each "## " section's title (number prefix dropped) and its "- " bullets as plain() text,
+/// each clipped to 600; ≤ 8 sections, ≤ 8 items each. [] if the file is missing.
+///
+/// The file is the maintainer's, but it is read as text of any shape: fenced code is
+/// skipped, a `# ` heading ends the current section, a line that continues a bullet (indented,
+/// or straight after it) joins it, and a section with no bullets is left out.
+pub(crate) fn threat_model(dir: &Path) -> Value {
+    let Some(text) = read_capped(&dir.join("THREAT_MODEL.md"), MAX_THREAT_FILE) else {
+        return json!([]);
+    };
+    // (title, raw items) per `## ` section; `in_section` is false after a `# ` heading.
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    let mut in_section = false;
+    let mut in_item = false;
+    let mut in_fence = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            in_item = false;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if let Some(h) = line.strip_prefix("## ") {
+            let h = h.trim();
+            let title = match h.split_once(". ") {
+                Some((n, rest)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => rest,
+                _ => h,
+            };
+            sections.push((plain_line(title, MAX_THREAT_TITLE), Vec::new()));
+            in_section = true;
+            in_item = false;
+        } else if line.starts_with("# ") || line == "#" {
+            in_section = false;
+            in_item = false;
+        } else if !in_section || t.is_empty() {
+            in_item = false;
+        } else if let Some(item) = line.strip_prefix("- ") {
+            if let Some((_, items)) = sections.last_mut() {
+                items.push(item.to_string());
+                in_item = true;
+            }
+        } else if in_item && !t.starts_with('#') {
+            if let Some(last) = sections.last_mut().and_then(|(_, i)| i.last_mut()) {
+                // A space, not a newline: `strip_invisible` drops control characters.
+                last.push(' ');
+                last.push_str(t);
+            }
+        } else {
+            in_item = false;
+        }
+    }
+    sections
+        .into_iter()
+        .filter_map(|(title, items)| {
+            let items: Vec<String> = items
+                .iter()
+                .map(|i| plain_line(i, MAX_THREAT_ITEM))
+                .filter(|i| !i.is_empty())
+                .take(MAX_THREAT_ITEMS)
+                .collect();
+            (!title.is_empty() && !items.is_empty())
+                .then(|| json!({"title": title, "items": items}))
+        })
+        .take(MAX_THREAT_SECTIONS)
+        .collect()
+}
+
+/// The n newest non-baseline attempts across challenges: {slug, at, by, submission?, stage, status, value, page?}.
+///
+/// Newest by `at`, ties broken by results order (later first). Only challenges whose
+/// `attempts` is an array take part (a research challenge's is a count object). Every field
+/// is re-checked as it is copied: `by` and `at` as clipped text, `submission` through
+/// `submission_id`, `stage` and `status` as short words, `value` finite; `page` is the
+/// attempt's own page, and only when its challenge has a page.
+pub(crate) fn activity(challenges: &[Value], n: usize) -> Vec<Value> {
+    // (at, results index, row)
+    let mut rows: Vec<(String, usize, Value)> = Vec::new();
+    for c in challenges {
+        let (Some(slug), Some(attempts)) = (c["slug"].as_str(), c["attempts"].as_array()) else {
+            continue;
+        };
+        let has_page = c["page"].is_string();
+        for (i, a) in attempts.iter().enumerate() {
+            if a["stage"] == "baseline" || a["status"] == "baseline" {
+                continue;
+            }
+            let at = text(&a["at"], MAX_AT).unwrap_or_default();
+            let mut row = json!({
+                "slug": slug,
+                "at": at,
+                "by": text(&a["by"], MAX_FIELD),
+                "stage": a["stage"].as_str().filter(|s| word(s)),
+                "status": a["status"].as_str().filter(|s| word(s)),
+                "value": finite(&a["value"]),
+            });
+            if let Some(id) = submission_id(&a["submission"]) {
+                row["submission"] = id.into();
+            }
+            if let Some(page) = a["page"].as_str().filter(|_| has_page) {
+                row["page"] = page.into();
+            }
+            // `attempts` is newest first: index `i` is results entry `len - 1 - i`.
+            rows.push((at, attempts.len() - 1 - i, row));
+        }
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    rows.into_iter().take(n).map(|(_, _, r)| r).collect()
+}
+
+/// site.toml's upcoming list minus any slug already listed (warns "site.toml: upcoming <slug> is already listed").
+pub(crate) fn upcoming(cfg: &SiteConfig, listed: &[&str]) -> Vec<Value> {
+    cfg.upcoming
+        .iter()
+        .filter(|u| {
+            let dup = listed.contains(&u.slug.as_str());
+            if dup {
+                eprintln!("site.toml: upcoming {} is already listed", u.slug);
+            }
+            !dup
+        })
+        .map(|u| json!(u))
+        .collect()
 }
 
 #[cfg(test)]
@@ -718,7 +876,7 @@ mod tests {
                 .iter()
                 .all(|p| p["id"] != bad));
         }
-        crate::pages::write(&root, &out, &["toy".to_string()], "t").unwrap();
+        crate::pages::write(&root, &out, &["toy".to_string()], "t", "https://x").unwrap();
         assert!(!out.join("evil.patch").exists() && !dir.join("evil.patch").exists());
         assert!(!out.join("diffs").exists(), "no diff is published at all");
     }
@@ -835,5 +993,152 @@ mod tests {
             }
         }
         assert!(!target.exists());
+    }
+
+    fn threat(name: &str, text: &[u8]) -> Value {
+        let dir = crate::paths::scratch(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("THREAT_MODEL.md"), text).unwrap();
+        threat_model(&dir)
+    }
+
+    #[test]
+    fn the_threat_model_is_plain_text_sections() {
+        let dir = crate::paths::scratch("threat-none");
+        assert_eq!(threat_model(&dir), json!([])); // no directory, no file
+        std::fs::create_dir_all(dir.join("THREAT_MODEL.md")).unwrap();
+        assert_eq!(threat_model(&dir), json!([])); // a directory is not a file
+        let t = threat(
+            "threat-shape",
+            "# Threat model\n\nIntro.\n\n## 1. Scope **now**\n\n- a [link](https://x) **b** `c` mail me@x.io\n  continued\nand lazily\n- \u{202E}second\n\n- third\n\n```\n## 2. Not a heading\n- not an item\n```\n\n## Prose only\n\nNo bullets here.\n\n# Appendix\n\n- orphan\n\n## 12. Last\n- * not emphasis\n### Sub\n- kept\n".as_bytes(),
+        );
+        assert_eq!(
+            t,
+            json!([
+                {"title": "Scope now", "items": ["a link b c mail [email] continued and lazily", "second", "third"]},
+                {"title": "Last", "items": ["* not emphasis", "kept"]}
+            ])
+        );
+        // Bounded: 8 sections of 8 items, 600 characters an item.
+        let mut big = String::new();
+        // Under the 64 KiB read cap: 10 sections of 10 items of 620 characters.
+        for i in 0..10 {
+            big += &format!("## S{i}\n");
+            for j in 0..10 {
+                big += &format!("- item {j} {}\n", "x".repeat(610));
+            }
+        }
+        assert!(big.len() < MAX_THREAT_FILE as usize);
+        let t = threat("threat-big", big.as_bytes());
+        let secs = t.as_array().unwrap();
+        assert_eq!(secs.len(), 8);
+        assert!(secs
+            .iter()
+            .all(|s| s["items"].as_array().unwrap().len() == 8));
+        assert_eq!(
+            secs[0]["items"][0].as_str().unwrap().chars().count(),
+            MAX_THREAT_ITEM + 1
+        );
+    }
+
+    #[test]
+    fn any_threat_model_parses_without_panicking() {
+        let mut inputs: Vec<Vec<u8>> = [
+            "",
+            "#",
+            "##",
+            "## ",
+            "## . ",
+            "## 1.",
+            "## 1. ",
+            "-",
+            "- ",
+            "## a\n-",
+            "## a\n- [",
+            "## a\n- [](",
+            "## a\n- ](",
+            "## a\n- [x](y",
+            "## a\n- @",
+            "## a\n- a@.",
+            "## a\n- @b.c",
+            "## a\n- a@b.",
+            "```",
+            "## a\n```\n- x",
+            "\r\n## a\r\n- b\r\n",
+            "## é\u{202E}\n- ü\u{200B}",
+        ]
+        .iter()
+        .map(|s| s.as_bytes().to_vec())
+        .collect();
+        inputs.push(vec![
+            0xff, 0xfe, b'#', b'#', b' ', 0xc3, b'\n', b'-', b' ', 0xe2, 0x80,
+        ]);
+        inputs.push(b"## a\n- ".iter().copied().chain([b'x'; 200_000]).collect());
+        for (i, text) in inputs.iter().enumerate() {
+            let t = threat(&format!("threat-any-{i}"), text);
+            for s in t.as_array().unwrap() {
+                assert!(s["title"].is_string() && !s["items"].as_array().unwrap().is_empty());
+            }
+        }
+        // `\r\n` lines and invisible characters.
+        assert_eq!(
+            threat("threat-crlf", b"## a\r\n- b\r\n"),
+            json!([{"title": "a", "items": ["b"]}])
+        );
+        assert_eq!(
+            threat("threat-bidi", "## é\u{202E}\n- ü\u{200B}".as_bytes()),
+            json!([{"title": "é", "items": ["ü"]}])
+        );
+    }
+
+    #[test]
+    fn activity_is_newest_first_and_re_checked() {
+        let row = |at: &str, id: Value, by: &str| {
+            json!({"at": at, "stage": "pr", "status": "rejected", "submission": id, "by": by,
+                   "value": 1.5, "page": "p/s/x.html", "summary": "never copied"})
+        };
+        let a = json!({"slug": "a", "page": "a/index.html", "attempts": [
+            row("2026-01-02", json!("al-two"), "al"),
+            row("2026-01-02", json!("al-one"), "al"),
+            {"at": "2026-01-09", "stage": "baseline", "status": "baseline", "by": "baseline"},
+        ]});
+        let b = json!({"slug": "b", "page": null, "attempts": [
+            row("2026-01-03", json!("../x"), "bo\u{202E}b"),
+            row("2026-01-02", json!(7), "bob"),
+        ]});
+        let research = json!({"slug": "r", "attempts": {"accepted": 3}});
+        let odd = json!({"attempts": [row("2026-01-09", json!("zz-z"), "z")]}); // no slug
+        let act = activity(&[a, b, research, odd, json!(null)], 10);
+        let ids: Vec<(&str, Option<&str>)> = act
+            .iter()
+            .map(|r| (r["slug"].as_str().unwrap(), r["submission"].as_str()))
+            .collect();
+        // Ties on `at`: the later results entry (earlier in `attempts`) first; then challenge order.
+        assert_eq!(
+            ids,
+            [
+                ("b", None),
+                ("a", Some("al-two")),
+                ("a", Some("al-one")),
+                ("b", None)
+            ]
+        );
+        assert_eq!(act[0]["by"], "bob");
+        assert!(act[0].get("page").is_none() && act[0].get("summary").is_none());
+        assert_eq!(act[1]["page"], "p/s/x.html");
+        assert_eq!(activity(&[], 15), Vec::<Value>::new());
+        assert_eq!(act.len(), 4);
+        assert_eq!(activity(&act, 1).len(), 0); // rows are not challenges
+    }
+
+    #[test]
+    fn upcoming_leaves_out_what_is_listed() {
+        let cfg = super::super::config::parse(crate::pages::fixture::FIXTURE_SITE_TOML).unwrap();
+        let u = upcoming(&cfg, &["plutus-slh-dsa", "aiken-lms"]);
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0]["slug"], "zkposp-guest-cycles");
+        assert_eq!(u[0]["when"], "Later");
+        assert!(u[0]["link"].is_null());
+        assert_eq!(upcoming(&cfg, &[]).len(), 2);
     }
 }

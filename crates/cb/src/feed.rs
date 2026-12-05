@@ -217,17 +217,20 @@ pub fn build(
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
     slugs.sort();
+    // Checked before anything is written; `pages::write` takes the same value. A usable URL
+    // comes back with its trailing slashes dropped, as the feed URLs always had them.
+    let base = crate::pages::base_url(base_url)?;
     std::fs::create_dir_all(out.join("feeds")).map_err(|e| e.to_string())?;
     let mut feeds = Vec::new();
     for slug in &slugs {
-        let url = format!("{}/feeds/{slug}.json", base_url.trim_end_matches('/'));
+        let url = format!("{base}/feeds/{slug}.json");
         let f = feed(root, slug, &url, generated_at)?;
         let path = out.join("feeds").join(format!("{slug}.json"));
         std::fs::write(&path, serde_json::to_string_pretty(&f).unwrap() + "\n")
             .map_err(|e| format!("{}: {e}", path.display()))?;
         feeds.push(f);
     }
-    crate::pages::write(root, out, &slugs, generated_at)?;
+    crate::pages::write(root, out, &slugs, generated_at, &base)?;
     Ok(slugs)
 }
 
@@ -458,5 +461,22 @@ mod tests {
                 .any(|p| p.as_str().unwrap().contains("submissions")),
             "{forbidden:?}"
         );
+    }
+
+    #[test]
+    fn an_unusable_base_url_fails_before_anything_is_written() {
+        let dir = crate::pipeline::tests::repo();
+        let root = dir.join("challenges");
+        crate::pipeline::tests::record_baseline(&root);
+        let out = crate::paths::scratch("feed-bad-base");
+        let e = build(&root, &out, "localhost:8000", "t").unwrap_err();
+        assert!(e.contains("--base-url"), "{e}");
+        assert!(!out.exists());
+        // A trailing slash makes the same feed URL as before.
+        build(&root, &out, "https://x/", "t").unwrap();
+        let f: Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("feeds/toy.json")).unwrap())
+                .unwrap();
+        assert_eq!(f["url"], "https://x/feeds/toy.json");
     }
 }

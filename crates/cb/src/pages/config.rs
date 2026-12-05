@@ -160,7 +160,6 @@ fn luminance([r, g, b]: [u8; 3]) -> f64 {
 }
 
 /// WCAG 2 contrast ratio of two #rrggbb colours (≥ 1.0); None if either is not #rrggbb.
-#[allow(dead_code)] // `pub(crate)` for Task 13's stylesheet contrast test
 pub(crate) fn contrast(a: &str, b: &str) -> Option<f64> {
     let (la, lb) = (luminance(rgb(a)?), luminance(rgb(b)?));
     let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
@@ -288,7 +287,6 @@ pub(crate) fn parse(src: &str) -> Result<SiteConfig, Vec<String>> {
 }
 
 /// `<repo_root>/site.toml`: missing → default; broken → each problem on stderr prefixed "site.toml: ", then default.
-#[allow(dead_code)] // wired into `pages::write` by Task 4
 pub(crate) fn load(repo_root: &Path) -> SiteConfig {
     let problems = match std::fs::read_to_string(repo_root.join(FILE)) {
         Ok(src) => match parse(&src) {
@@ -305,7 +303,6 @@ pub(crate) fn load(repo_root: &Path) -> SiteConfig {
 }
 
 /// The repo root for a challenges root: its parent, or "." when that is empty.
-#[allow(dead_code)] // wired into `pages::write` by Task 4
 pub(crate) fn repo_root(root: &Path) -> PathBuf {
     match root.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
