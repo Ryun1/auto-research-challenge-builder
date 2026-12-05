@@ -1,6 +1,6 @@
 // Enhancements on every page, after lib.js (CB). Each page is complete without this script;
 // each feature runs on its own, so one that fails leaves the rest, and its part of the page,
-// as the server wrote it. `hidden` controls are shown once they work; only the filter hides.
+// as the server wrote it. `hidden` controls are shown once they work.
 // Logins, statuses, PR titles, the hash and storage are untrusted: the DOM is built through
 // el() (TAGS, checked classes), textContent and attr() (ATTRS; hrefs through CB), and a
 // hash or stored value is used only if it equals one of the page's own values.
@@ -11,20 +11,13 @@
   var root = document.body.getAttribute("data-root") || "";
   var ROOT = /^(\.\.\/)*$/.test(root) ? root : "";
   var THEMES = ["system", "light", "dark"];
-  // The outcome classes the attempts rows carry (num::outcome), in the order offered.
-  var OUTCOMES = ["good", "wait", "plain", "bad", "warn", "base"];
-  var OUTCOME_LABELS = Object.freeze({
-    good: "Record", wait: "Claims a record", plain: "Valid, not a record",
-    bad: "Failed or rejected", warn: "Run failed", base: "Baseline"
-  });
 
   // helpers (the same text as research.js's; the scan pins both)
   var ATTRS = Object.freeze({
-    "class": 1, id: 1, "for": 1, value: 1, href: 1, rel: 1, title: 1, "aria-label": 1,
-    "aria-live": 1, "data-theme": 1
+    "class": 1, href: 1, rel: 1, title: 1, "aria-label": 1, "aria-live": 1, "data-theme": 1
   });
   var TAGS = Object.freeze({
-    a: 1, bdi: 1, label: 1, li: 1, option: 1, p: 1, select: 1, span: 1, ul: 1
+    a: 1, bdi: 1, li: 1, p: 1, span: 1, ul: 1
   });
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   // The one way this file sets an attribute: a name from ATTRS, an href through safeUrl.
@@ -160,70 +153,6 @@
     });
   }
 
-  // the attempts filter
-  function select(id, label, all, options) {
-    var s = attr(el("select"), "id", id);
-    add(s, attr(el("option", null, all), "value", ""));
-    options.forEach(function (o) { add(s, attr(el("option", null, o[1]), "value", o[0])); });
-    return { box: add(el("span", "filter"), attr(el("label", null, label), "for", id), " ", s), select: s };
-  }
-  function filters() {
-    var form = document.querySelector("form.filters");
-    var table = document.querySelector("table.attempts");
-    if (!form || !table) return;
-    var rows = table.querySelectorAll("tbody tr");
-    var authors = [], present = [];
-    each(rows, function (r) {
-      var by = r.getAttribute("data-by"), st = r.getAttribute("data-status");
-      if (by && authors.indexOf(by) < 0) authors.push(by);
-      if (st && present.indexOf(st) < 0) present.push(st);
-    });
-    authors.sort();
-    var outcomes = OUTCOMES.filter(function (s) { return present.indexOf(s) >= 0; });
-    var outSel = select("filter-status", "Outcome", "All outcomes", outcomes.map(function (s) {
-      return [s, OUTCOME_LABELS[s]];
-    }));
-    var bySel = select("filter-by", "Author", "All authors", authors.map(function (a) { return [a, a]; }));
-    var count = attr(el("p", "filter-count"), "aria-live", "polite");
-    // A value from the hash counts only when it is one of the options built above.
-    function known(f) {
-      return {
-        by: authors.indexOf(f.by) >= 0 ? f.by : "",
-        status: outcomes.indexOf(f.status) >= 0 ? f.status : ""
-      };
-    }
-    function apply(f, say) {
-      outSel.select.value = f.status;
-      bySel.select.value = f.by;
-      var shown = 0;
-      each(rows, function (r) {
-        var row = { by: r.getAttribute("data-by") || "", status: r.getAttribute("data-status") || "" };
-        var ok = CB.rowMatches(row, f);
-        r.hidden = !ok;
-        if (ok) shown++;
-      });
-      if (say) count.textContent = shown + " of " + rows.length + " attempts";
-    }
-    function changed() {
-      var f = known({ by: bySel.select.value, status: outSel.select.value });
-      apply(f, true);
-      history.replaceState(null, "", CB.filterHash(f));
-    }
-    outSel.select.addEventListener("change", changed);
-    bySel.select.addEventListener("change", changed);
-    form.addEventListener("submit", function (e) { e.preventDefault(); });
-    var f = known(CB.parseFilter(location.hash));
-    var active = !!(f.by || f.status);
-    add(form, outSel.box, bySel.box, count);
-    form.hidden = false;
-    apply(f, active);
-    window.addEventListener("hashchange", function () {
-      var h = location.hash;
-      if (h.indexOf("#attempts") === 0) apply(known(CB.parseFilter(h)), true);
-    });
-    if (active) document.getElementById("attempts").scrollIntoView();
-  }
-
   // open pull requests, from the deploy's state.json on this site
   function openPrs() {
     var box = document.getElementById("open-prs");
@@ -267,7 +196,6 @@
     guarded(theme);
     guarded(copyButtons);
     guarded(times);
-    guarded(filters);
     guarded(openPrs);
   });
 })();

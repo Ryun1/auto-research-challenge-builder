@@ -346,15 +346,6 @@ fn how(open: &[&Value], public_repo: bool) -> Html {
     section("how", "How entering works", body)
 }
 
-/// The page key of an activity row's page (`<slug>/s/<key>.html`), as the submission pages
-/// name it: a patch id as is, a commit by 7 digits.
-fn page_label<'a>(slug: &str, page: &'a str) -> Option<&'a str> {
-    page.strip_prefix(slug)?
-        .strip_prefix("/s/")?
-        .strip_suffix(".html")
-        .map(super::key_label)
-}
-
 /// The recent-activity table; empty when there is none.
 fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
     const HEAD: [&str; 6] = ["When", "Challenge", "Who", "Submission", "Outcome", "Value"];
@@ -375,15 +366,8 @@ fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
             Some(b) => untrusted(b),
             None => text("–"),
         };
-        let page = r["page"].as_str();
-        let label = r["submission"]
-            .as_str()
-            .or_else(|| page.and_then(|p| page_label(slug, p)));
-        let submission = match label {
-            Some(l) => a(
-                page.and_then(|p| Href::internal(p, 0)).as_ref(),
-                untrusted(l),
-            ),
+        let submission = match r["submission"].as_str() {
+            Some(l) => untrusted(l),
             None => text("–"),
         };
         let cells = [
@@ -483,8 +467,8 @@ mod tests {
         let h = std::fs::read_to_string(out.join("index.html")).unwrap();
         assert!(h.contains("<h1>Cardano post-quantum challenges</h1>"));
         assert!(h.contains("aiken-lms/index.html"));
-        assert!(h.contains("1.3418") && h.contains("≥ 1.3553"));
-        assert!(h.contains("9 attempts by 7 people"), "{h}");
+        assert!(h.contains("3.4817") && h.contains("≥ 3.5166"));
+        assert!(h.contains("11 attempts by 9 people"), "{h}");
         assert!(
             h.contains("SLH-DSA-SHA2-128s verification in Plutus V3")
                 && h.contains("Not open yet. After aiken-lms")
@@ -560,10 +544,10 @@ mod tests {
         assert!(!h.contains("id=\"closed\""));
         assert!(steps(&h) == 7 && !h.contains(HOW_NOTE));
         assert!(h.contains("Run cb work &lt;slug&gt;"));
-        assert!(h.contains("<span class=\"label\">Record</span> <strong class=\"rec-value\">1.3418</strong> held by <bdi>alice</bdi>"));
-        assert!(h.contains("<span class=\"label\">Next record needs</span> <strong class=\"bar-value\">≥ 1.3553</strong>"));
+        assert!(h.contains("<span class=\"label\">Record</span> <strong class=\"rec-value\">3.4817</strong> held by <bdi>heidi</bdi>"));
+        assert!(h.contains("<span class=\"label\">Next record needs</span> <strong class=\"bar-value\">≥ 3.5166</strong>"));
         assert!(h.contains(
-            "last activity <time datetime=\"2026-12-04T13:00:00Z\">2026-12-04 13:00 UTC</time>"
+            "last activity <time datetime=\"2026-12-04T20:30:00Z\">2026-12-04 20:30 UTC</time>"
         ));
         // Activity: newest first, with the outcome glyphs as hidden text beside their word.
         for col in ["When", "Challenge", "Who", "Submission", "Outcome", "Value"] {
@@ -578,9 +562,11 @@ mod tests {
             "<span class=\"out out-bad\"><span aria-hidden=\"true\">✕</span> Failed checks</span>"
         ));
         assert!(h.contains("<span class=\"out out-wait\"><span aria-hidden=\"true\">◌</span> Claims a record</span>"));
+        // A submission is named, not linked: it has no page of its own.
         assert!(
-            h.contains("<a href=\"aiken-lms/s/frank-w-batch.html\"><bdi>frank-w-batch</bdi></a>")
+            h.contains("<td role=\"cell\" data-label=\"Submission\"><bdi>frank-w-batch</bdi></td>")
         );
+        assert!(!h.contains("/s/"));
         assert!(
             h.contains("<td role=\"cell\" data-label=\"Value\">1.3600</td>")
                 && h.contains("<td role=\"cell\" data-label=\"Value\">–</td>")
@@ -733,9 +719,10 @@ mod tests {
                 && h.contains("<p class=\"when\">Not open yet.</p>")
         );
         assert!(!h.contains("javascript:"));
-        // Activity: an unknown challenge and missing fields read as dashes; a commit page by 7 digits.
+        // Activity: an unknown challenge and missing fields read as dashes; a row's page (no
+        // longer written) is never linked.
         assert!(h.contains("<td role=\"cell\" data-label=\"When\">–</td><td role=\"cell\" data-label=\"Challenge\"><bdi>gone</bdi></td><td role=\"cell\" data-label=\"Who\">–</td><td role=\"cell\" data-label=\"Submission\">–</td><td role=\"cell\" data-label=\"Outcome\"><span class=\"out out-plain\"><span aria-hidden=\"true\">?</span> Unrecognised</span></td><td role=\"cell\" data-label=\"Value\">–</td>"));
-        assert!(h.contains("<a href=\"noholder/s/0123456789abcdef0123456789abcdef01234567.html\"><bdi>0123456</bdi></a>"));
+        assert!(!h.contains("noholder/s/") && !h.contains("<bdi>0123456</bdi>"));
         let sections = [
             "id=\"how\"",
             "id=\"open\"",

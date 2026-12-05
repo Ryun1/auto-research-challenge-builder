@@ -1,7 +1,7 @@
 //! The page shell every page of the site is rendered in, and `404.html`.
 //!
 //! The site is served from a sub-path (`https://<user>.github.io/<repo>/`), so every link a
-//! page makes is relative to its own depth (`../../index.html` from `<slug>/s/<key>.html`) and
+//! page makes is relative to its own depth (`../index.html` from `<slug>/index.html`) and
 //! names a file. The one exception is `404.html`, which GitHub Pages serves for a missing path
 //! at any depth: it links, and loads its style sheet, with absolute URLs under `--base-url`.
 //!
@@ -32,9 +32,9 @@ const ENHANCE_JS: &str = "assets/enhance.js";
 /// What a page says about itself; `page` puts its `main` content inside.
 pub(crate) struct Shell<'a> {
     pub cfg: &'a SiteConfig,
-    /// Directories below the site root: 0 for `index.html`, 2 for `<slug>/s/<key>.html`.
+    /// Directories below the site root: 0 for `index.html`, 1 for `<slug>/index.html`.
     pub depth: usize,
-    /// The page's own title, most specific first (`alice-unrolled: aiken-lms`); the `<title>`
+    /// The page's own title, most specific first (`aiken-lms`); the `<title>`
     /// adds `: <site title>`. Escaped by the layout.
     pub title: String,
     /// `<meta name="description">`: the challenge's one line; `None` is the site intro.
@@ -1069,9 +1069,6 @@ mod tests {
             "index.html",
             "404.html",
             "aiken-lms/index.html",
-            "aiken-lms/s/alice-unrolled.html",
-            "aiken-lms/s/bob-constant.html",
-            "aiken-lms/s/mallory-xss.html",
             "assets/style.css",
         ] {
             assert!(out.join(p).is_file(), "{p}");
@@ -1084,11 +1081,7 @@ mod tests {
         assert!(nf.contains(
             "<link rel=\"stylesheet\" href=\"https://ryun1.github.io/cardano-pq-challenges/assets/style.css\">"
         ));
-        for (p, prefix) in [
-            ("index.html", ""),
-            ("aiken-lms/index.html", "../"),
-            ("aiken-lms/s/mallory-xss.html", "../../"),
-        ] {
+        for (p, prefix) in [("index.html", ""), ("aiken-lms/index.html", "../")] {
             let t = std::fs::read_to_string(out.join(p)).unwrap();
             let want = format!("<link rel=\"stylesheet\" href=\"{prefix}assets/style.css\">");
             assert!(t.contains(&want), "{p}");
@@ -1403,12 +1396,6 @@ mod tests {
                 );
             }
         }
-        let sub = std::fs::read_to_string(out.join("aiken-lms/s/mallory-xss.html")).unwrap();
-        assert!(sub.contains("href=\"../../assets/style.css\""));
-        assert!(
-            sub.contains("href=\"../../aiken-lms/index.html\"")
-                && sub.contains("href=\"../../index.html\"")
-        );
     }
 
     #[test]
@@ -1427,6 +1414,21 @@ mod tests {
         assert!(hub
             .find("href=\"assets/accent.css\"")
             .is_some_and(|a| a > style));
+    }
+
+    #[test]
+    fn no_submission_pages_are_written() {
+        let (out, d) = fixture_site("no-submission-pages");
+        let subs: Vec<PathBuf> = walk_html(&out)
+            .into_iter()
+            .filter(|p| p.parent().is_some_and(|d| d.ends_with("s")))
+            .collect();
+        assert_eq!(subs, Vec::<PathBuf>::new());
+        assert!(!out.join("aiken-lms/s").exists());
+        assert_eq!(check_links(&out, PQ_BASE), Vec::<String>::new());
+        assert_eq!(d["site_schema_version"], 2);
+        // The raw patches stay.
+        assert!(out.join("diffs/aiken-lms/heidi-flat-chains.patch").exists());
     }
 
     #[test]

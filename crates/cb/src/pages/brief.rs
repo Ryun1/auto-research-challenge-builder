@@ -511,11 +511,9 @@ mod tests {
             out.join("agent.md"),
             out.join("challenges.json"),
         ];
-        for d in ["aiken-lms", "aiken-lms/s"] {
-            for e in std::fs::read_dir(out.join(d)).unwrap().flatten() {
-                if e.path().is_file() {
-                    files.push(e.path());
-                }
+        for e in std::fs::read_dir(out.join("aiken-lms")).unwrap().flatten() {
+            if e.path().is_file() {
+                files.push(e.path());
             }
         }
         for f in &files {

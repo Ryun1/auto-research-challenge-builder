@@ -1270,10 +1270,9 @@ mod tests {
         );
         assert!(!page.contains("Rejected on main: 1.3601,"));
         assert!(page.contains(CLAIM_NOTE));
-        // The claims (erin's, and frank's PR claim while its runs on main are awaited), in
-        // the wide and the narrow chart, are dashed; every dashed dot's tooltip says claim,
-        // and every claim tooltip is on a dashed dot.
-        assert_eq!(page.matches("pt-claim").count(), 4);
+        // The claim (erin's), in the wide and the narrow chart, is dashed; every dashed dot's
+        // tooltip says claim, and every claim tooltip is on a dashed dot.
+        assert_eq!(page.matches("pt-claim").count(), 2);
         for dot in page.split("<circle ").skip(1) {
             let title = &dot[dot.find("<title>").unwrap()..dot.find("</title>").unwrap()];
             assert_eq!(

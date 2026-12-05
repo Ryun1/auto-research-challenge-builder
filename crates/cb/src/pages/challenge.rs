@@ -829,11 +829,6 @@ fn attempts_section(c: &Value, cfg: &SiteConfig) -> Html {
         body.push(el("p", &[("class", "empty")], text("No attempts yet.")));
         return section("attempts", "Attempts", body);
     }
-    body.push(el(
-        "form",
-        &[("class", "filters"), ("hidden", "")],
-        Html::default(),
-    ));
     let trs = Html::concat(rows.iter().map(|&(i, r)| {
         let stage = str_of(&r["stage"]);
         let outcome = num::attempt_outcome(c, i);
@@ -1691,16 +1686,16 @@ mod tests {
     fn the_bar_states_the_number_to_beat() {
         let (out, _) = fixture_site("bar");
         let p = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
-        assert!(p.contains("<p class=\"bar-value\">≥ 1.3553</p>"), "{p}");
+        assert!(p.contains("<p class=\"bar-value\">≥ 3.5166</p>"), "{p}");
         assert!(p.contains("Fee ratio vs the reference") && p.contains("higher is better"));
-        assert!(p.contains("+34.18%") && p.contains("1% past the record"));
-        assert!(p.contains("href=\"../aiken-lms/s/alice-unrolled.html\""));
+        assert!(p.contains("+248.17%") && p.contains("1% past the record"));
+        assert!(!p.contains("/s/"), "no submission pages to link");
         assert!(
             p.contains("class=\"chart chart-wide\"") && p.contains("class=\"chart chart-narrow\"")
         );
         assert!(p.contains("failed checks"));
         assert!(p.contains("<th scope=\"col\" role=\"columnheader\">Measure</th>"));
-        assert!(p.contains("Script size") && p.contains("1852") && p.contains("1672"));
+        assert!(p.contains("Script size") && p.contains("1852") && p.contains("1492"));
         assert!(p.contains("Fits one transaction") && p.contains(">yes<"));
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
     }
@@ -1741,13 +1736,13 @@ mod tests {
         );
         // the bar's number comes before any other number in the section
         let bar = &p[at("id=\"bar\"")..at("id=\"progress\"")];
-        assert!(bar.find("1.3553").unwrap() < bar.find("1.3418").unwrap());
-        assert!(bar.contains("<dt>Held by</dt><dd><bdi>alice</bdi> · <a href=\"../aiken-lms/s/alice-unrolled.html\"><bdi>alice-unrolled</bdi></a></dd>"), "{bar}");
+        assert!(bar.find("3.5166").unwrap() < bar.find("3.4817").unwrap());
+        assert!(bar.contains("<dt>Held by</dt><dd><bdi>heidi</bdi> · <span><bdi>heidi-flat-chains</bdi></span></dd>"), "{bar}");
         assert!(
-            bar.contains("<time datetime=\"2026-12-03T11:00:00Z\">")
+            bar.contains("<time datetime=\"2026-12-04T20:30:00Z\">")
                 && bar.contains("class=\"ruler\"")
         );
-        // leaderboard: three promoted rows, columns as asked
+        // leaderboard: six promoted rows, columns as asked
         let board = &p[at("id=\"board\"")..at("id=\"measured\"")];
         for col in [
             "Rank",
@@ -1766,7 +1761,7 @@ mod tests {
                 "{col}"
             );
         }
-        assert_eq!(board.matches("<tr role=\"row\">").count(), 4);
+        assert_eq!(board.matches("<tr role=\"row\">").count(), 7);
         assert!(
             board.contains("+20.03%")
                 && board.contains("<bdi>gpt-6</bdi>")
@@ -1776,7 +1771,7 @@ mod tests {
         let m = &p[at("id=\"measured\"")..];
         assert!(m.contains("3,383,000,000"), "{m}");
         assert!(
-            m.contains("<td class=\"num\" role=\"cell\" data-label=\"Baseline\">1852</td><td class=\"num\" role=\"cell\" data-label=\"Record\">1672</td><td class=\"num\" role=\"cell\" data-label=\"Improvement\">+9.72%</td>"),
+            m.contains("<td class=\"num\" role=\"cell\" data-label=\"Baseline\">1852</td><td class=\"num\" role=\"cell\" data-label=\"Record\">1492</td><td class=\"num\" role=\"cell\" data-label=\"Improvement\">+19.44%</td>"),
             "{m}"
         );
         // mallory's declared parent is shown as text in the lineage; never in an attribute.
@@ -2030,7 +2025,7 @@ mod tests {
         let (out, _) = fixture_site("attempts");
         let p = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
         let rows = p.split("<tr data-status=").count() - 1;
-        assert_eq!(rows, 16);
+        assert_eq!(rows, 21);
         assert!(p.contains("data-status=\"bad\" data-by=\"bob\""));
         assert!(p.contains(">verify failed<") && !p.contains("/home/runner"));
         assert!(
@@ -2106,10 +2101,7 @@ mod tests {
              "submission": "eve-y", "page": "z/s/eve-y.html", "value": null, "reason": ""}]));
         let a = att(&s);
         assert_eq!(a.matches("<tr data-status=").count(), 2, "{a}");
-        assert!(
-            a.contains("<form class=\"filters\" hidden=\"\"></form>"),
-            "{a}"
-        );
+        assert!(!a.contains("<form"), "no filter: {a}");
         assert!(
             a.contains("<tr data-status=\"bad\" data-by=\"bob\" role=\"row\">")
                 && a.contains("<tr data-status=\"warn\" data-by=\"eve\" role=\"row\">"),

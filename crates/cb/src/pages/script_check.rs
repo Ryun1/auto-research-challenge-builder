@@ -30,8 +30,7 @@
 //!   `href` through `safeUrl`. The words in [`PIN_WORDS`] may appear only inside the exact
 //!   texts a row pins, each the number of times it says: this is also how the few navigation
 //!   and storage calls a script needs are allowed (`location.replace(legacy)` right after
-//!   `CB.legacyTarget`, one `history.replaceState` to a `CB.filterHash`, `localStorage` under
-//!   one key, `document.execCommand("copy")`).
+//!   `CB.legacyTarget`, `localStorage` under one key, `document.execCommand("copy")`).
 //! - **Every `/` in code is on a pinned line.** Outside strings and comments a `/` may appear
 //!   only on a line whose whole text (leading whitespace trimmed) is one of the row's
 //!   [`Expect::lines`], each the number of times it says: every regular expression and
@@ -655,8 +654,6 @@ pub(crate) const RESEARCH_JS: Expect = Expect {
 /// The one legacy redirect: to the target `CB.legacyTarget` checked, on the same line.
 const LEGACY_REDIRECT: &str = "var legacy = CB.legacyTarget(location.hash, slugs); \
                                if (legacy !== null) location.replace(legacy);";
-/// The one change of address: the filter's own hash, on this document.
-const FILTER_HASH: &str = "history.replaceState(null, \"\", CB.filterHash(f));";
 const THEME_GET: &str = "localStorage.getItem(\"cb-theme\")";
 const THEME_SET: &str = "localStorage.setItem(\"cb-theme\", t)";
 const COPY_FALLBACK: &str = "document.execCommand(\"copy\")";
@@ -669,9 +666,6 @@ pub(crate) const ENHANCE_JS: Expect = Expect {
             &[
                 "",
                 "relTime",
-                "parseFilter",
-                "filterHash",
-                "rowMatches",
                 "legacyTarget",
                 "safeGithubUrl",
                 "prUrl",
@@ -695,7 +689,6 @@ pub(crate) const ENHANCE_JS: Expect = Expect {
         ),
         ("window", &["addEventListener", "getSelection"]),
         ("location", &["hash", "replace"]),
-        ("history", &["replaceState"]),
         ("localStorage", &["getItem", "setItem"]),
         ("navigator", &["clipboard", "clipboard.writeText"]),
         ("setTimeout", &[""]),
@@ -710,8 +703,6 @@ pub(crate) const ENHANCE_JS: Expect = Expect {
         ("TAGS", "has(TAGS, tag)", Some(1)),
         ("location", "location.hash", None),
         ("location", LEGACY_REDIRECT, Some(1)),
-        ("history", FILTER_HASH, Some(1)),
-        ("replaceState", FILTER_HASH, Some(1)),
         ("localStorage", THEME_GET, Some(1)),
         ("localStorage", THEME_SET, Some(1)),
         ("execCommand", COPY_FALLBACK, Some(1)),
@@ -1759,14 +1750,12 @@ mod tests {
                 "var legacy = s; if (legacy !== null) location.replace(legacy);",
                 R_PIN,
             ),
-            // history: the filter's own hash only
+            // history: none at all, the attempts filter's own hash included
             ("history.replaceState(null, \"\", s);", R_PIN),
             ("history.replaceState(null, \"\", \"/evil\");", R_PIN),
-            (
-                "history.replaceState(null, \"\", CB.filterHash(f)); ",
-                R_PIN,
-            ),
+            ("history.replaceState(null, \"\", CB.filterHash(f));", R_PIN),
             ("history.pushState(null, \"\", CB.filterHash(f));", R_WORD),
+            ("CB.filterHash(f);", R_GLOBAL),
             // localStorage: one key, read and written as pinned
             ("localStorage.setItem(k, v);", R_PIN),
             ("localStorage.getItem(k);", R_PIN),

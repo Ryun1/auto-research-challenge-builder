@@ -1,7 +1,7 @@
 # The status site
 
 `cb feed` writes the machine-readable feeds and a static status site beside
-them: a hub, one page per challenge and one page per submission. The output is
+them: a hub and one page per challenge, with each submission's raw patch. The output is
 plain files. It needs no build step other than `cb feed`, no server code and
 nothing from another origin, and it works when served from a sub-path such as
 `https://<owner>.github.io/<repo>/`.
@@ -49,10 +49,6 @@ For the test fixture (one patch-mode challenge, `aiken-lms`), the output is:
   aiken-lms/
     index.html                   the challenge page
     agent.md                     the challenge's brief
-    s/
-      alice-unrolled.html        one page per submission
-      bob-constant.html
-      ...
   diffs/
     aiken-lms/
       alice-unrolled.patch       the raw patch of each submission that has one
@@ -85,11 +81,11 @@ The rules behind that tree:
   `<slug>/agent.md` when its slug is page-safe (it passes
   `challenge::is_slug`) and is not `assets`, `feeds` or `diffs`. Otherwise it
   stays in `challenges.json` with no page, and stderr says why.
-- **Submission pages.** `<slug>/s/<key>.html`. In patch mode the key is the
-  submission id (lower-case letters, digits and hyphens, 3 to 63 characters,
-  never `baseline`). In place it is the full 40-character commit. The
-  baseline has no page. A research challenge has no submission pages: its page
-  draws each submission in a panel.
+- **No submission pages.** A submission has no page of its own: the challenge
+  page lists its records and links each one's raw patch under `diffs/`, and a
+  research challenge's page draws each submission in a panel. Sites built
+  before `site_schema_version` 2 wrote `<slug>/s/<key>.html`; each build
+  rewrites the challenge's directory whole, so those URLs now get `404.html`.
 - **Diffs.** `diffs/<slug>/<key>.patch`.
   - In place: the change a promoted or record-claiming commit made to the
     editable paths, from the git history the site is built in. A commit that is
@@ -104,8 +100,8 @@ The rules behind that tree:
     takes the file of that id: see "What is public"). Nothing is read from
     git's object store: a patch that never
     landed, or that landed and was later removed (a rejected patch is deleted
-    from `main`), has no diff file, no `diff` path in `challenges.json` and no
-    diff on its page, even when its blob is still in the repository. Its
+    from `main`), has no diff file and no `diff` path in `challenges.json`,
+    even when its blob is still in the repository. Its
     summary, verdict and values stay public.
   - Research: for a `builds-on` submission, the change from its parent's
     directory to its own.
@@ -119,13 +115,34 @@ The rules behind that tree:
   is true; nothing else does.
 
 Each build rewrites `diffs/` whole and each listed or upcoming challenge's
-directory whole, so a page or diff whose row left the results goes too. It also
+directory whole, so a diff whose row left the results goes too. It also
 deletes `assets/app.js`, the script of the old single-page site.
 
-`challenges.json` holds `site_schema_version` (1), `generated_at`, `site` (the
+`challenges.json` holds `site_schema_version` (2), `generated_at`, `site` (the
 title, intro, accents and, only when `public_repo` is true, `repo`),
 `upcoming`, `activity` (the hub's 15 most recent attempts) and `challenges`.
-Changes to it and to the feeds are additions only.
+Changes to the feeds are additions only. Version 2 of `challenges.json` removed
+the `page` of each attempt, patch and activity row (no submission has a page),
+and added to each challenge:
+
+- `patch_mode`: whether submissions are patch files (`false` in place and for a
+  research challenge).
+- `display`: the display fields of `context.toml` that are set (`name`,
+  `title`, `headline`, `params`, `plain`, `diagram`, `diagram_title`,
+  `diagram_caption`, `rules`; see "`context.toml`"). `name` falls back to the
+  slug, `title` to the challenge's title (from `candidates/` or the README,
+  else the slug), and `headline` to `one_line`; the others are left out when
+  not set.
+- `cost`: `{"unit", "per", "was", "now"}` from `[cost]`, or `null` without it.
+  `was` is `[cost].baseline`; `now` is `baseline ÷` the record's score. With no
+  record yet `now` equals `was`; a record whose score is not a finite number
+  above 0 has `now: null`. A research challenge's is `null`.
+- `budget`: one `{"key", "label", "limit", "started", "now"}` per `[[budget]]`
+  entry, in order: `started` is the mean of the metric over the baseline
+  entry's runs, and `now` the mean over the current record's runs (the
+  baseline's while nothing has beaten it). A value is `null` when the runs do
+  not carry the metric. `[]` without `[[budget]]`, and for a research
+  challenge.
 
 ## `site.toml`
 
@@ -184,7 +201,7 @@ What each key does:
   does the site.
 - `public_repo`: with `repo` set and `public_repo` true, the pages link to the
   repository: the footer's Repository link, the "Open pull requests on GitHub"
-  link, pull-request and commit links on submission pages, and the link to the
+  link, pull-request and commit links, and the link to the
   full threat model. `challenges.json` then carries `site.repo` (`null` when
   `public_repo` is false), and the
   challenge page lists the open pull requests from `state.json`. Set it to
@@ -503,7 +520,7 @@ its own mark and the band beyond it, where a new record would fall, is hatched.
 #### The lineage
 
 Patch mode only: who built on whom, from the baseline. Each line shows the
-submission's id (linked to its page), its author, its verdict, and its value.
+submission's id, its author, its verdict, and its value.
 
 - A value marked `(claim)` was not measured on main: no decision on main
   carries a value for that submission, so the value is its claim at the pull
@@ -513,8 +530,8 @@ submission's id (linked to its page), its author, its verdict, and its value.
   `baseline` or a landed submission's id (gate rule 7), but it is attribution
   only: every patch applies to the frozen baseline, and nothing checks that the
   work derives from what it names.
-- A parent is linked only through the page of the submission it names; the
-  declared text is never built into a link. A submission whose parent is not in
+- No submission or parent is a link (a submission has no page): the declared
+  text is never built into a link. A submission whose parent is not in
   the tree is listed under "Builds on a submission not in this record", with
   the declared parent as text. One whose chain of parents never reaches the
   baseline is listed under "Builds on a loop of submissions that never reaches
@@ -528,120 +545,6 @@ The verdicts, everywhere on the site: ▲ Record, △ Former record, ● Valid, 
 a record, ✕ Rejected on main, ◌ Deciding, ✕ Failed checks, ! Run failed, and ?
 Unrecognised for anything else. The glyph is decoration; the word carries the
 meaning.
-
-### The submission page
-
-`<slug>/s/<key>.html`: the heading (the summary, else the id), the verdict
-sentence, the facts (author, pull request, whether it landed, model, harness,
-when, `Builds-on` and what was built on it), a table per run, the author's
-notes and the diff.
-
-A patch that never reached main (no decision on main and its patch not
-landed) shows only its summary, its outcome, its author, its pull request and
-when: "Not on main: only the summary is public." It has no diff: its patch is
-not published anywhere on the site.
-
-Each runs table sits in its own region, named by its caption (`aria-labelledby`),
-so the regions of a page with several runs tables have distinct names. A paired
-ratio prints with four decimals (`1.0000`).
-
-#### What a verdict sentence means
-
-A verdict sentence states the rule the pipeline applied to that entry, with the
-numbers from the entry itself:
-
-- **Paired** (every run on main carries a candidate/record ratio measured on the
-  same samples): the decision is on the mean ratio. "Record: on main its runs
-  averaged 1.0250× the record on the same samples; it needed at least
-  1.0100×." With a step of 0 it reads "more than 1×" (or "less than 1×" for a
-  minimised metric). The ratio is printed to 4 decimals, or more when 4 would
-  put it on the other side of the bar.
-- **Unpaired**: each run's value against the record before it. "Record: both
-  runs on main beat the record before it, 1.2003, by at least 1%." Both runs
-  must agree for a promotion, which is what "both runs" states. The step is left
-  out when it is 0 or the record is at or below zero, where the record itself is
-  what had to be beaten.
-- **Valid, not the record**: the same two rules, saying what it did not
-  reach: "Valid on main, but its runs did not beat the record before it, 1.2003,
-  by 2.5%."
-
-The step is the `min_improvement_bips` that `pipeline::record` stores in each
-entry it writes. Entries recorded before that field existed get a sentence with
-no step and no claim about each run: "Record: on main its runs averaged
-1.0250× the record on the same samples." or "Record: promoted on main over the
-record before it, 1.2003." When an entry has neither ratios on every run nor a
-`record_before`, the sentence is neutral: "Record: promoted on main." / "Valid
-on main; it did not become the record." The page never takes the step from the
-challenge's current `challenge.toml`, and never parses it out of the reason.
-
-The other verdicts:
-
-- "Was the record until <the next record>."
-- "Rejected on main: <reason>. Its patch was removed." (in place: "The change
-  was reverted.")
-- "Landed; waiting for the two runs on main." Patch-mode promotions are
-  scored by the Accept drain (`cb pending`). When the newest decision on main
-  of a landed patch failed for reasons outside it (`infra_failed`), the drain
-  runs it again: "Landed; its runs on main failed for reasons outside the
-  submission, and the next run on main tries again." At three such entries
-  (`pending::STUCK_AFTER`) the drain stops and lists it as stuck: "Landed; its
-  runs on main failed for reasons outside the submission, and it is waiting for
-  a maintainer."
-- "Checked at the pull request. Not on main."
-- "Failed checks at the pull request: <reason>. Not on main." (in place, without
-  "Not on main.")
-- In place, at the pull request: "Claims a record at the pull request; only the
-  two runs on main decide. Decisions on main are separate rows in Attempts."
-  (Attempts links to the challenge page's attempts table) and "Valid at the pull request, but not past the
-  record by the minimum step."
-- A run that failed for reasons outside the submission (`infra_failed`):
-  - at the pull request (either mode): "The last run failed for reasons outside
-    the submission; push again to re-run." A new push runs the check again;
-  - in place, on main: "Its runs on main failed for reasons outside the change,
-    and the change was reverted. Open a new pull request to try again." The
-    Promote workflow reverts every promotion that does not become the record,
-    and nothing runs it again;
-  - patch mode, on main, for a patch that is not in the tree: "Its runs on main
-    failed for reasons outside the submission; it is waiting for a
-    maintainer."
-- For an outcome the page does not know: "The outcome recorded for this
-  submission is not one this page knows."
-
-The reason is the public category only (see "What is public").
-
-#### The diff viewer
-
-The notes and the diff are rendered on the server as text, with no script: a
-`<details open>` per file, `<pre>` lines, and every cut said in a sentence. A
-"Raw patch" link leads to `diffs/<slug>/<key>.patch`.
-
-- At most 4000 lines of a diff are rendered (`MAX_RENDERED_LINES`), each cut at
-  1000 characters (`MAX_LINE_CHARS`, never inside a character), with "… N more
-  characters in the raw patch". Notes lines are cut the same way, and at most
-  200 notes lines are rendered. The file list names at most 200 files
-  (`MAX_LISTED_FILES`) and each path at most 200 characters.
-- The HTML is capped too (about 200 KB of notes, 300 KB of file list and
-  1.2 MB of diff), so the notes and diff of one page stay under about 1.81 MB
-  whatever the input. When a cap stops rendering, the page says "Showing the
-  first N lines. The rest is in the raw patch." (or the files or notes
-  equivalent).
-- The `+n −n` counts are of the whole file, lines not rendered included. A
-  hunk's lines are told apart by position, from its `@@` counts, so for a diff
-  git wrote the counts match `git diff --numstat`. The page says "N files: +A −D
-  lines, counted over the whole patch." When the patch was cut at 512 KiB before
-  it was published, it says instead "counted over the first 512 KiB; the patch
-  was cut": the counts, the rendered diff and the raw patch then hold only that
-  first part, and the rest is not on the site.
-- Control, bidirectional and zero-width characters (everything
-  `patch::is_invisible` names, except a tab) are not dropped but shown as
-  visible marks, such as `U+202E`, so a reviewer sees them.
-- A carriage return in a changed or context line is file content: it is
-  marked `U+000D`, so `-y` and `+y\r` read differently, and a file with any such
-  line says "(CRLF line endings in this change)" in its summary. Only header and
-  `@@` lines lose a trailing carriage return, for parsing.
-- Binary patches are not shown ("Binary patch: not shown. It is in the raw
-  patch."). A file path from a diff is only ever text: never a link, an id or a
-  class. Notes are not Markdown, and nothing in them becomes a link.
 
 ### Numbers
 
@@ -659,7 +562,7 @@ The notes and the diff are rendered on the server as text, with no script: a
   (`< r`). The challenge JSON carries it as `to_beat` and `to_beat_strict`
   (an addition). The step is not capped: a step over 10000 bips gives the bar
   the pipeline would decide by (past zero, when minimising), and a bar that
-  overflows is not shown. The verdict sentences use the same function.
+  overflows is not shown.
 - A value printed beside the bar (the attempts table, the leaderboard) gets
   more decimals when the usual ones would put it on the other side of the bar
   than it is: a claim of 1.009996 under `≥ 1.0100` reads `1.009996`.
@@ -739,18 +642,18 @@ Never published:
 What each mode publishes of a change, which matters when choosing a mode:
 
 - **Patch mode publishes only what is in the tree.** A patch file holds its
-  author's notes and diff, and both are published, on the submission page and
-  as `diffs/<slug>/<id>.patch`, only while the file is in the tree the site is
+  author's notes and diff, and both are published, as
+  `diffs/<slug>/<id>.patch`, only while the file is in the tree the site is
   built from. A patch that never landed is never published: in patch mode what
   the site shows of a change is reproducible from the tree alone, not from
-  whichever pull-request heads happen to be in git's object store, and its page
-  says "Not on main: only the summary is public."
+  whichever pull-request heads happen to be in git's object store; only its
+  summary, verdict and values are public.
 - **In place re-hosts unlanded pull-request content.** An in-place challenge
   publishes a diff for every record claim at the pull request
   (`valid_claim_better`), taken from the PR's head commit. That commit may
   never land; the Site workflow fetches every pull request's head from GitHub
   before building, so the change of a pull request that was closed unmerged is
-  still published, as `diffs/<slug>/<commit>.patch` and on its submission page.
+  still published, as `diffs/<slug>/<commit>.patch`.
   Promotions on main are published from `main`'s history.
 
 Patch mode relies on one rule to match a row to its file: an entry that
@@ -890,8 +793,6 @@ What only the scripts add:
   `cb-theme`); its accessible name starts with its visible text ("Theme: …");
 - the Copy buttons for the commands and the agent prompt;
 - relative times (`2 days ago`; the UTC time moves to the tooltip);
-- the attempts filter (by outcome and by author, kept in the URL as
-  `#attempts?by=…&status=…`);
 - the list of open pull requests that touch the challenge, from `state.json`,
   with how old the list is ("as of 2 h ago", from its `generated_at`);
 - the redirect of an old `index.html#<slug>` link to `<slug>/index.html`;
@@ -899,7 +800,7 @@ What only the scripts add:
   submission panel and its diff view. Without scripts, that page says what only
   the script draws and links the same data.
 
-The theme button, the Copy buttons and the filter form are `hidden` in the
+The theme button and the Copy buttons are `hidden` in the
 HTML; `enhance.js` shows each one only once it works. Each feature runs on its
 own, so one that fails leaves the others, and its part of the page, as the
 server wrote it. `404.html` loads no scripts.
@@ -1014,9 +915,6 @@ most 60 KiB and `accent.css` at most 256 bytes.
 
 ## Known limits and what is not verified
 
-- **Old entries name no step.** Entries written before `min_improvement_bips`
-  was stored get verdict sentences with no step (see above). Every entry in this
-  repository's own `results.jsonl` files predates the field.
 - **In place, a pull request's check and its decision on main are separate
   rows**, and the chart draws only decisions on main.
 - **`Builds-on` is attribution only**: nothing checks that a patch derives

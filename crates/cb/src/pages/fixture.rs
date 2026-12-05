@@ -1,8 +1,10 @@
 //! The cardano-pq test fixture: a scratch repo standing in for the
 //! post-quantum challenges repository, which has no data yet. One open
-//! patch-mode challenge, `aiken-lms`, with a baseline, attempts from seven
-//! people (failures included), a lineage four generations deep, landed patch
-//! files, its docs, and a `site.toml` with two upcoming challenges. One
+//! patch-mode challenge, `aiken-lms`, with a baseline, attempts from nine
+//! people (failures included), six records up to a score of 3.4817, a lineage
+//! six generations deep, landed patch files, its docs, a `context.toml` with
+//! every display field (a cost of 643118 lovelace at the baseline, three budget
+//! rows), and a `site.toml` with two upcoming challenges. One
 //! submission, `mallory-xss`, is hostile: its text tries markup, a
 //! `javascript:` URL, bidi overrides and a very long token.
 //!
@@ -105,6 +107,94 @@ salted = true
 const CONTEXT_TOML: &str = r#"one_line = "Verify LMS (RFC 8554) hash-based signatures in a Plutus V3 script as cheaply as possible."
 stakes = "A hash-based signature check that fits one mainnet transaction lets Cardano scripts accept post-quantum keys today, without a hard fork."
 cautions = ["The fee is for one signature check in isolation; a real validator adds its own costs around it."]
+
+name = "LMS"
+title = "LMS signatures in Plutus V3"
+headline = "Make quantum-safe signatures affordable on Cardano."
+params = "RFC 8554 · SHA-256 · H10 · W4"
+plain = [
+  "Every Cardano wallet today proves ownership with a signature (Ed25519) that a large enough quantum computer could forge.",
+  "LMS is a different kind of signature, built only from hash functions, which quantum computers are not expected to break. Cardano smart contracts can already check one, but it's expensive: about 0.64 ₳ and nearly 40% of everything one transaction is allowed to compute.",
+  "Your job: make that check cheaper, without ever accepting a bad signature. Every saving brings quantum-safe vaults and wallets on Cardano closer to practical.",
+]
+diagram = """
+        public key (root)
+        ┌────────┴────────┐
+        o                 o
+     ┌──┴──┐           ┌──┴──┐
+     o     o    . . .  o     o
+
+   1,024 one-time keys (leaves)
+   signature = 1 leaf + 10 hashes up"""
+diagram_title = "lms-key.txt"
+diagram_caption = "How an LMS key works: one public key, 1,024 one-time keys below it. Checking a signature means hashing your way up the tree."
+rules = [
+  "Change only the program (program.flat.hex) and its source.",
+  "Never accept a bad signature. It's tested on 217 fresh cases, valid and broken.",
+  "Beat the record by 1%, measured on 64 fresh signatures.",
+  "One entry per pull request, up to 10 a day.",
+  "Be honest about which AI model helped, or leave it out.",
+]
+judge_note = "It's a faithful re-implementation with extra safety checks. Every new record is also checked against the real node's evaluator. Where the two are known to differ, the judge is the stricter one."
+
+[cost]
+baseline = 643118
+unit = "lovelace"
+per = "signature check"
+
+[[budget]]
+key = "cpu_max"
+label = "Compute"
+limit = 10000000000
+
+[[budget]]
+key = "mem_max"
+label = "Memory"
+limit = 16500000
+
+[[budget]]
+key = "script_bytes"
+label = "Program size"
+limit = 16384
+
+[scoring]
+formula = "fee = memory × 0.0577 + compute × 0.0000721 + bytes × 15  (lovelace)"
+explain = ["Size is paid every time the program runs, so a smaller program and a faster program both help. Trading one for the other is most of the game."]
+
+[[checks]]
+group = "Valid signatures"
+cases = 16
+catches = "random positions in the key"
+
+[[checks]]
+group = "Edge positions"
+cases = 7
+catches = "first and last keys; empty and long messages"
+
+[[checks]]
+group = "Tampered headers"
+cases = 21
+catches = "fields with extra bytes set"
+
+[[checks]]
+group = "Wrong types"
+cases = 30
+catches = "out-of-range values, mismatched settings"
+
+[[checks]]
+group = "Wrong sizes"
+cases = 8
+catches = "too short, too long, empty"
+
+[[checks]]
+group = "Flipped bits"
+cases = 87
+catches = "one bit changed anywhere"
+
+[[checks]]
+group = "Tampered keys"
+cases = 48
+catches = "one byte of the public key changed"
 
 [[metrics]]
 key = "fee_ratio"
@@ -217,7 +307,7 @@ const MALLORY_BUILDS_ON: &str = "javascript:alert(1)//../../index";
 
 /// results.jsonl, in order; entry `i` (from 1) is `ROWS[i - 1]`.
 #[rustfmt::skip]
-const ROWS: [Row; 17] = [
+const ROWS: [Row; 22] = [
     ("2026-12-01T10:00:00Z", "baseline", "baseline", "baseline", "baseline", Some(1.0), None, None),
     ("2026-12-01T14:00:00Z", "pr", "valid_claim_better", "alice-prefix-once", "alice", Some(1.1254), Some("baseline"), Some(1)),
     ("2026-12-01T15:10:00Z", "promotion", "promoted", "alice-prefix-once", "alice", Some(1.1255), Some("baseline"), Some(1)),
@@ -235,6 +325,11 @@ const ROWS: [Row; 17] = [
     ("2026-12-04T10:00:00Z", "promotion", "valid_not_promoted", "mallory-xss", "mallory", Some(1.2001), Some(MALLORY_BUILDS_ON), Some(7)),
     ("2026-12-04T12:00:00Z", "pr", "valid_claim_better", "frank-w-batch", "frank", Some(1.3600), Some("alice-unrolled"), Some(8)),
     ("2026-12-04T13:00:00Z", "pr", "rejected", "bob-constant", "bob", None, Some("baseline"), Some(2)),
+    ("2026-12-04T14:00:00Z", "promotion", "promoted", "frank-w-batch", "frank", Some(1.3597), Some("alice-unrolled"), Some(8)),
+    ("2026-12-04T16:00:00Z", "pr", "valid_claim_better", "grace-merkle-path", "grace", Some(2.1104), Some("frank-w-batch"), Some(9)),
+    ("2026-12-04T17:10:00Z", "promotion", "promoted", "grace-merkle-path", "grace", Some(2.1100), Some("frank-w-batch"), Some(9)),
+    ("2026-12-04T19:00:00Z", "pr", "valid_claim_better", "heidi-flat-chains", "heidi", Some(3.4834), Some("grace-merkle-path"), Some(10)),
+    ("2026-12-04T20:30:00Z", "promotion", "promoted", "heidi-flat-chains", "heidi", Some(3.4817), Some("grace-merkle-path"), Some(10)),
 ];
 
 /// (id, builds_on, model, harness, summary)
@@ -251,7 +346,7 @@ type HeaderRow = (
 /// copies them from the header; no `Model` gives `model: ""`, no `Harness` no `harness` key.
 /// The one deliberate difference: mallory-xss's results entries carry `HOSTILE_SUMMARY` and a
 /// bidi `harness`, which a header refuses (they stand for entries written by other means).
-const HEADERS: [HeaderRow; 6] = [
+const HEADERS: [HeaderRow; 8] = [
     (
         "alice-prefix-once",
         "baseline",
@@ -294,6 +389,20 @@ const HEADERS: [HeaderRow; 6] = [
         Some("claude-code"),
         "batch the W hash calls",
     ),
+    (
+        "grace-merkle-path",
+        "frank-w-batch",
+        Some("gpt-6"),
+        Some("codex"),
+        "walk the Merkle path without copying",
+    ),
+    (
+        "heidi-flat-chains",
+        "grace-merkle-path",
+        Some("claude-fable-5-2"),
+        Some("claude-code"),
+        "flatten the chains into one loop",
+    ),
 ];
 
 fn header(id: &str) -> Option<Header> {
@@ -311,7 +420,7 @@ fn header(id: &str) -> Option<Header> {
 
 /// (key, baseline value) of the cost metrics, which a submission's runs scale by `1/value`.
 const COSTS: [(&str, f64); 6] = [
-    ("fee_mean_lovelace", 615000.0),
+    ("fee_mean_lovelace", 643118.0),
     ("cpu_mean", 3383000000.0),
     ("mem_mean", 6436000.0),
     ("cpu_max", 3879000000.0),
@@ -476,8 +585,8 @@ fn landed_patches() -> Vec<(&'static str, String)> {
     let notes = |a: &str| {
         format!("{a}\nMeasured with cb score on the salted sample before opening the PR.\n")
     };
-    // With a context line, so the fixture site alone shows each kind of diff line (`dl-ctx`
-    // included) without the builder's git history.
+    // With a context line, so the fixture's patches hold each kind of diff line without the
+    // builder's git history.
     let lms = "diff --git a/src/lms.ak b/src/lms.ak\n--- a/src/lms.ak\n+++ b/src/lms.ak\n@@ -40,1 +40,4 @@\n }\n+fn chain_15(x: ByteArray) -> ByteArray {\n+  x |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step\n+}\n";
     let simple =
         |id: &'static str, first: &str| (id, patch_text(id, &notes(first), &hex_diff(id, &[])));
@@ -510,6 +619,14 @@ fn landed_patches() -> Vec<(&'static str, String)> {
         simple(
             "frank-w-batch",
             "Hashes of one chain step are batched into one call.",
+        ),
+        simple(
+            "grace-merkle-path",
+            "The authentication path is read in place instead of copied.",
+        ),
+        simple(
+            "heidi-flat-chains",
+            "All Winternitz chains run in one flat loop.",
         ),
     ]
 }
@@ -562,15 +679,20 @@ mod tests {
         let spec = crate::challenge::Spec::load(&root.join("aiken-lms")).unwrap();
         assert!(spec.patch_mode().is_some());
         let results = crate::pipeline::read_results(&root, "aiken-lms").unwrap();
-        assert_eq!(results.len(), 17);
+        assert_eq!(results.len(), 22);
         assert_eq!(
             crate::pipeline::current_record(&results).unwrap()["submission"],
-            "alice-unrolled"
+            "heidi-flat-chains"
         );
         let ctx = crate::context::Context::load(&root.join("aiken-lms"))
             .unwrap()
             .unwrap();
         assert_eq!(ctx.metrics.len(), 9);
+        // Every display field is set and passes its rule.
+        assert!(ctx.warnings.is_empty(), "{:?}", ctx.warnings);
+        assert_eq!(ctx.cost.as_ref().unwrap().baseline, 643118.0);
+        assert_eq!(ctx.budget.len(), 3);
+        assert!(!ctx.diagram.is_empty() && ctx.rules.len() == 5 && ctx.plain.len() == 3);
         assert_eq!(super::super::config::load(&repo).upcoming.len(), 2);
         let subs = root.join("aiken-lms/submissions");
         let mut landed: Vec<String> = std::fs::read_dir(&subs)
@@ -587,6 +709,8 @@ mod tests {
                 "carol-bitwise-digits.patch",
                 "dave-tidy.patch",
                 "frank-w-batch.patch",
+                "grace-merkle-path.patch",
+                "heidi-flat-chains.patch",
                 "mallory-xss.patch"
             ]
         );
@@ -622,11 +746,20 @@ mod tests {
         let rec = current_record(&r).unwrap();
         assert_eq!(
             (rec["submission"].as_str(), rec["by"].as_str()),
-            (Some("alice-unrolled"), Some("alice"))
+            (Some("heidi-flat-chains"), Some("heidi"))
         );
-        assert_eq!(rec["value"], 1.3418);
-        assert_eq!(rec["runs"][0]["metrics"]["script_bytes"], 1672);
-        assert_eq!(rec["runs"][0]["paired"]["ratio"], 1.1179); // 1.3418 / 1.2003
+        assert_eq!(rec["value"], 3.4817);
+        assert_eq!(rec["runs"][0]["metrics"]["script_bytes"], 1492);
+        assert_eq!(rec["runs"][0]["paired"]["ratio"], 1.6501); // 3.4817 / 2.1100
+        assert_eq!(rec["runs"][0]["metrics"]["fee_mean_lovelace"], 184714);
+        // Six records, each beating the one before by the 1% step.
+        let records: Vec<f64> = r
+            .iter()
+            .filter(|e| e["status"] == "promoted")
+            .map(|e| e["value"].as_f64().unwrap())
+            .collect();
+        assert_eq!(records, [1.1255, 1.2003, 1.3418, 1.3597, 2.11, 3.4817]);
+        assert!(records.windows(2).all(|w| w[1] >= w[0] * 1.01));
         let base = &r[0];
         assert_eq!(
             (base["status"].as_str(), base["value"].as_f64()),
@@ -634,11 +767,11 @@ mod tests {
         );
         assert_eq!(
             base["runs"][0]["metrics"],
-            json!({"fee_ratio": 1.0, "fee_mean_lovelace": 615000, "script_bytes": 1852,
+            json!({"fee_ratio": 1.0, "fee_mean_lovelace": 643118, "script_bytes": 1852,
                    "cpu_mean": 3383000000_i64, "mem_mean": 6436000, "cpu_max": 3879000000_i64,
                    "mem_max": 6993000, "fits_tx": true, "fidelity_wrapper_fee": 702000, "guard": "pass"})
         );
-        assert_eq!(r.iter().filter(|e| e["stage"] == "pr").count(), 9);
+        assert_eq!(r.iter().filter(|e| e["stage"] == "pr").count(), 11);
         let mut people: Vec<&str> = r
             .iter()
             .filter(|e| e["stage"] != "baseline")
@@ -648,12 +781,12 @@ mod tests {
         people.dedup();
         assert_eq!(
             people,
-            ["alice", "bob", "carol", "dave", "erin", "frank", "mallory"]
+            ["alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi", "mallory"]
         );
         let commits: std::collections::HashSet<&str> =
             r.iter().filter_map(|e| e["commit"].as_str()).collect();
-        assert_eq!(commits.len(), 17);
-        assert_eq!(r[16]["commit"], format!("{:040x}", 17));
+        assert_eq!(commits.len(), 22);
+        assert_eq!(r[21]["commit"], format!("{:040x}", 22));
         // Runs: two per decision entry, one per scored pr entry, none for a pr without a value.
         for e in &r {
             let n = e["runs"].as_array().unwrap().len();
@@ -688,13 +821,15 @@ mod tests {
                 .and_then(|e| e["builds_on"].as_str())
                 .map(String::from)
         };
-        let mut chain = vec!["frank-w-batch".to_string()];
+        let mut chain = vec!["heidi-flat-chains".to_string()];
         while let Some(p) = parent(chain.last().unwrap()) {
             chain.push(p);
         }
         assert_eq!(
             chain,
             [
+                "heidi-flat-chains",
+                "grace-merkle-path",
                 "frank-w-batch",
                 "alice-unrolled",
                 "carol-bitwise-digits",
@@ -704,6 +839,7 @@ mod tests {
         );
         assert_eq!(generation("alice-unrolled"), 3);
         assert_eq!(generation("frank-w-batch"), 4);
+        assert_eq!(generation("heidi-flat-chains"), 6);
         assert_eq!(generation("mallory-xss"), 1);
         let mallory = r.iter().find(|e| e["submission"] == "mallory-xss").unwrap();
         assert_eq!(mallory["runs"][0]["metrics"]["script_bytes"], 1792);
@@ -841,7 +977,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 10);
+        assert_eq!(checked, 15);
         let carol = r
             .iter()
             .find(|e| e["submission"] == "carol-bitwise-digits" && e["stage"] == "promotion")
