@@ -1126,6 +1126,12 @@ mod tests {
     #[test]
     fn assets_stay_within_their_byte_budget() {
         assert!(STYLE.len() <= 24 * 1024, "style.css {}", STYLE.len());
+        // The one web font, Instrument Sans (wght 400–700, wdth 75–100): 57 236 bytes.
+        assert!(
+            FONT.len() <= 60 * 1024,
+            "instrument-sans.woff2 {}",
+            FONT.len()
+        );
         assert!(
             LIB.len() + ENHANCE.len() <= 16 * 1024,
             "lib+enhance {}",
@@ -1186,25 +1192,101 @@ mod tests {
     /// research.js (`"dot d"`, `"key d"`).
     #[test]
     fn every_class_in_the_style_sheet_is_used() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut corpus = String::new();
-        for dir in ["src/pages", "assets/site"] {
-            for e in std::fs::read_dir(root.join(dir)).unwrap().flatten() {
-                let p = e.path();
-                if p.extension().is_some_and(|x| x == "rs" || x == "js") {
-                    corpus.push_str(&std::fs::read_to_string(&p).unwrap());
+        // Classes the pages carry: every `class="…"` the generator wrote, over the fixture
+        // site and the builder's own challenges.
+        let (out, _) = layout::fixture_site("classes");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges");
+        let out2 = crate::paths::scratch("classes-builder");
+        crate::feed::build(&root, &out2, "https://x", "2026-12-05T00:00:00Z").unwrap();
+        let mut markup = std::collections::BTreeSet::new();
+        for f in layout::walk_html(&out)
+            .into_iter()
+            .chain(layout::walk_html(&out2))
+        {
+            let t = std::fs::read_to_string(&f).unwrap();
+            for (i, _) in t.match_indices(" class=\"") {
+                let v = &t[i + 8..];
+                markup.extend(
+                    v[..v.find('"').unwrap()]
+                        .split_whitespace()
+                        .map(String::from),
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&out);
+        let _ = std::fs::remove_dir_all(&out2);
+        // … and the literal classes of the generator's source, for states the fixtures do
+        // not reach: `("class", "…")`, `class=\"…\"`, `stack_table("…"` and `para("…"`.
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pages");
+        for e in std::fs::read_dir(src).unwrap().flatten() {
+            let t = std::fs::read_to_string(e.path()).unwrap();
+            let t = &t[..t.find("\n#[cfg(test)]\nmod tests").unwrap_or(t.len())];
+            for pat in ["(\"class\", \"", "class=\\\"", "stack_table(\"", "para(\""] {
+                for (i, _) in t.match_indices(pat) {
+                    let v = &t[i + pat.len()..];
+                    let v = &v[..v.find(['"', '\\']).unwrap()];
+                    markup.extend(v.split_whitespace().map(String::from));
                 }
             }
         }
-        corpus.push_str(&std::fs::read_to_string(root.join("src/pages.rs")).unwrap());
-        let word = |w: &str| {
-            corpus.match_indices(w).any(|(i, _)| {
-                let ok = |c: Option<char>| {
-                    !c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                };
-                ok(corpus[..i].chars().next_back()) && ok(corpus[i + w.len()..].chars().next())
-            })
-        };
+        // A lineage tail's class is its second argument: `tail("label", "chain-…", …)`.
+        for (i, _) in include_str!("pages/lineage.rs").match_indices("    tail(\n") {
+            let args = &include_str!("pages/lineage.rs")[i..];
+            markup.insert(args.split('"').nth(3).unwrap().to_string());
+        }
+        // An outcome's class is `out-` and the third word of its (glyph, word, class).
+        for k in ["good", "bad", "wait", "warn", "plain", "base"] {
+            assert!(
+                include_str!("pages/num.rs").contains(&format!("\"{k}\")")),
+                "{k}"
+            );
+            markup.insert(format!("out-{k}"));
+        }
+        // Classes the scripts write: the literal class of each `el(tag, "…")`, `"class": "…"`
+        // and `attr(e, "class", "…")`; a literal ending in a letter and then `" +` is a
+        // prefix that a number completes (`"dot d" + slot` → d0 … d7).
+        let mut scripted = std::collections::BTreeSet::new();
+        let mut prefixes = Vec::new();
+        for js in [LIB, ENHANCE, RESEARCH] {
+            let mut lits = Vec::new();
+            for pat in ["\"class\": \"", "\"class\", \""] {
+                lits.extend(js.match_indices(pat).map(|(i, _)| i + pat.len()));
+            }
+            for (i, _) in js.match_indices("el(\"") {
+                let rest = &js[i + 4..];
+                let tag = rest.find('"').unwrap();
+                if rest[tag..].starts_with("\", \"") {
+                    lits.push(i + 4 + tag + 4);
+                }
+            }
+            for at in lits {
+                let v = &js[at..];
+                let end = v.find('"').unwrap();
+                let words: Vec<&str> = v[..end].split_whitespace().collect();
+                let prefix = v[end..].starts_with("\" + ") && !v[..end].ends_with(' ');
+                for (k, w) in words.iter().enumerate() {
+                    if prefix && k + 1 == words.len() {
+                        prefixes.push(w.to_string());
+                    } else {
+                        scripted.insert(w.to_string());
+                    }
+                }
+            }
+        }
+        // Classes research.js picks between in an expression (`ok ? "o-good" : "o-bad"`,
+        // `"pt" + (selected ? " sel" : "")`): each must be in it as such a literal.
+        for w in ["o-good", "o-bad", "o-warn", "sel"] {
+            assert!(
+                RESEARCH.contains(&format!("\"{w}\"")) || RESEARCH.contains(&format!("\" {w}\"")),
+                "{w}"
+            );
+            scripted.insert(w.to_string());
+        }
+        assert!(
+            markup.len() > 60 && scripted.len() > 20,
+            "{markup:?} {scripted:?}"
+        );
+        assert!(prefixes.iter().any(|p| p == "d"), "{prefixes:?}");
         // Selectors only: drop comments and declaration blocks.
         let mut sel = String::new();
         let (mut depth, mut rest) = (0usize, STYLE);
@@ -1236,34 +1318,74 @@ mod tests {
             }
             rest = &rest[c.len_utf8()..];
         }
-        let mut unused = Vec::new();
+        let mut styled = std::collections::BTreeSet::new();
         let b = sel.as_bytes();
         for (i, _) in sel.match_indices('.') {
             let name: String = sel[i + 1..]
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
                 .collect();
-            if name.is_empty() || !b[i + 1].is_ascii_alphabetic() {
-                continue;
-            }
-            let used = if let Some(k) = name.strip_prefix("out-") {
-                word(&format!("\"{k}\""))
-            } else if name.len() == 2
-                && name.starts_with('d')
-                && name.as_bytes()[1].is_ascii_digit()
-            {
-                corpus.contains("\"dot d\"") && corpus.contains("\"key d\"")
-            } else {
-                word(&name)
-            };
-            if !used && !unused.contains(&name) {
-                unused.push(name);
+            if !name.is_empty() && b[i + 1].is_ascii_alphabetic() {
+                styled.insert(name);
             }
         }
+        assert!(styled.len() > 60, "{styled:?}");
+        let made = |c: &String| {
+            markup.contains(c)
+                || scripted.contains(c)
+                || prefixes.iter().any(|p| {
+                    c.strip_prefix(p.as_str())
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                })
+        };
+        let unused: Vec<_> = styled.iter().filter(|c| !made(c)).collect();
         assert!(
             unused.is_empty(),
             "classes no page or script writes: {unused:?}"
         );
+        // Classes a page carries without a rule of their own: script hooks (a script finds
+        // the element by them) and names that say what an element is where the look comes
+        // from its other class or its element. Each must still be written and still unstyled.
+        const NAMES: [&str; 20] = [
+            // enhance.js: the theme button, the filtered table, <html>, a filter's box, the
+            // filter count, the open-PR list
+            "theme",
+            "attempts",
+            "js",
+            "filter",
+            "filter-count",
+            "pr-list",
+            // research.js: hooks and names on elements styled by their other class
+            "map",
+            "pick-axis",
+            "pick-nd",
+            "block",
+            "tuple",
+            "diff-open",
+            "map-legend",
+            // a table's name: its look is .stack or table's own
+            "measured",
+            "targets",
+            "research-subs",
+            // a paragraph's role: p's own measure
+            "enter-lead",
+            "agent-lead",
+            "ctx-p",
+            // a context line: plain .dl; .dl-add and .dl-del mark the changes
+            "dl-ctx",
+        ];
+        for n in NAMES {
+            assert!(
+                markup.contains(n) || scripted.contains(n),
+                "{n} is not written"
+            );
+            assert!(!styled.contains(n), "{n} has a rule: drop it from NAMES");
+        }
+        let unstyled: Vec<_> = markup
+            .union(&scripted)
+            .filter(|c| !styled.contains(*c) && !NAMES.contains(&c.as_str()))
+            .collect();
+        assert!(unstyled.is_empty(), "classes no rule styles: {unstyled:?}");
     }
 
     #[test]

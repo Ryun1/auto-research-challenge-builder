@@ -30,7 +30,7 @@
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
+@media screen and (prefers-color-scheme: dark) {
   :root:not([data-theme=light]) {
     --paper: #161A21; --surface: #1D222B; --ink: #E6E9EE; --muted: #A2AAB6; --rule: #2E3541;
     --pass: #5CC48A; --fail: #FF8B7E; --wait: #E0B15A; --accent: #5CC3D1;
@@ -39,6 +39,8 @@
     color-scheme: dark;
   }
 }
+/* Dark is for screens: a page prints light */
+@media screen {
 :root[data-theme=dark] {
   --paper: #161A21;
   --surface: #1D222B;
@@ -52,6 +54,7 @@
   --d0: #56B4E9; --d1: #FF9F5A; --d2: #3DDBA6; --d3: #F08FC7;
   --d4: #F0C33C; --d5: #A99BFF; --d6: #D6A08F; --d7: #9FB6C4;
   color-scheme: dark;
+}
 }
 
 /* Base */
@@ -76,7 +79,7 @@ a:hover { text-decoration-thickness: 2px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 main:focus { outline: none; }
 h1:has(+ .sub-id) { font-size: var(--t3); }
-bdi, .notes, td { overflow-wrap: anywhere; }
+bdi, .notes, td, tbody th { overflow-wrap: anywhere; }
 pre, code, kbd { font-family: var(--mono); font-size: .875em; }
 pre {
   background: var(--surface); border: 1px solid var(--rule); border-radius: 4px;
@@ -86,6 +89,8 @@ pre code { font-size: 1em; }
 .num, .bar-value, .rec-value, .activity td:last-child {
   font-stretch: 75%; font-weight: 650; font-variant-numeric: tabular-nums;
 }
+/* Thousands: a quarter-digit gap made by a margin, so the text stays plain digits */
+.grp { margin-left: .3ch; }
 time { font-variant-numeric: tabular-nums; }
 .empty, .note, .how-note, .enter-note, .lineage-note, .chart-note, .block-note,
 .builds-on-note, .threat-link, .research-state, .research-nojs, .diff-total, .unit, .sub { color: var(--muted); }
@@ -120,7 +125,7 @@ label { font-size: var(--t-1); color: var(--muted); }
 .site-title { color: var(--ink); font-weight: 650; text-decoration: none; }
 .crumbs ol { list-style: none; padding: 0; margin: var(--s2) 0 0; display: flex; flex-wrap: wrap; font-size: var(--t-1); color: var(--muted); }
 .crumbs li { margin: 0; }
-.crumbs li + li::before { content: "/"; padding: 0 .5em; color: var(--rule); }
+.crumbs li:not(:last-child)::after { content: "/"; content: "/" / ""; padding: 0 .5em; color: var(--rule); }
 main { padding-block: var(--s4) var(--s6); }
 .site-footer { border-top: 1px solid var(--rule); padding-block: var(--s3) var(--s4); font-size: var(--t-1); color: var(--muted); max-width: none; }
 .site-footer p { margin: 0; }
@@ -131,10 +136,11 @@ main > section#bar, main > section#verdict { border-top: 0; padding-top: 0; marg
 /* Outcomes: the glyph carries the colour, the word stays ink */
 .out { white-space: nowrap; }
 .out > span, .outcome { font-weight: 650; }
-.out-good > span, .o-good { color: var(--pass); }
-.out-bad > span, .o-bad { color: var(--fail); }
-.out-wait > span, .out-warn > span, .o-warn, .o-claim { color: var(--wait); }
-.out-plain > span, .o-base { color: var(--muted); }
+.outcome::before { content: "\25A0\A0"; content: "\25A0\A0" / ""; }
+.out-good > span, .o-good::before { color: var(--pass); }
+.out-bad > span, .o-bad::before { color: var(--fail); }
+.out-wait > span, .out-warn > span, .o-warn::before, .o-claim::before { color: var(--wait); }
+.out-plain > span, .o-base::before { color: var(--muted); }
 .out-base > span { color: var(--ink); }
 
 /* Hub */
@@ -176,6 +182,10 @@ td:last-child, th:last-child { padding-right: 0; }
 td { min-width: 4.5em; }
 td time { white-space: nowrap; }
 .runs thead th { white-space: normal; min-width: 6rem; }
+.runs td code { white-space: nowrap; }
+/* The board reads one row a line: a name is not split at its hyphens */
+.board td { white-space: nowrap; min-width: 0; padding-right: .6rem; }
+.board thead th { white-space: normal; }
 .table-wrap { overflow-x: auto; margin-bottom: var(--s2); }
 .table-wrap table { margin: 0; }
 
@@ -210,16 +220,17 @@ p.bar-value { font-size: var(--t-bar); line-height: 1; color: var(--accent); mar
 .rec-line { stroke: var(--accent); }
 .rec-label { fill: var(--ink); }
 .rec-now { fill: var(--accent); font-weight: 650; }
-.chart .pt-rec { fill: var(--accent); }
-.chart .pt-base { fill: var(--ink); }
-.chart .pt-try { stroke: var(--muted); }
+.pts .pt-rec { fill: var(--accent); }
+.pts .pt-base { fill: var(--ink); }
+.pts .pt-try { stroke: var(--muted); }
 .fails { stroke: var(--fail); }
 .fails text { fill: var(--muted); }
 .chart-note { margin-top: var(--s1); }
 
 /* Enter */
-.cmds { white-space: pre; }
-#agent-prompt { white-space: pre-wrap; max-height: 22rem; overflow: auto; }
+/* A long line wraps; its continuation hangs 2ch in, so a new line is told from a wrapped one */
+.cmds, #agent-prompt { white-space: pre-wrap; overflow-wrap: anywhere; text-indent: 2ch hanging each-line; }
+#agent-prompt { max-height: 22rem; overflow: auto; }
 .agent-line code { overflow-wrap: anywhere; }
 .facts, .limits, .judging {
   display: grid; grid-template-columns: minmax(7rem, max-content) minmax(0, 1fr); gap: .35rem var(--s3);
@@ -256,6 +267,7 @@ dd { margin: 0; }
 .ctx-detail { display: block; font-weight: 400; color: var(--muted); font-size: var(--t-1); margin: 0; }
 .ctx-source { display: block; color: var(--muted); font-size: var(--t-1); overflow-wrap: anywhere; margin: 0; }
 .ctx-levers, .ctx-list, .data-links, .research-axes { padding-left: var(--s3); }
+.ctx-sources { font-size: var(--t-1); }
 .ctx-qty { font-stretch: 75%; font-weight: 650; font-variant-numeric: tabular-nums; }
 
 /* Submission page */
@@ -354,9 +366,9 @@ div.sub { font-size: var(--t0); color: var(--ink); }
 div.dl { white-space: pre; min-width: max-content; padding: 0 var(--s2) 0 calc(var(--s2) - 3px); }
 
 /* Wide: the bar and the Enter box side by side */
-@media (min-width: 1100px) {
+@media (min-width: 1120px) {
   main:has(> #bar) {
-    display: grid; grid-template-columns: minmax(0, 1fr) 26rem; column-gap: var(--s5); align-items: start;
+    display: grid; grid-template-columns: minmax(0, 1fr) 24rem; column-gap: var(--s5); align-items: start;
     grid-template-rows: repeat(6, auto) 1fr;
   }
   main:has(> #bar) > * { grid-column: 1 / -1; }

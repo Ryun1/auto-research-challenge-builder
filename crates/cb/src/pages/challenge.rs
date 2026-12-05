@@ -320,10 +320,10 @@ impl Measure {
     /// `own`: the challenge, when this is the challenge's own metric (printed as the bar is).
     fn html(&self, own: Option<&Value>) -> Html {
         match self {
-            Measure::Num(v) => text(&match own {
-                Some(c) => vt(c, Some(*v)),
-                None => num::measure_text(*v),
-            }),
+            Measure::Num(v) => match own {
+                Some(c) => text(&vt(c, Some(*v))),
+                None => num::measure_html(*v),
+            },
             Measure::Bool(w) => text(w),
             Measure::Text(s) => untrusted(s),
         }
@@ -438,7 +438,7 @@ fn measured_section(c: &Value) -> Option<Html> {
         let value = match v {
             Value::Bool(true) => text("yes"),
             Value::Bool(false) => text("no"),
-            Value::Number(_) => text(&finite(v).map_or("–".into(), num::measure_text)),
+            Value::Number(_) => finite(v).map_or(text("–"), num::measure_html),
             Value::String(s) => untrusted(s),
             _ => text("–"),
         };
@@ -1372,8 +1372,8 @@ fn research_targets_section(c: &Value) -> Option<Html> {
         }
         let mut tr = td(name);
         for ax in &axes {
-            let v = finite(&t["values"][*ax]).map_or("–".into(), num::measure_text);
-            tr.push(el("td", &[("class", "num")], text(&v)));
+            let v = finite(&t["values"][*ax]).map_or(text("–"), num::measure_html);
+            tr.push(el("td", &[("class", "num")], v));
         }
         let status = match str_of(&t["status"]) {
             "measured-here" => "measured here",
@@ -1707,7 +1707,7 @@ mod tests {
         );
         // measured: big numbers with narrow no-break spaces, booleans without a change
         let m = &p[at("id=\"measured\"")..];
-        assert!(m.contains("3\u{202F}383\u{202F}000\u{202F}000"), "{m}");
+        assert!(m.contains("3<span class=\"grp\">383</span><span class=\"grp\">000</span><span class=\"grp\">000</span>"), "{m}");
         assert!(
             m.contains("<td class=\"num\" role=\"cell\" data-label=\"Baseline\">1852</td><td class=\"num\" role=\"cell\" data-label=\"Record\">1672</td><td class=\"num\" role=\"cell\" data-label=\"Change\">+9.72%</td>"),
             "{m}"
@@ -1853,7 +1853,7 @@ mod tests {
             "{s}"
         );
         assert!(
-            s.contains("12\u{202F}345\u{202F}678")
+            s.contains("12<span class=\"grp\">345</span><span class=\"grp\">678</span>")
                 && s.contains("&lt;b&gt;")
                 && s.contains("x&lt;y")
         );

@@ -486,7 +486,10 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
         }
     };
     let first = (t0 - (pad as i64)).div_euclid(DAY) * DAY + DAY;
-    let room = if with_year { 80.0 } else { 46.0 };
+    // A date label needs this much of the axis left before the end label: its own half
+    // width, the end label's whole width and a gap, at the largest size style.css sets the
+    // chart's text in (13 px wide, 12 px narrow).
+    let room = if with_year { 120.0 } else { 64.0 };
     for i in 0..40 {
         let dt = first + i * every * DAY;
         if dt >= t1 {
@@ -1545,6 +1548,45 @@ mod tests {
             "{}",
             s[0]
         );
+    }
+
+    /// No date label on the x axis runs into the end-of-axis label, whatever day the axis
+    /// ends on (the ledger-cbor chart printed "12-0312-05").
+    #[test]
+    fn date_labels_keep_clear_of_the_end_label() {
+        for size in [ChartSize::Wide, ChartSize::Narrow] {
+            for (start, end_day) in [("2026-11-12T00:00:00Z", 5), ("2025-12-20T00:00:00Z", 9)] {
+                for hour in 0..24 {
+                    let mut c = ch("maximise", json!(1.0), json!(1.2), vec![]);
+                    c["baseline"]["at"] = json!(start);
+                    c["attempts"] = json!([att(start, "baseline", "baseline", json!(1.0), "")]);
+                    let at = format!("2026-12-{end_day:02}T{hour:02}:00:00Z");
+                    let svg = record_chart(&c, &at, size).unwrap();
+                    let svg = svg.as_str();
+                    let g = &svg[svg.find("<g class=\"axis\"").unwrap()..];
+                    let g = &g[..g.find("</g>").unwrap()];
+                    let xs = |anchor: &str| -> Vec<f64> {
+                        g.split("<text ")
+                            .filter(|t| t.contains(&format!("text-anchor=\"{anchor}\"")))
+                            .map(|t| {
+                                let v = &t[t.find("x=\"").unwrap() + 3..];
+                                v[..v.find('"').unwrap()].parse().unwrap()
+                            })
+                            .collect()
+                    };
+                    let end = xs("end");
+                    let end_x = end.iter().cloned().fold(f64::MIN, f64::max);
+                    let room = if start.starts_with("2025") {
+                        120.0
+                    } else {
+                        64.0
+                    };
+                    for x in xs("middle") {
+                        assert!(end_x - x >= room - 0.11, "{at}: {x} vs {end_x}: {g}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

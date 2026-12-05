@@ -267,6 +267,28 @@ pub(crate) fn measure_text(v: f64) -> String {
     minus(&render(v, Layout::Sig(d)))
 }
 
+/// `measure_text` for a page: the digit groups of a large number are `<span class="grp">`s
+/// that style.css sets apart by a quarter of a digit, instead of U+202F, which Instrument
+/// Sans lacks (browsers then synthesise half a space: about a pixel). The text itself is plain
+/// digits (`3383000000`), so it copies as a number and a screen reader reads one number.
+/// A grouped number is one `<span>`, so a grid cell (a stacked table's) lays it out whole.
+pub(crate) fn measure_html(v: f64) -> super::html::Html {
+    use super::html::{el, text};
+    let t = measure_text(v);
+    let mut parts = t.split('\u{202F}');
+    let mut h = text(parts.next().unwrap_or(""));
+    let mut grouped = false;
+    for g in parts {
+        h.push(el("span", &[("class", "grp")], text(g)));
+        grouped = true;
+    }
+    if grouped {
+        el("span", &[], h)
+    } else {
+        h
+    }
+}
+
 /// A printed number with U+2212 for each ASCII minus, as the pages print negatives
 /// (`-12.5000` → `−12.5000`, `1.000e-12` → `1.000e−12`).
 pub(crate) fn minus(s: &str) -> String {
@@ -614,6 +636,17 @@ mod tests {
         ] {
             assert_eq!(measure_text(v), t, "{v}");
         }
+        // On a page the groups are spans and the text is plain digits.
+        assert_eq!(
+            measure_html(3_383_000_000.0).as_str(),
+            "<span>3<span class=\"grp\">383</span><span class=\"grp\">000</span><span class=\"grp\">000</span></span>"
+        );
+        assert_eq!(
+            measure_html(-2_500_000.4).as_str(),
+            "<span>\u{2212}2<span class=\"grp\">500</span><span class=\"grp\">000</span></span>"
+        );
+        assert_eq!(measure_html(1852.0).as_str(), "1852");
+        assert_eq!(measure_html(f64::NAN).as_str(), "–");
     }
 
     #[test]

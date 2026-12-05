@@ -445,7 +445,7 @@ fn metric_columns(c: &Value, runs: &[Value]) -> Vec<(String, String, Html)> {
 fn metric_cell(c: &Value, key: &str, v: &Value) -> Html {
     match v {
         Value::Number(_) if key == str_of(&c["metric"]) => text(&vt(c, finite(v))),
-        Value::Number(_) => text(&v.as_f64().map_or("–".into(), num::measure_text)),
+        Value::Number(_) => v.as_f64().map_or(text("–"), num::measure_html),
         Value::Bool(b) => text(if *b { "yes" } else { "no" }),
         Value::String(s) if !s.trim().is_empty() => untrusted(s),
         _ => text("–"),
@@ -782,7 +782,7 @@ mod tests {
         assert!(
             h.contains("−1.5")
                 && h.contains("−0.25")
-                && h.contains("−3\u{202F}383\u{202F}000\u{202F}000")
+                && h.contains("−3<span class=\"grp\">383</span><span class=\"grp\">000</span><span class=\"grp\">000</span>")
         );
         assert!(h.contains("&lt;b&gt;k&lt;/b&gt;") && h.contains("&lt;script&gt;x&lt;/script&gt;"));
         assert!(!h.contains("<script") && !h.contains("<b>"));
@@ -933,7 +933,7 @@ mod tests {
             "https://github.com/Ryun1/cardano-pq-challenges/commit/{commit}"
         )));
         assert_eq!(h.matches("<table").count(), 2);
-        assert!(h.contains("75\u{202F}784\u{202F}854"));
+        assert!(h.contains("75<span class=\"grp\">784</span><span class=\"grp\">854</span>"));
         assert!(h.contains(&format!("../../diffs/t/{commit}.patch")));
         let r = render(&c, &"0".repeat(40));
         assert!(
