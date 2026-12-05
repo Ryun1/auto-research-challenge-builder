@@ -305,6 +305,7 @@ dependencies = [
  "rand_chacha",
  "rand_core",
  "serde_json",
+ "uplc",
  "uplc-kit",
 ]
 

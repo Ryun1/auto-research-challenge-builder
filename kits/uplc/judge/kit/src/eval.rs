@@ -29,10 +29,12 @@ use crate::costs::{Costs, ExUnits};
 use crate::data::PORTABLE_DATA_DEPTH;
 use crate::program::{with_programs, Checked, Fault};
 use crate::text::published;
+use crate::watchdog::Progress;
 use num_bigint::BigInt;
 use pallas_primitives::conway::Language;
 use sha2::{Digest as _, Sha256};
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::Arc;
 use uplc::ast::{Constant, DeBruijn, NamedDeBruijn, Program, Term};
 use uplc::machine::cost_model::ExBudget;
 use uplc::machine::Error as MachineError;
@@ -102,6 +104,10 @@ pub fn apply_wrapped(
     apply(&inner, args)
 }
 
+/// The most cases one [`evaluate_cases`] call takes; more is a
+/// [`Fault::TooManyCases`], refused before anything is copied or decoded.
+pub const MAX_CASES: usize = 100_000;
+
 /// Evaluates every case — `[[p a1] a2] ...`, or `[[[wrapper p] a1] ...]` —
 /// with `eval_as_with_protocol(PlutusV3, costs.protocol_major,
 /// &costs.plutus_v3, Some(cap))`, in one [`with_programs`] call: the programs
@@ -110,7 +116,8 @@ pub fn apply_wrapped(
 /// One `Evaluation` per case, in order. An evaluator panic in a case is that
 /// case's `Outcome::Error { message: "evaluator-panic: the evaluator panicked",
 /// budget_exceeded: false }`, charged the whole `cap` (what it spent is unknown); the other
-/// cases still run. `Err` is a judge-side `Fault` only.
+/// cases still run. `Err` is a judge-side `Fault` only, or more than
+/// [`MAX_CASES`] cases.
 pub fn evaluate_cases(
     program: &Checked,
     wrapper: Option<&Checked>,
@@ -118,6 +125,28 @@ pub fn evaluate_cases(
     costs: &Costs,
     cap: ExUnits,
 ) -> Result<Vec<Evaluation>, Fault> {
+    evaluate_cases_watched(program, wrapper, cases, costs, cap, None, |_, _| true)
+}
+
+/// [`evaluate_cases`], reporting each case to `progress` (`begin(i)` before
+/// it runs, `end()` after) so a [`crate::watchdog`] can see it, and asking
+/// `keep_going(i, &evaluation)` after each case: `false` stops there, and the
+/// result holds cases `0..=i`.
+pub fn evaluate_cases_watched(
+    program: &Checked,
+    wrapper: Option<&Checked>,
+    cases: &[Vec<PlutusData>],
+    costs: &Costs,
+    cap: ExUnits,
+    progress: Option<Arc<Progress>>,
+    mut keep_going: impl FnMut(usize, &Evaluation) -> bool + Send + 'static,
+) -> Result<Vec<Evaluation>, Fault> {
+    if cases.len() > MAX_CASES {
+        return Err(Fault::TooManyCases {
+            n: cases.len(),
+            max: MAX_CASES,
+        });
+    }
     let cases = cases.to_vec();
     let params = costs.plutus_v3.clone();
     let protocol = costs.protocol_major;
@@ -126,27 +155,37 @@ pub fn evaluate_cases(
     checked.extend(wrapper);
     with_programs(&checked, move |programs| {
         let p = &programs[0];
-        cases
-            .iter()
-            .map(|args| {
-                let one = panic::catch_unwind(AssertUnwindSafe(|| {
-                    let applied = if wrapped {
-                        apply_wrapped(&programs[1], p, args)
-                    } else {
-                        apply(p, args)
-                    };
-                    run(applied, protocol, &params, cap)
-                }));
-                // The panic's own text can quote the program: it is not kept.
-                one.unwrap_or_else(|_| Evaluation {
-                    outcome: Outcome::Error {
-                        message: "evaluator-panic: the evaluator panicked".into(),
-                        budget_exceeded: false,
-                    },
-                    used: cap,
-                })
-            })
-            .collect()
+        let mut out = Vec::with_capacity(cases.len());
+        for (i, args) in cases.iter().enumerate() {
+            if let Some(progress) = &progress {
+                progress.begin(i);
+            }
+            let one = panic::catch_unwind(AssertUnwindSafe(|| {
+                let applied = if wrapped {
+                    apply_wrapped(&programs[1], p, args)
+                } else {
+                    apply(p, args)
+                };
+                run(applied, protocol, &params, cap)
+            }));
+            if let Some(progress) = &progress {
+                progress.end();
+            }
+            // The panic's own text can quote the program: it is not kept.
+            let e = one.unwrap_or_else(|_| Evaluation {
+                outcome: Outcome::Error {
+                    message: "evaluator-panic: the evaluator panicked".into(),
+                    budget_exceeded: false,
+                },
+                used: cap,
+            });
+            let go_on = keep_going(i, &e);
+            out.push(e);
+            if !go_on {
+                break;
+            }
+        }
+        out
     })
 }
 
@@ -420,13 +459,53 @@ fn render(t: &Term<NamedDeBruijn>) -> String {
 /// bound it passed, e.g. `(con (list data) <over 4096 bytes>)`.
 fn render_constant(c: &Constant) -> String {
     match constant_too_large(c, MAX_RESULT_BYTES, PORTABLE_DATA_DEPTH) {
-        None => format!("(con {})", c.to_pretty()),
+        // The crate's printer panics on this one ("cannot represent").
+        None if matches!(c, Constant::Bls12_381MlResult(_)) => {
+            "(con bls12_381_mlresult ...)".into()
+        }
+        None => format!("(con {})", one_line(&c.to_pretty())),
         Some(TooLarge::Bytes) => format!("(con {} <over {MAX_RESULT_BYTES} bytes>)", type_name(c)),
         Some(TooLarge::Deep) => format!(
             "(con {} <over {PORTABLE_DATA_DEPTH} levels deep>)",
             type_name(c)
         ),
     }
+}
+
+/// `s` with every run of whitespace (space, tab, CR, LF) outside string
+/// literals collapsed to one space. The printer breaks lines between a type
+/// and its value; `published` would turn each break into `?`. Inside a
+/// literal the printer writes only printable ASCII (`escape_default` on each
+/// byte: `\"`, `\\`, `\n`, `\t`, `\xNN`), so a literal ends at the first `"`
+/// not after a backslash, and its contents are kept as they are.
+fn one_line(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let (mut in_string, mut escaped, mut space) = (false, false, false);
+    for c in s.chars() {
+        if in_string {
+            out.push(c);
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        if matches!(c, ' ' | '\t' | '\r' | '\n') {
+            space = true;
+            continue;
+        }
+        if space && !out.is_empty() {
+            out.push(' ');
+        }
+        space = false;
+        if c == '"' {
+            in_string = true;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The constant's type, as the printer would write it. A type is part of the
@@ -1220,6 +1299,88 @@ mod tests {
         });
     }
 
+    #[test]
+    fn more_than_max_cases_is_a_fault_and_keep_going_stops_early() {
+        let c = mainnet().unwrap();
+        let p = script(BASE);
+        let one = vec![data::int(&2.into()), data::int(&3.into())];
+        let too_many = vec![one.clone(); MAX_CASES + 1];
+        assert_eq!(
+            evaluate_cases(&p, None, &too_many, &c, c.eval_cap()).unwrap_err(),
+            Fault::TooManyCases {
+                n: 100_001,
+                max: 100_000
+            }
+        );
+        // Progress sees every case; keep_going stops after case 2.
+        let progress = Progress::new();
+        progress.set_base(10);
+        let r = evaluate_cases_watched(
+            &p,
+            None,
+            &vec![one; 5],
+            &c,
+            c.eval_cap(),
+            Some(progress.clone()),
+            |i, e| {
+                assert_eq!(e.outcome, Outcome::Int(5.into()));
+                i < 2
+            },
+        )
+        .unwrap();
+        assert_eq!(r.len(), 3);
+        let t0 = std::time::Instant::now();
+        let limits = crate::watchdog::Limits {
+            case: std::time::Duration::ZERO,
+            total: std::time::Duration::ZERO,
+        };
+        // Nothing is running; the last case to begin was 10 + 2.
+        assert_eq!(
+            progress.tripped(t0, limits, t0 + std::time::Duration::from_secs(1)),
+            Some(crate::watchdog::Trip { case: Some(12) })
+        );
+    }
+
+    #[test] // Task 6 fix round: short results are comparable
+    fn a_short_result_renders_on_one_line() {
+        use uplc::ast::Type;
+        let shown = render_constant(&Constant::String("hi there".into()));
+        assert_eq!(shown, "(con string \"hi there\")");
+        let list = Constant::ProtoList(
+            Type::Integer,
+            vec![
+                Rc::new(Constant::Integer(2.into())),
+                Rc::new(Constant::Integer(3.into())),
+            ],
+        );
+        assert_eq!(render_constant(&list), "(con (list integer) [2, 3])");
+        // Inside a literal nothing changes: escapes and runs of spaces stay.
+        let tricky = Constant::String("a  \"b\n\\ c".into());
+        assert_eq!(
+            render_constant(&tricky),
+            "(con string \"a  \\\"b\\n\\\\ c\")"
+        );
+        // A non-ASCII character is escaped by the printer, byte by byte.
+        let e = render_constant(&Constant::String("caf\u{e9}".into()));
+        assert_eq!(e, "(con string \"caf\\xc3\\xa9\")");
+        // Through evaluation and `published`: one line, no `?`.
+        for (src, want) in [
+            ("(program 1.1.0 (con string \"hi\"))", "(con string \"hi\")"),
+            (
+                "(program 1.1.0 [[(force (builtin mkCons)) (con integer 2)] (con (list integer) [3])])",
+                "(con (list integer) [2, 3])",
+            ),
+            ("(program 1.1.0 (con string \"caf\u{e9}\"))", "(con string \"caf\\xc3\\xa9\")"),
+        ] {
+            let e = eval_src(src);
+            assert_eq!(e.outcome, Outcome::Other(want.into()), "{src}");
+        }
+        assert_eq!(one_line("a \n\t b\r\n"), "a b");
+        // The printer cannot show an ML result: fixed text, no panic.
+        let ml = Constant::Bls12_381MlResult(Box::default());
+        assert_eq!(render_constant(&ml), "(con bls12_381_mlresult ...)");
+    }
+
     /// The longest run of decimal digits in `s`.
     fn longest_digit_run(s: &str) -> usize {
         s.split(|c: char| !c.is_ascii_digit())
@@ -1273,10 +1434,7 @@ mod tests {
         // Small constants still go through the printer.
         let five = Rc::new(Constant::Data(data::int(&5.into())));
         let small = Constant::ProtoList(Type::Data, vec![five; 3]);
-        assert_eq!(
-            render_constant(&small),
-            format!("(con {})", small.to_pretty())
-        );
+        assert_eq!(render_constant(&small), "(con (list data) [I 5, I 5, I 5])");
         assert!(render_constant(&small).contains('5'));
     }
 

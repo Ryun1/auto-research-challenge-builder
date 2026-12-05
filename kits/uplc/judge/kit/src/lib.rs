@@ -10,3 +10,4 @@ pub mod differential;
 pub mod eval;
 pub mod program;
 pub mod text;
+pub mod watchdog;

@@ -502,3 +502,43 @@ fn evaluator_errors_are_fixed_text_through_the_binary() {
         (json!(13_269), json!(104))
     );
 }
+
+/// [(lam x [x x]) (lam x [x x])]: loops until the cap stops it.
+const OMEGA: &str = "(program 1.1.0 [(lam x [x x]) (lam x [x x])])";
+
+#[test]
+fn eval_past_a_wall_clock_limit_prints_one_object_and_exits_1() {
+    // The limits can be lowered only in a debug build (the test binaries'
+    // default); a release build ignores UPLC_KIT_TEST_LIMITS_MS.
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let d = Dir::new("watchdog");
+    let src = d.file("omega.uplc", OMEGA);
+    let hex = d.path("omega.flat.hex");
+    assert_eq!(judge(&["import", &src, "--out", &hex]).0, 0);
+    let cases = d.file(
+        "cases.json",
+        json!({"cases": [{"id": "first", "args": []}, {"id": "loop-2", "args": []}]}).to_string(),
+    );
+    for (limits, want) in [
+        // The case limit trips during the first case.
+        ("30,600000", "time limit exceeded at case first"),
+        // The total limit trips too, naming the case running.
+        ("600000,30", "time limit exceeded at case first"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_uplc-judge"))
+            .args(["eval", "--program", &hex, "--cases", &cases])
+            .env("UPLC_KIT_TEST_LIMITS_MS", limits)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(stdout.lines().count(), 1, "{stdout}");
+        let v: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{v}");
+        assert_eq!(
+            v,
+            json!({"ok": false, "refusal": "time-limit", "detail": want})
+        );
+    }
+}

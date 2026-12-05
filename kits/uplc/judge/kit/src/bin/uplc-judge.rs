@@ -1,7 +1,10 @@
 //! `uplc-judge`: the kit's command line. Every command prints exactly one
 //! JSON object on stdout, in every outcome. Exit codes: 0 done; 1 the program
 //! was refused; 2 a usage, I/O or judge-side error, printed as
-//! `{"ok": false, "error": "…"}`.
+//! `{"ok": false, "error": "…"}`. `eval` runs under the wall-clock limits of
+//! `uplc_kit::watchdog`; past one it prints
+//! `{"ok": false, "refusal": "time-limit", "detail": "time limit exceeded at case <id>"}`
+//! and exits 1.
 //!
 //! In `eval`'s summary, `cpu_mean`, `mem_mean`, `fee_mean_lovelace` (the
 //! execution fee), `ref_script_fee_lovelace` (the reference-script fee each
@@ -19,11 +22,10 @@ use std::fs;
 use std::io::{Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use uplc_kit::costs::{self, Costs, ExUnits};
-use uplc_kit::eval::{evaluate_cases, outcome_json, Outcome};
+use uplc_kit::eval::{evaluate_cases_watched, outcome_json, Outcome};
 use uplc_kit::program::{parse_hex, read_program, Checked, Refusal};
-use uplc_kit::{data, UPLC_CRATE};
+use uplc_kit::{data, watchdog, UPLC_CRATE};
 
 const USAGE: &str = "usage: uplc-judge version | check <hex-file> | \
     eval --program <hex-file> --cases <json-file> [--wrapper <hex-file>] | \
@@ -54,7 +56,7 @@ type Out = (u8, Value);
 /// The most panic lines one process writes to stderr.
 const MAX_PANIC_LINES: usize = 20;
 
-fn main() -> ExitCode {
+fn main() {
     // A panic's message can quote a submission: stderr gets only where it was.
     static PANICS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     panic::set_hook(Box::new(|info| {
@@ -70,8 +72,8 @@ fn main() -> ExitCode {
         Ok(out) => out,
         Err(_) => error("internal error: uplc-judge panicked (details on stderr)"),
     };
-    println!("{}", sanitised(out));
-    ExitCode::from(code)
+    // The one print path, shared with `eval`'s watchdog.
+    watchdog::emit_and_exit(code, &sanitised(out))
 }
 
 /// The most characters of an `error` or `detail` string printed.
@@ -324,9 +326,35 @@ fn eval(args: &[String]) -> Out {
     };
     let cap = c.eval_cap();
     let all_args: Vec<_> = cases.iter().map(|k| k.args.clone()).collect();
-    let evaluations = match evaluate_cases(&program, wrapper.as_ref(), &all_args, &c, cap) {
+    // Evaluation time is not bounded by the budget: a watchdog bounds it.
+    let progress = watchdog::Progress::new();
+    let ids: Vec<String> = cases.iter().map(|k| k.id.clone()).collect();
+    let limits = watchdog::limits_for_this_build(watchdog::LIMITS);
+    if let Err(e) = watchdog::watch(progress.clone(), limits, move |trip| {
+        let at = match trip.case.and_then(|i| ids.get(i)) {
+            Some(id) => format!("time limit exceeded at case {id}"),
+            None => "time limit exceeded before the first case".into(),
+        };
+        let out = json!({"ok": false, "refusal": "time-limit", "detail": at});
+        (1, sanitised(out))
+    }) {
+        return error(e);
+    }
+    let evaluated = evaluate_cases_watched(
+        &program,
+        wrapper.as_ref(),
+        &all_args,
+        &c,
+        cap,
+        Some(progress),
+        |_, _| true,
+    );
+    let evaluations = match evaluated {
         Ok(e) => e,
         // A fault's text may quote the submission: it goes to stderr only.
+        Err(uplc_kit::program::Fault::TooManyCases { n, max }) => {
+            return error(format!("the cases file has {n} cases; the most is {max}"));
+        }
         Err(fault) => {
             eprintln!("judge fault: {fault:?}");
             return error("a failure of the judge, not of the submission (details on stderr)");

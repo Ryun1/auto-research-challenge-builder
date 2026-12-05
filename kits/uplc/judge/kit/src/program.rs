@@ -108,6 +108,9 @@ pub enum Fault {
     /// Code on the guarded thread panicked: the panic's first line, at most
     /// 200 printable characters. It may quote a submission: never publish it.
     Panicked(String),
+    /// `eval::evaluate_cases` was given more than `eval::MAX_CASES` cases
+    /// (`n` of them): the caller's error. Numbers only: safe to publish.
+    TooManyCases { n: usize, max: usize },
 }
 
 /// Hex text → bytes. Accepts [0-9a-fA-F] and ASCII space, \t, \n, \r anywhere; refuses a UTF-8 BOM ("bom"), any other byte ("hex", detail names the byte offset and the byte as 0xNN), an odd digit count ("hex") and no digits ("empty").
@@ -200,6 +203,7 @@ fn fault_refusal(fault: &Fault) -> Refusal {
     let what = match fault {
         Fault::Spawn(_) => "the judge could not start its decoding thread",
         Fault::Panicked(_) => "the judge's decoder panicked",
+        Fault::TooManyCases { .. } => "the judge was given too many cases",
     };
     Refusal::new(
         "judge-fault",
