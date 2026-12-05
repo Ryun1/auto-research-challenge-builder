@@ -66,21 +66,69 @@ fn round1(v: f64) -> f64 {
 
 type Pt = (f64, f64);
 
-fn points(t: &[Pt; 3]) -> String {
+fn points(t: &[Pt]) -> String {
     t.iter()
         .map(|(x, y)| format!("{x:.1},{y:.1}"))
         .collect::<Vec<_>>()
         .join(" ")
 }
 
+/// `poly` clipped to the convex polygon `clip` (Sutherland–Hodgman), its vertices rounded
+/// to one decimal with repeats dropped; empty when fewer than three distinct vertices remain.
+fn clip_convex(poly: &[Pt], clip: &[Pt]) -> Vec<Pt> {
+    let cross = |a: Pt, b: Pt, p: Pt| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+    // Twice the signed area: which side of each edge is inside.
+    let turn: f64 = (0..clip.len())
+        .map(|k| {
+            let (a, b) = (clip[k], clip[(k + 1) % clip.len()]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum::<f64>()
+        .signum();
+    let mut out = poly.to_vec();
+    for k in 0..clip.len() {
+        let (a, b) = (clip[k], clip[(k + 1) % clip.len()]);
+        let input = std::mem::take(&mut out);
+        for (n, &p) in input.iter().enumerate() {
+            let prev = input[(n + input.len() - 1) % input.len()];
+            let (sp, sq) = (turn * cross(a, b, p), turn * cross(a, b, prev));
+            if (sp >= 0.0) != (sq >= 0.0) {
+                let t = sq / (sq - sp);
+                out.push((prev.0 + t * (p.0 - prev.0), prev.1 + t * (p.1 - prev.1)));
+            }
+            if sp >= 0.0 {
+                out.push(p);
+            }
+        }
+        if out.is_empty() {
+            return out;
+        }
+    }
+    let mut kept: Vec<Pt> = Vec::new();
+    for (x, y) in out {
+        let p = (round1(x), round1(y));
+        if kept.last() != Some(&p) {
+            kept.push(p);
+        }
+    }
+    if kept.len() > 1 && kept.first() == kept.last() {
+        kept.pop();
+    }
+    if kept.len() < 3 {
+        kept.clear();
+    }
+    kept
+}
+
 /// The spike's `mesh()`: a `cols` × `rows` grid over `w` × `h` whose inner vertices are
 /// jittered by up to 40% of a cell, each cell cut into two triangles along a diagonal the
-/// generator picks. Only the triangles whose centroid passes `keep` are drawn.
+/// generator picks. With `clip` (a convex polygon), each triangle is clipped to it and
+/// dropped when nothing is left; the generator's draws do not depend on what is kept.
 fn facets(
     (w, h, cols, rows): (u32, u32, u32, u32),
     seed: u64,
     mode: Mode,
-    keep: impl Fn(Pt) -> bool,
+    clip: Option<&[Pt]>,
 ) -> Html {
     let mut r = Rng::new(seed);
     let (w, h) = (f64::from(w), f64::from(h));
@@ -108,30 +156,31 @@ fn facets(
     }
     let mut out = Html::default();
     let mut tri = |t: [Pt; 3], r: &mut Rng| {
-        let (cx, cy) = (
-            (t[0].0 + t[1].0 + t[2].0) / 3.0,
-            (t[0].1 + t[1].1 + t[2].1) / 3.0,
-        );
-        let pts = points(&t);
-        match mode {
+        let cy = (t[0].1 + t[1].1 + t[2].1) / 3.0;
+        // Drawn before clipping, so the sequence never depends on what is kept.
+        let class = match mode {
             Mode::Fill => {
                 let band = ((3.0 * cy / h) as usize).min(2);
-                let class =
-                    ["f0", "f1", "f2", "f3", "f4", "f5"][2 * band + usize::from(r.next() < 0.5)];
-                if keep((cx, cy)) {
-                    out.push(el(
-                        "polygon",
-                        &[("class", class), ("points", &pts)],
-                        Html::default(),
-                    ));
-                }
+                Some(["f0", "f1", "f2", "f3", "f4", "f5"][2 * band + usize::from(r.next() < 0.5)])
             }
-            Mode::Wire => {
-                if keep((cx, cy)) {
-                    out.push(el("polygon", &[("points", &pts)], Html::default()));
-                }
-            }
+            Mode::Wire => None,
+        };
+        let poly = match clip {
+            Some(c) => clip_convex(&t, c),
+            None => t.to_vec(),
+        };
+        if poly.is_empty() {
+            return;
         }
+        let pts = points(&poly);
+        out.push(match class {
+            Some(class) => el(
+                "polygon",
+                &[("class", class), ("points", &pts)],
+                Html::default(),
+            ),
+            None => el("polygon", &[("points", &pts)], Html::default()),
+        });
     };
     for j in 0..rows as usize {
         for i in 0..cols as usize {
@@ -195,7 +244,7 @@ pub(crate) fn mesh(
             ("viewBox", &format!("0 0 {w} {h}")),
             ("preserveAspectRatio", "xMidYMid slice"),
         ],
-        facets((w, h, cols, rows), seed, mode, |_| true),
+        facets((w, h, cols, rows), seed, mode, None),
     )
 }
 
@@ -203,7 +252,8 @@ pub(crate) fn mesh(
 const SHIELD: &str =
     "M115 6 L214 40 L206 142 C198 196 152 232 115 252 C78 232 32 196 24 142 L16 40 Z";
 
-/// [`SHIELD`] as a polygon, its two curves cut into 16 segments each.
+/// [`SHIELD`] as a convex polygon, its two curves cut into 16 segments each (chords, so the
+/// polygon lies just inside the curved rim).
 fn shield_outline() -> Vec<Pt> {
     let cubic = |p0: Pt, p1: Pt, p2: Pt, p3: Pt| {
         (1..=16).map(move |k| {
@@ -233,6 +283,7 @@ fn shield_outline() -> Vec<Pt> {
     out
 }
 
+#[cfg(test)]
 /// Whether `(x, y)` is inside the shield (even-odd ray casting on [`shield_outline`]).
 fn in_shield(x: f64, y: f64) -> bool {
     let o = shield_outline();
@@ -246,15 +297,15 @@ fn in_shield(x: f64, y: f64) -> bool {
     inside
 }
 
-/// The "pq" shield: a 5 × 6 fill mesh, keeping the triangles whose centroid is inside the
-/// shield (in place of a `clipPath`, which is not allowed), then the rim (`path.rim`) and
-/// the text (`text.shieldtext`).
+/// The "pq" shield: a 5 × 6 fill mesh, each facet clipped to [`shield_outline`] here, in
+/// place of a `clipPath`, which is not allowed (a polygon of at least 3 vertices, more where
+/// it meets the curves), then the rim (`path.rim`) and the text (`text.shieldtext`).
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the pages draw the art from the next change on")
 )]
 pub(crate) fn shield(seed: u64) -> Html {
-    let mut body = facets((230, 258, 5, 6), seed, Mode::Fill, |(x, y)| in_shield(x, y));
+    let mut body = facets((230, 258, 5, 6), seed, Mode::Fill, Some(&shield_outline()));
     body.push(el(
         "path",
         &[("class", "rim"), ("d", SHIELD)],
@@ -285,7 +336,12 @@ pub(crate) fn shield(seed: u64) -> Html {
 /// A terminal window, `figure.term`: a title bar (three dots and `title`), then `lines` in a
 /// `<pre>`, each `(class, text)` (an empty class: bare text). With `typed`, line *i* (from 1;
 /// at most 8) is `span.ln.ln{i}`, which `style.css` shows one after another, and a blinking
-/// `span.cursor` follows the last; without, the lines are joined by newlines.
+/// `span.cursor` follows the last; without, the lines are joined by newlines. Each typed line
+/// ends in a newline inside its span, so copied text, the page without CSS and a screen
+/// reader keep the lines apart.
+///
+/// `title` and the lines are site-authored text, escaped with `text`: participant text (a
+/// login, a summary) must go through `untrusted` first and is not for this window as it is.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the pages draw the art from the next change on")
@@ -299,7 +355,11 @@ pub(crate) fn term(title: &str, lines: &[(&'static str, String)], typed: bool) -
     for (i, (class, line)) in lines.iter().enumerate() {
         if typed {
             let class = format!("ln ln{} {class}", i + 1);
-            pre.push(el("span", &[("class", class.trim_end())], text(line)));
+            pre.push(el(
+                "span",
+                &[("class", class.trim_end())],
+                text(&format!("{line}\n")),
+            ));
         } else {
             if i > 0 {
                 pre.push(text("\n"));
@@ -503,20 +563,71 @@ mod tests {
     }
 
     #[test]
-    fn shield_triangles_lie_inside_the_shield() {
+    fn shield_facets_lie_inside_the_shield_and_fill_it() {
+        let outline = shield_outline();
+        // Distance from `p` to the outline's nearest edge.
+        let to_edge = |p: Pt| {
+            (0..outline.len())
+                .map(|k| {
+                    let (a, b) = (outline[k], outline[(k + 1) % outline.len()]);
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy))
+                        .clamp(0.0, 1.0);
+                    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let area = |p: &[Pt]| {
+            (0..p.len())
+                .map(|k| {
+                    let (a, b) = (p[k], p[(k + 1) % p.len()]);
+                    a.0 * b.1 - b.0 * a.1
+                })
+                .sum::<f64>()
+                .abs()
+                / 2.0
+        };
         for s in [1, 5, 9, seed("how"), seed("people")] {
             let svg = shield(s).to_string();
-            let tris = polygons(&svg);
-            assert!(tris.len() >= 30 && tris.len() < 60, "{} kept", tris.len());
-            for t in tris {
-                let cx = t.iter().map(|p| p.0).sum::<f64>() / 3.0;
-                let cy = t.iter().map(|p| p.1).sum::<f64>() / 3.0;
-                assert!(in_shield(cx, cy), "({cx}, {cy}) outside");
+            let facets = polygons(&svg);
+            assert!(
+                facets.len() >= 40 && facets.len() <= 60,
+                "{} kept",
+                facets.len()
+            );
+            for f in &facets {
+                // A triangle, plus at most one vertex for each outline vertex it takes in.
+                assert!((3..=3 + outline.len()).contains(&f.len()), "{f:?}");
+                for &(x, y) in f {
+                    assert!(
+                        in_shield(x, y) || to_edge((x, y)) <= 0.1,
+                        "({x}, {y}) outside by {}",
+                        to_edge((x, y))
+                    );
+                }
             }
+            // No gaps and no overlap: the facets cover the shield.
+            let covered: f64 = facets.iter().map(|f| area(f)).sum();
+            assert!((covered / area(&outline) - 1.0).abs() < 0.005, "{covered}");
             assert_eq!(svg.matches("<path class=\"rim\"").count(), 1);
             assert!(svg.contains("<text class=\"shieldtext\""));
             assert!(svg.contains(">pq</text></svg>"));
         }
+    }
+
+    #[test]
+    fn shield_clipping_never_shifts_the_draws() {
+        // Every facet has its class whether or not it is kept, so the shield's classes are
+        // the fill mesh's for the same seed, in order, less the facets clipped away.
+        let full = mesh(230, 258, 5, 6, 5, Mode::Fill, "m").to_string();
+        let full_classes = values(&full, "class")[1..].to_vec();
+        let svg = shield(5).to_string();
+        let kept: Vec<_> = values(&svg, "class")
+            .into_iter()
+            .filter(|c| c.starts_with('f'))
+            .collect();
+        let mut it = full_classes.iter();
+        assert!(kept.iter().all(|k| it.any(|c| c == k)));
     }
 
     #[test]
@@ -533,7 +644,7 @@ mod tests {
         assert!(s.contains("\n  fee      0.185 ₳ per check</pre>"), "{s}");
 
         let t = sample_term(true).to_string();
-        assert!(t.contains("<span class=\"ln ln1 dim\">$ cb score aiken-lms</span>"));
+        assert!(t.contains("<span class=\"ln ln1 dim\">$ cb score aiken-lms\n</span>"));
         assert!(t.contains("<span class=\"ln ln2 ok\">"));
         assert!(t.contains("<span class=\"ln ln3\">  fee"));
         assert!(
