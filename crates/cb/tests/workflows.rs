@@ -137,3 +137,145 @@ fn no_workflow_mentions_a_test_only_variable() {
         }
     }
 }
+
+/// The `if:` of the cb action's save step: only trusted runs on main write the cache.
+/// `pull_request_target` runs also have `refs/heads/main` as their ref (and run
+/// submission code in Submission's score job), so the event is checked as well.
+const CB_SAVE_IF: &str = "if: inputs.save == 'true' && steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && contains(fromJSON('[\"push\", \"schedule\", \"workflow_dispatch\", \"workflow_run\"]'), github.event_name)";
+
+/// The cb binary cache is written only by trusted runs on main: never a PR, never
+/// pull_request_target. Its key covers everything the build reads (build.rs embeds kits/).
+#[test]
+fn the_cb_cache_is_saved_only_by_trusted_runs_on_main() {
+    let action = std::fs::read_to_string(workflows().join("../actions/cb/action.yml")).unwrap();
+    assert_eq!(action.matches("uses: actions/cache/save@").count(), 1);
+    assert!(action
+        .contains("uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0"));
+    assert!(action.contains(CB_SAVE_IF));
+    assert!(action.contains(
+        "hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'crates/**', 'kits/**')"
+    ));
+}
+
+/// Submission's score job compiles and runs submission code in main's cache scope.
+#[test]
+fn submission_never_saves_a_cache() {
+    let s = read("submission.yml");
+    assert!(!s.contains("actions/cache/save"));
+    assert!(!s.contains("save: true") && !s.contains("save: 'true'"));
+}
+
+/// The text of one job: from its `  <id>:` line to the next job's (or the end).
+fn job_text(yml: &str, id: &str) -> String {
+    let ids = job_ids(yml);
+    let start = yml
+        .find(&format!("\n  {id}:\n"))
+        .unwrap_or_else(|| panic!("no job {id}"));
+    let next = ids
+        .iter()
+        .skip_while(|j| j.as_str() != id)
+        .nth(1)
+        .and_then(|n| {
+            yml[start + 1..]
+                .find(&format!("\n  {n}:\n"))
+                .map(|i| start + 1 + i)
+        });
+    yml[start..next.unwrap_or(yml.len())].to_string()
+}
+
+/// A cached cb runs only where its output is a claim: Submission's gate and score (Comment
+/// treats their artifacts as untrusted data) and the manual Preflight. Every job that decides
+/// something on main (Accept and Promote: detect routes, run measures what record writes),
+/// and every job holding a deploy key, builds cb from source. Site, the one saver, uses the
+/// action only to save a fresh build (the action skips its restore when saving).
+#[test]
+fn a_cached_cb_runs_only_where_its_output_is_a_claim() {
+    let cached = [
+        ("submission.yml", "gate"),
+        ("submission.yml", "score"),
+        ("preflight.yml", "preflight"),
+    ];
+    let saver = ("site.yml", "publish");
+    let entries = std::fs::read_dir(workflows()).unwrap();
+    let mut seen = 0;
+    for e in entries {
+        let f = e.unwrap().file_name().into_string().unwrap();
+        if !f.ends_with(".yml") {
+            continue;
+        }
+        let y = read(&f);
+        for job in job_ids(&y) {
+            let t = job_text(&y, &job);
+            let uses = t.contains("uses: ./.github/actions/cb");
+            let key = (f.as_str(), job.as_str());
+            if cached.contains(&key) {
+                seen += 1;
+                assert!(
+                    uses && !t.contains("save:"),
+                    "{f}/{job}: should restore the cached cb"
+                );
+                assert!(
+                    !t.contains("cargo build --locked --release"),
+                    "{f}/{job} still builds cb itself"
+                );
+            } else if key == saver {
+                seen += 1;
+                assert!(
+                    uses && t.contains("save: 'true'"),
+                    "{f}/{job}: saves a fresh build"
+                );
+            } else {
+                assert!(
+                    !uses,
+                    "{f}/{job} must build cb from source, not run a cached one"
+                );
+            }
+        }
+    }
+    assert_eq!(seen, cached.len() + 1, "a listed job is missing");
+    for (f, job) in [
+        ("accept.yml", "detect"),
+        ("accept.yml", "run"),
+        ("accept.yml", "record"),
+        ("promote.yml", "detect"),
+        ("promote.yml", "run"),
+        ("promote.yml", "record"),
+        ("comment.yml", "comment"),
+    ] {
+        assert!(
+            job_text(&read(f), job).contains("cargo build --locked --release"),
+            "{f}/{job}"
+        );
+    }
+    let action = std::fs::read_to_string(workflows().join("../actions/cb/action.yml")).unwrap();
+    assert!(
+        action.contains("if: inputs.save != 'true'\n      uses: actions/cache/restore@"),
+        "a saving run must not restore: it builds fresh"
+    );
+    // The runner image is in the key: a binary built on one image never runs on another.
+    assert!(action.contains("key=cb-bin-$ImageOS-$RUNNER_ARCH-$HASH"));
+}
+
+/// CI restores its cargo caches everywhere but saves them only from pushes to main, and
+/// only on a miss: a PR's run (its own code) never writes a cache main's runs read.
+#[test]
+fn ci_saves_its_build_caches_only_on_pushes_to_main() {
+    let ci = read("ci.yml");
+    let pin = "@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
+    assert_eq!(
+        ci.matches(&format!("uses: actions/cache/restore{pin}"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        ci.matches(&format!("uses: actions/cache/save{pin}"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        ci.matches("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.")
+            .count(),
+        2
+    );
+    assert!(ci.contains("CARGO_INCREMENTAL: '0'"));
+}

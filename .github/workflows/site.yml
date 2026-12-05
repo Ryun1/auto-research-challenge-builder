@@ -58,8 +58,9 @@ jobs:
             fetch -q --no-tags origin '+refs/pull/*/head:refs/remotes/pull/*'
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: rustup toolchain install
-      - run: cargo build --locked --release
+      - uses: ./.github/actions/cb
+        with:
+          save: 'true' # trusted: Site runs on main only
       - name: Feeds and pages
         run: ./target/release/cb feed --out site --base-url "$SITE_URL" --at "$(date -u +%FT%TZ)"
       - name: Pipeline state (open PRs per challenge)

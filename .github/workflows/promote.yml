@@ -45,7 +45,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: rustup toolchain install
-      - run: cargo build --locked --release
+      - run: cargo build --locked --release # decides on main: never a cached binary
       - id: d
         run: |
           if [ "$EVENT" = workflow_dispatch ]; then
@@ -99,7 +99,7 @@ jobs:
       - uses: ./.github/actions/haskell
         with:
           slug: ${{ needs.detect.outputs.slug }}
-      - run: cargo build --locked --release
+      - run: cargo build --locked --release # decides on main: never a cached binary
       # Promotion scores the record's tree too, on the same fresh pool and
       # seed, and record decides on candidate/record (#57): pool-to-pool
       # variance cancels. Each of the two runs still fetches its own pool.
@@ -151,7 +151,7 @@ jobs:
           pattern: score-*
           path: scores
       - run: rustup toolchain install
-      - run: cargo build --locked --release
+      - run: cargo build --locked --release # holds the deploy key: never a cached binary
       - name: Decide, record, revert if not promoted
         run: |
           ./target/release/cb record "$SLUG" --stage "$STAGE" --run scores/score-1/score.json --run scores/score-2/score.json \
