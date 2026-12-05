@@ -498,7 +498,10 @@ fn main() -> ExitCode {
                     &model,
                     &at,
                 ) {
-                    Ok(()) => ExitCode::SUCCESS,
+                    Ok(out) => {
+                        println!("{out}");
+                        ExitCode::SUCCESS
+                    }
                     Err(e) => fail(&e),
                 };
             }
@@ -622,7 +625,7 @@ fn patch_attempt(
     use serde_json::{json, Value};
     let str_of = |v: &Value| v.as_str().map(String::from);
     match (stage, f.gate, f.id) {
-        ("baseline", None, None) => Ok(PatchAttempt {
+        ("baseline", None, None) if f.pr.is_none() && f.by_id.is_none() => Ok(PatchAttempt {
             id: None,
             by: f.by.unwrap_or("baseline").into(),
             model: None,
@@ -715,7 +718,9 @@ fn patch_attempt(
                 ),
             })
         }
-        ("baseline", _, _) => Err("stage baseline takes neither --gate nor --id".into()),
+        ("baseline", _, _) => {
+            Err("stage baseline takes none of --gate, --id, --pr, --by-id".into())
+        }
         ("pr", _, _) => Err("patch mode: stage pr needs --gate (and not --id)".into()),
         ("promotion", _, _) => {
             Err("patch mode: stage promotion needs --id (and not --gate)".into())
@@ -724,8 +729,8 @@ fn patch_attempt(
     }
 }
 
-/// `cb record` for a patch-mode challenge. Prints `{"entry", "remove"}`: `remove` is the patch
-/// to delete from main when a promotion was rejected.
+/// `cb record` for a patch-mode challenge. Returns its stdout, `{"entry", "remove"}`: `remove`
+/// is the patch to delete from main when a promotion was rejected.
 #[allow(clippy::too_many_arguments)]
 fn record_patch(
     root: &Path,
@@ -736,7 +741,7 @@ fn record_patch(
     commit: &str,
     model: &str,
     at: &str,
-) -> Result<(), String> {
+) -> Result<serde_json::Value, String> {
     let p = patch_attempt(root, slug, stage, f)?;
     let runs = runs
         .iter()
@@ -762,8 +767,7 @@ fn record_patch(
         ),
         _ => None,
     };
-    println!("{}", serde_json::json!({"entry": entry, "remove": remove}));
-    Ok(())
+    Ok(serde_json::json!({"entry": entry, "remove": remove}))
 }
 
 fn fail(msg: &str) -> ExitCode {
@@ -1003,6 +1007,155 @@ mod tests {
         .unwrap();
         assert_eq!(p.by, "b");
         assert_eq!(p.meta.unwrap()["pr"], 9);
+    }
+
+    /// Writes each claim to its own file.
+    fn claim_files(claims: &[serde_json::Value]) -> Vec<PathBuf> {
+        claims
+            .iter()
+            .map(|c| {
+                let f = paths::scratch("claim");
+                std::fs::write(&f, c.to_string()).unwrap();
+                f
+            })
+            .collect()
+    }
+
+    fn flags<'a>(gate: Option<&'a Path>, id: Option<&'a str>) -> PatchFlags<'a> {
+        PatchFlags {
+            gate,
+            id,
+            by: Some("a"),
+            pr: None,
+            by_id: None,
+        }
+    }
+
+    /// A patch-mode `toy` with a baseline of 50 recorded through `record_patch`.
+    fn with_baseline() -> (PathBuf, PathBuf) {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let v = json!({"slug": "toy", "status": "valid", "value": 50.0});
+        let runs = claim_files(&[v.clone(), v]);
+        let out = record_patch(
+            &root,
+            "toy",
+            "baseline",
+            &runs,
+            &flags(None, None),
+            "c0",
+            "",
+            "t0",
+        );
+        assert_eq!(out.unwrap()["entry"]["status"], "baseline");
+        (dir, root)
+    }
+
+    #[test]
+    fn a_gate_model_is_stored_cut_and_without_control_characters() {
+        let (_dir, root) = with_baseline();
+        let mut g = good_gate();
+        let model = format!("{}\n::warning::{}", "m".repeat(250), "n".repeat(250));
+        g["declaration"]["model"] = model.as_str().into();
+        let g = gate_file(g);
+        let runs = claim_files(&[json!({"slug": "toy", "status": "valid", "value": 45.0})]);
+        let out = record_patch(
+            &root,
+            "toy",
+            "pr",
+            &runs,
+            &flags(Some(&g), None),
+            "c1",
+            "",
+            "t1",
+        )
+        .unwrap();
+        let stored = out["entry"]["model"].as_str().unwrap();
+        assert_eq!(stored, "m".repeat(200));
+        let line = std::fs::read_to_string(root.join("toy/results.jsonl")).unwrap();
+        let last: serde_json::Value = serde_json::from_str(line.lines().last().unwrap()).unwrap();
+        assert_eq!(last["model"], stored);
+        // With the cut further out, the control character is dropped, not escaped.
+        let mut g = good_gate();
+        g["declaration"]["model"] = "a\n\r\u{1b}b".into();
+        let g = gate_file(g);
+        let out = record_patch(
+            &root,
+            "toy",
+            "pr",
+            &runs,
+            &flags(Some(&g), None),
+            "c2",
+            "",
+            "t2",
+        )
+        .unwrap();
+        assert_eq!(out["entry"]["model"], "ab");
+    }
+
+    #[test]
+    fn a_rejected_promotion_names_the_patch_to_remove() {
+        let (_dir, root) = with_baseline();
+        let rejected = json!({"slug": "toy", "status": "rejected", "reason": "verify failed"});
+        let runs = claim_files(&[rejected.clone(), rejected]);
+        let out = record_patch(
+            &root,
+            "toy",
+            "promotion",
+            &runs,
+            &flags(None, Some("alice-first")),
+            "c",
+            "",
+            "t",
+        )
+        .unwrap();
+        assert_eq!(out["entry"]["status"], "rejected");
+        assert_eq!(
+            out["remove"],
+            root.join("toy/submissions/alice-first.patch")
+                .display()
+                .to_string()
+        );
+        // With the default root, exactly `challenges/<slug>/submissions/<id>.patch`.
+        assert!(out["remove"]
+            .as_str()
+            .unwrap()
+            .ends_with("/challenges/toy/submissions/alice-first.patch"));
+        // Not better: kept, nothing to remove.
+        let worse = json!({"slug": "toy", "status": "valid", "value": 60.0,
+                           "paired": {"submission": "baseline", "value": 50.0, "ratio": 1.2}});
+        let runs = claim_files(&[worse.clone(), worse]);
+        let out = record_patch(
+            &root,
+            "toy",
+            "promotion",
+            &runs,
+            &flags(None, Some("alice-first")),
+            "c",
+            "",
+            "t",
+        )
+        .unwrap();
+        assert_eq!(out["entry"]["status"], "valid_not_promoted");
+        assert!(out["remove"].is_null());
+    }
+
+    #[test]
+    fn baseline_refuses_patch_flags() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let base = |pr, by_id| PatchFlags {
+            gate: None,
+            id: None,
+            by: Some("baseline"),
+            pr,
+            by_id,
+        };
+        assert!(patch_attempt(&root, "toy", "baseline", &base(None, None)).is_ok());
+        for f in [base(Some(1), None), base(None, Some(2))] {
+            let e = patch_attempt(&root, "toy", "baseline", &f).unwrap_err();
+            assert!(e.contains("--pr") && e.contains("--by-id"), "{e}");
+        }
     }
 
     #[test]

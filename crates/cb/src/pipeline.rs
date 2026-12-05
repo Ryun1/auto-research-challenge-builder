@@ -682,15 +682,22 @@ const META_KEYS: [&str; 7] = [
 /// Longest meta string an entry records, in characters.
 const MAX_META_CHARS: usize = 200;
 
-/// The recordable part of `meta`: `META_KEYS` only, strings cut to `MAX_META_CHARS`, numbers
+/// Untrusted header text as an entry records it: control characters dropped, then cut to
+/// `MAX_META_CHARS`.
+fn header_text(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_META_CHARS)
+        .collect()
+}
+
+/// The recordable part of `meta`: `META_KEYS` only, strings through `header_text`, numbers
 /// as they are, anything else dropped.
 fn meta_fields(meta: &Value) -> Vec<(&'static str, Value)> {
     META_KEYS
         .iter()
         .filter_map(|&k| match &meta[k] {
-            Value::String(s) => {
-                Some((k, s.chars().take(MAX_META_CHARS).collect::<String>().into()))
-            }
+            Value::String(s) => Some((k, header_text(s).into())),
             n @ Value::Number(_) => Some((k, n.clone())),
             _ => None,
         })
@@ -891,6 +898,8 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
     });
     if let Some(id) = submission {
         entry["submission"] = id.into();
+        // Patch mode: the model comes from a patch header or a gate.json, untrusted.
+        entry["model"] = header_text(a.model).into();
         for (k, v) in a.meta.map(meta_fields).unwrap_or_default() {
             entry[k] = v;
         }
@@ -1583,6 +1592,108 @@ pub(crate) mod tests {
         assert_eq!(
             record(&root, "toy", &runs, &a).unwrap()["status"],
             "promoted"
+        );
+    }
+
+    #[test]
+    fn meta_fields_cut_strings_and_drop_other_values() {
+        let long = "x".repeat(300);
+        let meta = json!({"summary": long, "harness": null, "builds_on": {"a": 1}, "tree": [1, 2],
+                          "pr": 7, "patch_sha": "a\nb"});
+        let f: serde_json::Map<String, Value> = meta_fields(&meta)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(f["summary"].as_str().unwrap().chars().count(), 200);
+        assert_eq!(f["pr"], 7);
+        assert_eq!(f["patch_sha"], "ab");
+        for dropped in ["harness", "builds_on", "tree"] {
+            assert!(!f.contains_key(dropped), "{dropped}: {f:?}");
+        }
+    }
+
+    fn one_claim() -> [Value; 1] {
+        [json!({"slug": "toy", "status": "valid", "value": 45.0})]
+    }
+
+    #[test]
+    fn record_refuses_an_invalid_submission_id() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let a = Attempt {
+            stage: "pr",
+            commit: "c",
+            by: "a",
+            model: "",
+            at: "t",
+            submission: Some("../x\n"),
+            meta: None,
+        };
+        let e = record(&root, "toy", &one_claim(), &a).unwrap_err();
+        assert!(e.contains("not a valid id") && !e.contains('\n'), "{e}");
+    }
+
+    #[test]
+    fn record_refuses_a_patch_attempt_without_an_id() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let a = Attempt {
+            stage: "pr",
+            commit: "c",
+            by: "a",
+            model: "",
+            at: "t",
+            submission: None,
+            meta: None,
+        };
+        let e = record(&root, "toy", &one_claim(), &a).unwrap_err();
+        assert!(e.contains("needs a submission id"), "{e}");
+        let runs = [one_claim()[0].clone(), one_claim()[0].clone()];
+        let p = Attempt {
+            stage: "promotion",
+            ..a
+        };
+        let e = record(&root, "toy", &runs, &p).unwrap_err();
+        assert!(e.contains("needs a submission id"), "{e}");
+    }
+
+    #[test]
+    fn record_refuses_a_submission_id_in_place() {
+        let dir = repo();
+        let root = dir.join("challenges");
+        let a = Attempt {
+            stage: "pr",
+            commit: "c",
+            by: "a",
+            model: "",
+            at: "t",
+            submission: Some("alice-first"),
+            meta: None,
+        };
+        let e = record(&root, "toy", &one_claim(), &a).unwrap_err();
+        assert!(e.contains("patch-mode"), "{e}");
+    }
+
+    #[test]
+    fn the_model_of_an_in_place_attempt_is_stored_as_given() {
+        let dir = repo();
+        let root = dir.join("challenges");
+        let model = format!("{}\nm", "y".repeat(300));
+        let a = Attempt {
+            stage: "baseline",
+            commit: "c",
+            by: "b",
+            model: &model,
+            at: "t",
+            submission: None,
+            meta: None,
+        };
+        let runs = [one_claim()[0].clone(), one_claim()[0].clone()];
+        assert_eq!(
+            record(&root, "toy", &runs, &a).unwrap()["model"],
+            model.as_str()
         );
     }
 
