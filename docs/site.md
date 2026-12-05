@@ -86,8 +86,9 @@ The rules behind that tree:
   stays in `challenges.json` with no page, and stderr says why.
 - **No submission pages.** A submission has no page of its own. Its raw patch
   stays at `diffs/<slug>/<key>.patch` (see "Diffs"), named by the `diff` of its
-  rows in `challenges.json`, and a research challenge's page draws each
-  submission in a panel. Sites built
+  rows in `challenges.json`; the challenge page links each record's raw patch
+  (from that `diff`, only when it is there), and a research challenge's page
+  draws each submission in a panel. Sites built
   before `site_schema_version` 2 wrote `<slug>/s/<key>.html`; each build
   rewrites the challenge's directory whole, so those URLs now get `404.html`.
 - **Diffs.** `diffs/<slug>/<key>.patch`.
@@ -285,14 +286,12 @@ At most 12 entries. A broken entry makes the whole `context.toml` fail to load:
 preflight fails on it, and the site leaves the challenge's context off its page
 with `site: <slug>: no context section: …` on stderr.
 
-With labels, the challenge page's Measured table has one row per entry, in the
-order given: the label and unit, the value on the baseline and on the record
-(the mean over that entry's runs; `yes`, `no` or `mixed` for a yes/no value), the
-change, and which way is better. The change is signed so that `+` is better, and
-only when `better` is `higher` or `lower`; any other metric shows `–`. A key no
-run carries shows `–`. Without labels, the page shows the record's (else the
-baseline's) first run's raw keys and values in a collapsed table, "All measured
-values".
+The challenge page shows the label of the challenge's own metric (`metric`)
+under its score ("Fee ratio vs the reference, higher is better"); without one,
+the key. The other labels are published in `challenges.json` with the rest of
+the context; no page shows a table of them (the challenge page's Measured table
+was dropped in the redesign: the values stay in `challenges.json` and
+`results.jsonl`).
 
 The `aiken-lms` fixture's table:
 
@@ -457,25 +456,68 @@ Costs in ada have three decimals (`0.185 ₳`), or, when that would round to
 
 ### The challenge page
 
-`<slug>/index.html`, in this order: the bar to beat, with the ruler under it;
-Enter (commands or the steps from `SUBMITTING.md`, the agent prompt from
-`PROMPT.md`, the limits); Progress (the chart); the Leaderboard; Measured (its
-column "Improvement" is the change from the baseline to the record, signed so
-that better is `+`); then every attempt, the Lineage (patch mode), how it is
-judged, "What is checked, and what is not", why it matters, reference points
-and the data links. A closed challenge that never had a run on main says
-"Closed without a result." where the bar would be. A research challenge's page
+`<slug>/index.html` (patch mode and in place), plain language first, in this
+order:
+
+1. **`#hero`**: a breadcrumb back to the hub with `display.title`; the state
+   pill (Open, Opening, Closed) and `display.params`; `display.headline` as the
+   page's one `<h1>` (falling back to `one_line`, then the title); the
+   `display.plain` paragraphs (the README's summary without them); two buttons,
+   "Enter this challenge →" (`#enter`; "See the records" when closed) and "How
+   it works". Beside them, when `context.toml` has a `diagram`, the diagram in a
+   terminal window titled `diagram_title` over a faded, faceted low-poly mesh
+   (seeded from the slug), with `diagram_caption` under it. No diagram, no art.
+2. **`#stands`, "Where it stands"**, its header counting people and records.
+   One sentence: with a record and a `[cost]` in lovelace, "One signature check
+   now costs 0.185 ₳, down from 0.643 ₳. That's 3.48× cheaper than where we
+   started." (`[cost].per` names the unit); with a record and no such cost, the
+   record against the baseline ("The record is 127, +29.83% on the starting
+   program's 181."); with only the baseline, "No one has beaten the starting
+   program yet." (and what one check costs, which is then also the cost it
+   started at); closed, "Closed. …", "Closed. No record was set; the baseline
+   was …" or "Closed without a result."; pending, "The bar is set by the first
+   run on main." Then four stats: Cost per check (now, and "started at"; only
+   with a `[cost]` in lovelace), Score (the record's, else the baseline's, with
+   the metric's label and which way is better), Record holder (`♛ <login>` and
+   since when; "No one yet" with only the baseline: no crown), and To take the
+   crown (the bar, `≥ …`, and the step; while open). A paired challenge adds its
+   note under them. A pending challenge has the sentence only.
+3. **`#progress`**: the chart (below), with the same facts as a sentence.
+4. **`#budget`, "Room left in a transaction"**, only when `[[budget]]` gives an
+   entry with a limit and a value now: per entry, its share of the limit in
+   words ("**Compute** 38% of a transaction (was 39%)"; "under 1%" below a
+   half; no "was" when it reads the same) and a bar of three SVG `rect`s whose
+   widths are attributes out of 1000 (the limit, where it started, now), then
+   a legend.
+5. **`#records`**: every promoted entry, newest first: who (`♛` on the
+   holder) and "with <model>", what they changed (the summary), the score and
+   its cost per check, when, and links to the pull request (public repository
+   only) and the raw patch (`diffs/<slug>/<key>.patch`, when the row's `diff`
+   names one). The first five show; the rest are in a `<details>` "Show all N
+   records". With none, "The starting program still holds. The first valid
+   entry that beats it by 1% takes the crown." Under the records, the open pull
+   requests: a link to them on GitHub, and `enhance.js`'s list from
+   `state.json` (public repository only).
+6. **`#enter`**: the Enter box as before (below), for every mode, until the
+   generated prompt replaces it.
+
+Removed from the page in the redesign: the every-attempt table, the Lineage,
+the Measured table, "How it is judged", "What is checked, and what is not",
+"Why it matters" (the plain paragraphs replace it), reference points and the
+data links. The data stays in `challenges.json` and `results.jsonl`. A research challenge's page
 instead holds the map, tree and panel drawn by `research.js`, the submissions
 (the accepted ones, then a "Not accepted" table of every other submission with
 its outcome: failed checks, run failed, or valid and not yet accepted), the
 rules at a glance, the taxonomy, Enter, why it matters, what is checked and
 what is not, reference points and the data links.
 
-In "How it is judged", the Pairing row is the pipeline's rule, not the
-maintainer's text: "A record needs two independent runs on main with fresh
-seeds, and both must clear the bar. If one clears it and the other does not,
-the decision is recorded as a failed run and sets no record." (without "with
-fresh seeds" when the inputs are fixed).
+How an entry is judged (the steps from a pull request to a record, the gate's
+rules, the facts of the measurement) is `cb`'s own fixed text in
+`pages/judging.rs`, for the How it works page. Its Pairing fact is the
+pipeline's rule, not the maintainer's text: "A record needs two independent
+runs on main with fresh seeds, and both must clear the bar. If one clears it
+and the other does not, the decision is recorded as a failed run and sets no
+record." (without "with fresh seeds" when the inputs are fixed).
 
 #### The Enter commands
 
@@ -539,13 +581,18 @@ definition. The brief carries the same blocks and the same prose. Steps taken fr
 keep a list under a step (its items joined into the step's text), and a step
 over 400 characters is cut at a word, ending `…`.
 
-#### The chart and the ruler
+#### The chart
 
-The chart draws, over time:
+The chart is an image (`role="img"`, labelled with its description) styled by
+classes in `style.css` only: no `style` and no presentation attribute. It
+draws, over time:
 
-- a step line through the baseline and every record (each `promoted` entry);
+- a step line through the baseline and every record (each `promoted` entry),
+  over a tinted area, with a dot per record;
 - a dashed line at the bar a new record must reach, labelled `bar ≥ …`, while
   the challenge is open;
+- with a `[cost]` in lovelace, a right-hand axis giving each tick's cost per
+  check in ada (`[cost].baseline` divided by the score at that tick);
 - a hollow dot for each other scored attempt;
 - a tick, in a band under the time axis, for each failure.
 
@@ -559,7 +606,7 @@ Which attempts become dots and ticks depends on the mode:
   measured on main is drawn as a dashed hollow dot; its label ends "(claim, not
   measured on main)", for example "Rejected on main: 1.3601 (claim, not
   measured on main), …" (the label names the outcome from the decision on main
-  when there is one). The lineage marks the same values `(claim)`. When any dot
+  when there is one). When any dot
   is a claim, the chart's description and the note under it say what the dashed
   dot means. Ticks are failed checks at the pull request.
 - **In place.** A pull request's check and its decision on main share no key
@@ -575,36 +622,7 @@ the number of records. An open challenge's time axis ends at `--at`; a closed
 one's ends at its last point. The record line draws itself once on load; when the
 visitor asks for reduced motion it appears without the animation.
 
-The ruler, in the bar section under the bar, sets the bar on a scale with the
-baseline (a hollow mark) and each record. Better is always to the right. While the challenge is open, the bar has
-its own mark and the band beyond it, where a new record would fall, is hatched.
-
-#### The lineage
-
-Patch mode only: who built on whom, from the baseline. Each line shows the
-submission's id, its author, its verdict, and its value.
-
-- A value marked `(claim)` was not measured on main: no decision on main
-  carries a value for that submission, so the value is its claim at the pull
-  request. Every other value was measured on main.
-- The record's node is filled with the accent.
-- An edge is the submission's declared `Builds-on`. The gate checks that it is
-  `baseline` or a landed submission's id (gate rule 7), but it is attribution
-  only: every patch applies to the frozen baseline, and nothing checks that the
-  work derives from what it names.
-- No submission or parent is a link (a submission has no page): the declared
-  text is never built into a link. A submission whose parent is not in
-  the tree is listed under "Builds on a submission not in this record", with
-  the declared parent as text. One whose chain of parents never reaches the
-  baseline is listed under "Builds on a loop of submissions that never reaches
-  the baseline".
-- Each submission is drawn once. The tree is drawn to a depth of 24 below the
-  baseline (`lineage::MAX_DEPTH`); what lies deeper is counted in a note
-  ("… N more further down this line, not drawn here; each is in the attempts
-  table.").
-
-The verdicts, everywhere on the site: ▲ Record, △ Former record, ● Valid, not
-a record, ✕ Rejected on main, ◌ Deciding, ✕ Failed checks, ! Run failed, and ?
+The verdicts, everywhere on the site: ▲ Record, ● Valid, not a record, ✕ Rejected on main, ◌ Deciding, ✕ Failed checks, ! Run failed, and ?
 Unrecognised for anything else. The glyph is decoration; the word carries the
 meaning.
 
@@ -625,16 +643,14 @@ meaning.
   (an addition). The step is not capped: a step over 10000 bips gives the bar
   the pipeline would decide by (past zero, when minimising), and a bar that
   overflows is not shown.
-- With no record yet, the line under the bar says what the first record needs:
-  "No record yet: the first record needs ≥ 1.0100, 1% past the baseline."
-  (without the step when there is none), and the step row reads "1% past the
-  baseline" until there is a record.
-- A value printed beside the bar (the attempts table, the leaderboard) gets
+- With no record yet, the step under the bar reads "1% past the baseline"
+  until there is a record.
+- A value printed beside the bar (a record's score) gets
   more decimals when the usual ones would put it on the other side of the bar
   than it is: a claim of 1.009996 under `≥ 1.0100` reads `1.009996`.
 - **Paired challenges.** When the newest decision on main carries a paired
   ratio on every run (the Promote workflow scores every promotion with
-  `--against-record`), the page and the brief add under the bar: "At
+  `--against-record`), the page (under the stats in Where it stands) and the brief add: "At
   the pull request a claim must reach this; on main both runs must measure at
   least 1.0100× the record on the same samples." (with the challenge's own
   step; `at most …` when lower is better). The page knows this only from the
@@ -686,8 +702,7 @@ entry's: time, stage, status, value, `record_before`, `min_improvement_bips`,
 login, model, commit, submission id, `Builds-on`, harness, summary, pull
 request number, and the reason's category. Text fields (the login, commit and
 time among them) have invisible characters dropped. There is no cap on the
-number of attempt rows: every entry is a row of the challenge page's attempts
-table. Per run, at most 8 runs: the seed (only 1 to 24 digits),
+number of attempts. Per run, at most 8 runs: the seed (only 1 to 24 digits),
 value, status (a short word), whether it was sandboxed, the paired ratio, the
 host (at most 120 characters) and its metrics (at most 40 keys of
 `[a-z][a-z0-9_]{0,39}`, whose values are finite numbers, true/false or short
@@ -845,10 +860,9 @@ check; anything else reads `(see the page)`. Never a summary, model, harness,
 ## Without JavaScript
 
 Every page is complete as `cb feed` writes it. Without scripts a visitor still
-sees: the bar, the ruler and the chart, the leaderboard, the measured values,
-the Enter commands and the prompt, every attempt, the lineage, the judging and
-context sections, each submission's verdict, facts, runs, notes and diff, and,
-on a research challenge, the accepted submissions, the rules at a glance and
+sees: on a challenge page, the hero, where it stands, the chart, the room left
+in a transaction, every record (the ones past five in a `<details>`) and the
+Enter commands and the prompt; and, on a research challenge, the accepted submissions, the rules at a glance and
 the taxonomy. Times read as UTC (`2026-12-03 11:00 UTC`). The open pull
 requests are a link, "Open pull requests on GitHub", when the repository is
 public.
@@ -915,12 +929,11 @@ so the dash covers it whatever its length), and a typed terminal shows its
 lines in turn. Under `prefers-reduced-motion: reduce` no animation or
 transition runs, and every terminal line shows at once.
 
-On a phone, the leaderboard, measured, attempts, activity and runs tables stack
+On a phone, the records, challenges, activity and runs tables stack
 their cells, with the column name before each value. The stacked tables keep
 their ARIA table roles, and the column name is generated content with empty
 alternative text, so it is not read twice. A table that can be wider than its
-column (the leaderboard, the runs, reference points, all measured values,
-research submissions) sits in a box that scrolls sideways, takes keyboard focus
+column (the runs, reference points, research submissions) sits in a box that scrolls sideways, takes keyboard focus
 (so the arrow keys scroll it) and is named after the table. The structure test
 also holds that every `role="region"` has a name and that no two regions on a
 page share one.

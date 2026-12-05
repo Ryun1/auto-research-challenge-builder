@@ -44,7 +44,7 @@ const STEPS: [(&str, &str); 5] = [
 ];
 
 /// What the hub says of an open challenge that only has its baseline.
-const NO_ONE_YET: &str = "No one has beaten the starting program yet";
+pub(crate) const NO_ONE_YET: &str = "No one has beaten the starting program yet";
 
 fn str_of(v: &Value) -> &str {
     v.as_str().unwrap_or("")
@@ -70,13 +70,13 @@ pub(crate) fn time_html(at: &str) -> Html {
 }
 
 /// `3.48×` (one decimal from 10× up).
-fn times(v: f64) -> String {
+pub(crate) fn times(v: f64) -> String {
     format!("{v:.*}×", if v >= 10.0 { 1 } else { 2 })
 }
 
 /// The distinct people with an entry on challenge `c` (every author but the baseline's): its
 /// attempts, or for a research challenge its submissions.
-fn people(c: &Value) -> usize {
+pub(crate) fn people(c: &Value) -> usize {
     let rows: &[Value] = c["attempts"]
         .as_array()
         .or_else(|| c["submissions"].as_array())
@@ -96,12 +96,12 @@ fn people(c: &Value) -> usize {
 
 /// Whether `c` has a record beyond its baseline: a finite record value that is not the
 /// baseline.
-fn has_record(c: &Value) -> bool {
+pub(crate) fn has_record(c: &Value) -> bool {
     c["record"]["value"].as_f64().is_some_and(f64::is_finite) && !num::record_is_baseline(c)
 }
 
 /// The login holding `c`'s record, when it has one ([`has_record`]) with a holder.
-fn holder(c: &Value) -> Option<&str> {
+pub(crate) fn holder(c: &Value) -> Option<&str> {
     has_record(c).then_some(())?;
     c["record"]["by"].as_str().filter(|b| !b.trim().is_empty())
 }
@@ -234,12 +234,12 @@ fn strip(open: &[&Value]) -> Html {
 }
 
 /// `<span class="mini">…</span>`: a cell's second line.
-fn mini(body: Html) -> Html {
+pub(crate) fn mini(body: Html) -> Html {
     el("span", &[("class", "mini")], body)
 }
 
 /// `<span class="pill …">word</span>`.
-fn pill(class: &'static str, body: Html) -> Html {
+pub(crate) fn pill(class: &'static str, body: Html) -> Html {
     el("span", &[("class", class)], body)
 }
 
@@ -417,7 +417,7 @@ fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
 }
 
 /// A section with its id and `<h2>`, then a link on the heading's right when given.
-fn section(id: &'static str, heading: &str, right: Option<Html>, body: Html) -> Html {
+pub(crate) fn section(id: &'static str, heading: &str, right: Option<Html>, body: Html) -> Html {
     let mut head = el("h2", &[], text(heading));
     if let Some(r) = right {
         head.push(el("span", &[("class", "right")], r));

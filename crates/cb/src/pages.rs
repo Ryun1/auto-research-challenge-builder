@@ -42,8 +42,8 @@ mod data;
 pub(crate) mod fixture;
 mod html;
 mod hub;
+mod judging;
 mod layout;
-mod lineage;
 mod num;
 #[cfg(test)]
 mod script_check;
@@ -1510,11 +1510,6 @@ mod tests {
                 }
             }
         }
-        // A lineage tail's class is its second argument: `tail("label", "chain-…", …)`.
-        for (i, _) in include_str!("pages/lineage.rs").match_indices("    tail(\n") {
-            let args = &include_str!("pages/lineage.rs")[i..];
-            markup.insert(args.split('"').nth(3).unwrap().to_string());
-        }
         // Art's computed classes: a fill facet's `f0`…`f5`, and a typed line's `ln ln<i>`
         // (i from 1 to 8).
         let art = include_str!("pages/art.rs");
@@ -1638,7 +1633,7 @@ mod tests {
         // Classes a page carries without a rule of their own: script hooks (a script finds
         // the element by them) and names that say what an element is where the look comes
         // from its other class or its element. Each must still be written and still unstyled.
-        const NAMES: [&str; 19] = [
+        const NAMES: [&str; 17] = [
             // enhance.js: the theme button, <html>, the open-PR list
             "theme",
             "js",
@@ -1652,9 +1647,7 @@ mod tests {
             "diff-open",
             "map-legend",
             // a table's name: its look is .stack or table's own
-            "attempts",
-            "measured",
-            "targets",
+            "records",
             "research-subs",
             "challenges",
             "activity",

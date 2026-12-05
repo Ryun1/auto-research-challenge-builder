@@ -423,12 +423,6 @@ fn is_ident(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b' ' | b'-'))
 }
 
-/// `s` if it may be the value of an `id`, `class`, `for` or other id reference:
-/// `[A-Za-z0-9_ -]+`. For values derived from data (a submission id is `[a-z0-9-]`).
-pub(crate) fn ident(s: &str) -> Option<&str> {
-    is_ident(s).then_some(s)
-}
-
 fn is_paint(s: &str) -> bool {
     let hex =
         |h: &str| matches!(h.len(), 3 | 4 | 6 | 8) && h.bytes().all(|b| b.is_ascii_hexdigit());
@@ -1405,9 +1399,9 @@ mod tests {
             .as_str(),
             "<circle fill=\"#5b3fd1\" r=\"2\"></circle>"
         );
-        assert_eq!(ident("alice-x"), Some("alice-x"));
+        assert!(is_ident("alice-x"));
         for bad in ["", "a\"b", "a<b", "a\u{202E}", "a:b", "a.b"] {
-            assert_eq!(ident(bad), None, "{bad:?}");
+            assert!(!is_ident(bad), "{bad:?}");
         }
     }
 
