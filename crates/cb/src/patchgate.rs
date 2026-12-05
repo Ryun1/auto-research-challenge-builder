@@ -8,8 +8,10 @@ use crate::paths;
 use crate::pipeline::{self, esc, Gate};
 use std::path::Path;
 
-/// Applies the patch-mode rules to `base..head` (`base` is the merge-base), collecting every
-/// refusal into `g.errors`. On success the patched tree is at `out/<root>/<slug>/candidate/`.
+/// Applies the patch-mode rules to `base..head` (`base` is the merge-base; `main` is the tip
+/// the PR targets), collecting every refusal into `g.errors`. A PR cut from an old commit of
+/// main sees only the merge-base in its diff, so the landed patches are read at both
+/// revisions. On success the patched tree is at `out/<root>/<slug>/candidate/`.
 #[allow(clippy::too_many_arguments)]
 pub fn check(
     g: &mut Gate,
@@ -18,6 +20,7 @@ pub fn check(
     slug: &str,
     spec: &Spec,
     base: &str,
+    main: &str,
     head: &str,
     actor: Option<&str>,
     out: &Path,
@@ -65,13 +68,38 @@ pub fn check(
             ));
         }
     }
-    // 4. The id is unused. results.jsonl is append-only and the checkout is main, which
-    // descends from the merge-base, so this sees every entry the merge-base has.
+    // The patches landed at the merge-base and at main's tip: a PR cut from an old commit
+    // of main does not see, in its own diff, what landed after it.
+    let landed = match (landed(repo, base, &dir), landed(repo, main, &dir)) {
+        (Ok(mut at_base), Ok(at_main)) => {
+            for l in at_main {
+                if !at_base.contains(&l) {
+                    at_base.push(l);
+                }
+            }
+            Some(at_base)
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            g.errors.push(e);
+            None
+        }
+    };
+    // 4. The id is unused: not landed on main (rule 1 already holds it is not at the
+    // merge-base), and no verdict for it. results.jsonl is append-only and the checkout is
+    // main, which descends from the merge-base, so this sees every entry the merge-base has.
+    let landed_on_main = landed.iter().flatten().any(|(other, _)| *other == id);
+    if landed_on_main {
+        g.errors.push(format!(
+            "submission id \"{}\" is already used (already landed on main); choose a new id",
+            esc(&id)
+        ));
+    }
     match pipeline::read_results(&repo.join(root), slug) {
         Ok(results) => {
             if results
                 .iter()
                 .any(|r| r["submission"] == id.as_str() && r["stage"] == "promotion")
+                && !landed_on_main
             {
                 g.errors.push(format!(
                     "submission id \"{}\" is already used; choose a new id",
@@ -82,9 +110,9 @@ pub fn check(
         Err(e) => g.errors.push(e),
     }
     // Every later rule reads git objects by path: only a well-formed id gets that far.
-    if !well_formed {
+    let Some(landed) = landed.filter(|_| well_formed) else {
         return;
-    }
+    };
     let path = format!("{dir}{id}.patch");
 
     // 5. A regular file within max_patch_bytes, checked before the blob is read.
@@ -124,11 +152,7 @@ pub fn check(
         let _ = std::fs::remove_dir_all(&tree);
     };
 
-    // 7. Builds-on names baseline or a patch landed at the merge-base.
-    let landed = match landed(repo, base, &dir) {
-        Ok(l) => l,
-        Err(e) => return refuse(g, e),
-    };
+    // 7. Builds-on names baseline or a patch landed at the merge-base or on main.
     let builds_on = &p.header.builds_on;
     if builds_on != "baseline"
         && !(patch::is_id(builds_on) && landed.iter().any(|(id, _)| id == builds_on))
@@ -139,7 +163,7 @@ pub fn check(
         ));
     }
 
-    // 8. The patched tree differs from every landed patch's.
+    // 8. The patched tree differs from every patch landed at the merge-base or on main.
     let mine = match patch::tree_id(&tree) {
         Ok(t) => t,
         Err(e) => return refuse(g, e),
@@ -663,6 +687,105 @@ min_improvement_bips = 0
         let h = pr(&dir, &[("challenges/toy/submissions/carol-a.patch", P40)]);
         let g = pipeline::gate(&dir, "challenges", "main", &h, &paths::scratch("pg"));
         assert!(g.errors.is_empty(), "{:?}", g.errors);
+    }
+
+    /// `patch_repo()` with `alice-fast` (answer 40) landed on main after the commit it
+    /// returns, which a stale fork's PR is cut from.
+    fn repo_with_a_later_landing() -> (PathBuf, String) {
+        let dir = patch_repo();
+        let old = git_str(&dir, &["rev-parse", "main"]).unwrap();
+        std::fs::write(dir.join("challenges/toy/submissions/alice-fast.patch"), P40).unwrap();
+        sh(&dir, "git add -A && git commit -qm 'land alice-fast'");
+        (dir, old)
+    }
+
+    /// Commits `files` on a detached head from `from`, returns to main; returns the commit.
+    fn stale_pr(dir: &Path, from: &str, files: &[(&str, &str)]) -> String {
+        sh(dir, &format!("git checkout -q --detach {from}"));
+        for (path, text) in files {
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        sh(dir, "git add -A && git commit -qm stale-pr");
+        let h = git_str(dir, &["rev-parse", "HEAD"]).unwrap();
+        sh(dir, "git checkout -q main");
+        h
+    }
+
+    fn gate_stale(dir: &Path, h: &str, actor: &str) -> pipeline::Gate {
+        pipeline::gate_as(
+            dir,
+            "challenges",
+            "main",
+            h,
+            &paths::scratch("pg"),
+            Some(actor),
+        )
+    }
+
+    #[test]
+    fn a_stale_fork_cannot_copy_a_patch_landed_since_its_merge_base() {
+        let (dir, old) = repo_with_a_later_landing();
+        let h = stale_pr(
+            &dir,
+            &old,
+            &[("challenges/toy/submissions/bob-copy.patch", P40)],
+        );
+        let g = gate_stale(&dir, &h, "bob");
+        assert!(
+            g.errors
+                .iter()
+                .any(|e| e.contains("identical to landed submission \"alice-fast\"")),
+            "{:?}",
+            g.errors
+        );
+    }
+
+    #[test]
+    fn a_stale_fork_cannot_re_add_an_id_landed_since_its_merge_base() {
+        let (dir, old) = repo_with_a_later_landing();
+        let other = P40.replace("+40", "+30");
+        let h = stale_pr(
+            &dir,
+            &old,
+            &[("challenges/toy/submissions/alice-fast.patch", &other)],
+        );
+        let g = gate_stale(&dir, &h, "alice");
+        assert!(
+            g.errors
+                .iter()
+                .any(|e| e.contains("already used") && e.contains("already landed on main")),
+            "{:?}",
+            g.errors
+        );
+    }
+
+    #[test]
+    fn a_stale_fork_with_a_new_patch_and_an_unused_id_passes() {
+        let (dir, old) = repo_with_a_later_landing();
+        let p = P40.replace("+40", "+30");
+        let h = stale_pr(
+            &dir,
+            &old,
+            &[("challenges/toy/submissions/bob-new.patch", &p)],
+        );
+        let g = gate_stale(&dir, &h, "bob");
+        assert!(g.errors.is_empty(), "{:?}", g.errors);
+    }
+
+    #[test]
+    fn builds_on_a_patch_landed_after_the_merge_base_is_accepted() {
+        let (dir, old) = repo_with_a_later_landing();
+        let p = P40
+            .replace("+40", "+35")
+            .replace("Builds-on: baseline", "Builds-on: alice-fast");
+        let h = stale_pr(
+            &dir,
+            &old,
+            &[("challenges/toy/submissions/bob-on.patch", &p)],
+        );
+        let g = gate_stale(&dir, &h, "bob");
+        assert!(g.errors.is_empty(), "{:?}", g.errors);
+        assert_eq!(g.declaration.unwrap()["builds_on"], "alice-fast");
     }
 
     #[test]

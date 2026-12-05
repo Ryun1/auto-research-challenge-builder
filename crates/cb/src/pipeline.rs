@@ -244,7 +244,18 @@ fn gate_checks(
     // Patch mode never reaches the in-place checks below.
     if spec.patch_mode().is_some() {
         g.mode = Some("patch".into());
-        crate::patchgate::check(&mut g, repo, root, &slug, &spec, &base, head, actor, out);
+        crate::patchgate::check(
+            &mut g,
+            repo,
+            root,
+            &slug,
+            &spec,
+            &base,
+            caller_base,
+            head,
+            actor,
+            out,
+        );
         return g;
     }
     g.mode = Some("inplace".into());
