@@ -178,7 +178,7 @@ Lengths are counted in characters.
 | `accent_dark` | `#rrggbb`, at least 4.5:1 against the dark paper `#0E1016` and the dark surface `#161922`. | `#5cc3d1` |
 | `setup` | At most 4 lines, each not blank, at most 120 characters, no control characters, and no `#`, `<` or `>` (each line is pasted into a shell). | none |
 | `headline` | Not blank; at most 120 characters; no control, bidi or zero-width character. | the hub's default headline |
-| `wordmark` | Not blank; at most 4 lines of at most 60 columns, of printable ASCII, `·` (U+00B7), `×` (U+00D7), arrows (U+2190–U+21FF), box drawing (U+2500–U+257F), blocks (U+2580–U+259F) and geometric shapes (U+25A0–U+25FF, such as `●`). | the default wordmark |
+| `wordmark` | Not blank; at most 4 lines of at most 60 columns, of printable ASCII, `·` (U+00B7), `×` (U+00D7), arrows (U+2190–U+21FF), box drawing (U+2500–U+257F), blocks (U+2580–U+259F) and geometric shapes (U+25A0–U+25FF, such as `●`). | the site title, as plain text |
 | `join` | A relative path `scripts/<name>.sh`, the name of `a-z 0-9 _ -`. | none: the setup lines and `cb work` |
 | `[[upcoming]]` | At most 8 entries. | none |
 | `[[upcoming]]` `slug` | Required: lower-case letters, digits and `-`, 3 to 63 characters, starting with a letter or digit. | |
@@ -221,9 +221,8 @@ What each key does:
 - `setup`: commands a participant runs after forking and before `cb work`, one
   per line, in a patch-mode challenge's Enter commands (page and brief).
 - `headline`: the hub's headline, in place of the default.
-- `wordmark`: the text art in the footer of every page, in place of the
-  default (a "cardano-pq" wordmark, `art::WORDMARK`). It is shown as text,
-  hidden from screen readers.
+- `wordmark`: the text art in the footer of every page, in place of the site
+  title. It is shown as text, hidden from screen readers.
 - `join`: the repository's join script. With it, a patch-mode challenge's
   generated agent prompt and "By hand" commands run `<join> <slug>`; without
   it, they use the `setup` lines and `cb work`. `cb` does not check that the
@@ -377,7 +376,8 @@ workflows install has this support.
 
 ## The pages
 
-Every page but `404.html` has the same header and footer.
+Every page has the same header and footer; `404.html` differs only in the
+menu (see below).
 
 **Header.** A sticky bar: the site title (`a.brand`, a link to the hub), then
 `nav.top` with the **Challenges** menu, People (`people/index.html`) and How it
@@ -386,22 +386,27 @@ works (`how/index.html`), then the "Bring your agent" button
 class="menu">`: its `<summary>` says "Challenges", and its panel lists each
 open or pending challenge of `challenges.json`, in its order and of any mode
 (`a.mi`: the `display.name`, the `display.headline`, and with a `[cost]` in
-lovelace the cost per check now in ada), then each upcoming challenge of
+lovelace the cost per check now in ada; one without a page to link is left
+out), then each upcoming challenge of
 `site.toml` that is not also listed (`div.mi.soon`, greyed out: its title and
 when it opens, or its one line when that is empty), then "All challenges →"
 to the hub. There is no breadcrumb: the menu and the brand take you anywhere a
-trail would.
+trail would. On a screen 720 px wide or less the open menu is a
+full-width list in the header that scrolls when it is taller than the window.
 
-**Footer.** The wordmark (`pre.footart`, `site.toml`'s `wordmark` or the
-default, `aria-hidden`), then, when the repository is public, the Licence and
-Repository links, the "Data: challenges.json" link and the build time.
+**Footer.** `site.toml`'s `wordmark` as text art (`pre.footart`,
+`aria-hidden`: the header's brand already names the site), or without one the
+site title as plain text (`p.foottitle`); then, when the repository is public,
+the Licence and Repository links, the "Data: challenges.json" link and the
+build time.
 
 People, How it works and Bring your agent are, for now, the shell around their
 title and a link back to the hub. A challenge whose slug is `people`, `how` or
 `join` (or `assets`, `feeds`, `diffs`) gets no page.
 
-`404.html` has the same header with absolute links under `--base-url` and a
-plain Challenges link to the hub in place of the menu, and the same footer.
+`404.html` differs only in the menu: it has a plain Challenges link to the hub
+in its place. Its links (header and footer alike) are absolute, under
+`--base-url`, as everything on that page is.
 
 ### The hub
 
@@ -871,8 +876,9 @@ shows as a 2 px outline in the accent, the menu's summary included.
 The header's Challenges menu is a `<details>`/`<summary>`: a button to
 assistive technology, opened with Enter or Space, its links in reading order;
 its chevron is an `aria-hidden` SVG. The art is decorative: the mesh and the
-shield are `aria-hidden` SVGs, and the footer's wordmark is an `aria-hidden`
-`<pre>`. A terminal window's lines are real text in a `<pre>`, so it reads
+shield are `aria-hidden` SVGs, and a `site.toml` wordmark in the footer is an
+`aria-hidden` `<pre>` (without one, the footer shows the site title as plain
+text). A terminal window's lines are real text in a `<pre>`, so it reads
 whole; with motion allowed they appear one after another (0.35 s apart), then
 the cursor blinks.
 

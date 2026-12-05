@@ -105,19 +105,21 @@ pub(crate) fn menu_items(data: &Value, cfg: &SiteConfig, depth: usize) -> Vec<Me
     let mut items: Vec<MenuItem> = challenges
         .iter()
         .filter(|c| c["state"] == "open" || c["state"] == "pending")
-        .map(|c| {
+        .filter_map(|c| {
+            // No page to link (none written, or not a path): left out, never shown as upcoming.
+            let href = c["page"].as_str().and_then(|p| Href::internal(p, depth))?;
             let d = &c["display"];
             let name = d["name"].as_str().or(c["slug"].as_str()).unwrap_or("");
             let cost = super::data::cost_of(c)
                 .filter(|_| c["cost"]["unit"] == "lovelace")
                 .map(|(now, _)| super::data::ada(now));
-            MenuItem {
+            Some(MenuItem {
                 name: name.to_string(),
                 headline: s(&d["headline"]),
                 cost,
-                href: c["page"].as_str().and_then(|p| Href::internal(p, depth)),
+                href: Some(href),
                 when: None,
-            }
+            })
         })
         .collect();
     let listed = |slug: &str| challenges.iter().any(|c| c["slug"] == slug);
@@ -262,11 +264,18 @@ fn header(cfg: &SiteConfig, nav: &Nav, items: Option<&[MenuItem]>) -> Html {
     )
 }
 
-/// The wordmark (`site.toml`'s, else `art::WORDMARK`; decorative, so hidden from screen
-/// readers), then the licence and the repository (when `site.toml` says it is public), the
-/// data and the build time.
+/// `site.toml`'s wordmark (art, so hidden from screen readers; the header's brand already
+/// names the site), else the site title as plain text; then the licence and the repository
+/// (when `site.toml` says it is public), the data and the build time.
 fn footer(cfg: &SiteConfig, data: Option<&Href>, generated_at: &str) -> Html {
-    let art = cfg.wordmark.as_deref().unwrap_or(super::art::WORDMARK);
+    let mark = match cfg.wordmark.as_deref() {
+        Some(w) => el(
+            "pre",
+            &[("class", "footart"), ("aria-hidden", "true")],
+            text(w),
+        ),
+        None => el("p", &[("class", "foottitle")], text(&cfg.title)),
+    };
     let mut p = Html::default();
     let repo = cfg
         .repo
@@ -299,14 +308,7 @@ fn footer(cfg: &SiteConfig, data: Option<&Href>, generated_at: &str) -> Html {
     el(
         "footer",
         &[("class", "site-footer")],
-        Html::concat([
-            el(
-                "pre",
-                &[("class", "footart"), ("aria-hidden", "true")],
-                text(art),
-            ),
-            el("p", &[], p),
-        ]),
+        Html::concat([mark, el("p", &[], p)]),
     )
 }
 
@@ -1644,6 +1646,14 @@ mod tests {
         assert!(m[2].href.is_none() && m[3].href.is_none());
         assert_eq!(m[2].when.as_deref(), Some("After aiken-lms"));
         assert!(m[2].headline.starts_with("Verify a stateless"));
+        // An open challenge without a page to link is left out, not shown as upcoming.
+        let d3 = json!({"challenges": [
+            {"slug": "x", "state": "open", "display": {"name": "X"}},
+            {"slug": "y", "state": "open", "page": "../y.html", "display": {"name": "Y"}},
+        ]});
+        let m3 = menu_items(&d3, &cfg, 0);
+        assert_eq!(m3.len(), 2);
+        assert!(m3.iter().all(|i| i.href.is_none() && i.when.is_some()));
         // An upcoming slug that is also listed is shown once, as the listed challenge.
         let d2 = json!({"challenges": [{"slug": "plutus-slh-dsa", "state": "open",
             "page": "plutus-slh-dsa/index.html", "display": {"name": "SLH"}}]});
@@ -1691,22 +1701,18 @@ mod tests {
 
     #[test]
     fn the_footer_wordmark_is_aria_hidden() {
+        // Without a wordmark in site.toml (the fixture's): the site title, as plain text.
         let (out, d) = fixture_site("wordmark");
         for f in walk_html(&out) {
             let t = std::fs::read_to_string(&f).unwrap();
             let name = f.display().to_string();
-            let want = format!(
-                "<pre class=\"footart\" aria-hidden=\"true\">{}</pre>",
-                super::super::art::WORDMARK
-            );
-            assert!(t.contains(&want), "{name}");
-            assert!(
-                t.find("<footer").unwrap() < t.find(&want).unwrap(),
-                "{name}"
-            );
+            let want = "<p class=\"foottitle\">Cardano post-quantum challenges</p>";
+            assert!(t.contains(want), "{name}");
+            assert!(!t.contains("footart"), "{name}");
+            assert!(t.find("<footer").unwrap() < t.find(want).unwrap(), "{name}");
             assert!(t.contains(">challenges.json</a>"), "{name}");
         }
-        // A wordmark from site.toml takes its place, escaped.
+        // A wordmark from site.toml takes its place, escaped and hidden from screen readers.
         let render = |cfg: &SiteConfig| {
             let shell = Shell {
                 cfg,
@@ -1725,8 +1731,11 @@ mod tests {
             wordmark: Some("<pq> & co".into()),
             ..SiteConfig::default()
         };
-        assert!(render(&cfg)
-            .contains("<pre class=\"footart\" aria-hidden=\"true\">&lt;pq&gt; &amp; co</pre>"));
+        let html = render(&cfg);
+        assert!(
+            html.contains("<pre class=\"footart\" aria-hidden=\"true\">&lt;pq&gt; &amp; co</pre>")
+        );
+        assert!(!html.contains("foottitle"));
         // The repository and its licence, only when the repository is public.
         cfg.repo = Some("Ryun1/cardano-pq-challenges".into());
         for public in [true, false] {

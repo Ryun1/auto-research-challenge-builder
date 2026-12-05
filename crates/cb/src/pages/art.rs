@@ -1,5 +1,5 @@
 //! The site's decorative art: a low-poly triangle mesh (a wire background or faceted fill),
-//! the "pq" shield, a terminal window, and the ASCII crown and wordmark.
+//! the "pq" shield, a terminal window, and the ASCII crown.
 //!
 //! Everything is markup built with `html.rs` and classes styled in `style.css`: no `style`
 //! attribute and no `clipPath` (neither is allowed). Rendering is deterministic: a mesh is
@@ -399,11 +399,6 @@ pub(crate) const CROWN: &str = "    ·      ✦      ·
  |  ◆      ◆      ◆  |
  |___________________|";
 
-/// The footer's "cardano-pq" wordmark, when `site.toml` sets none.
-pub(crate) const WORDMARK: &str = "┌─┐┌─┐┬─┐┌┬┐┌─┐┌┐┌┌─┐  ┌─┐┌─┐
-│  ├─┤├┬┘ ││├─┤││││ │──├─┘│─┼┐
-└─┘┴ ┴┴└──┴┘┴ ┴┘└┘└─┘  ┴  └─┘└";
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,10 +670,6 @@ mod tests {
     fn the_ascii_art_is_the_spikes() {
         assert_eq!(CROWN.lines().count(), 6);
         assert!(CROWN.contains("◆"));
-        assert_eq!(WORDMARK.lines().count(), 3);
-        assert!(WORDMARK.starts_with("┌─┐┌─┐┬─┐"));
-        for art in [CROWN, WORDMARK] {
-            assert!(!art.contains(['<', '>', '&']));
-        }
+        assert!(!CROWN.contains(['<', '>', '&']));
     }
 }

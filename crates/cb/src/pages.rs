@@ -1412,6 +1412,22 @@ mod tests {
         assert!(rule("select, input").contains("max-width: 100%;"));
     }
 
+    /// A typed terminal shows its lines in turn: `.term .ln` sets the `animation` shorthand,
+    /// which resets `animation-delay`, so each line's delay must be at least as specific
+    /// (`.term .ln<i>`), and the cursor's (`.ln<i> + .cursor`) outranks `.cursor`'s.
+    #[test]
+    fn typed_lines_keep_their_delays() {
+        assert!(STYLE.contains(".term .ln { opacity: 0; animation:"));
+        for i in 1..=8 {
+            let rule = format!(".ln{i} {{");
+            let scoped = format!(".term .ln{i} {{ animation-delay: ");
+            assert_eq!(STYLE.matches(&rule).count(), 1, "{rule}");
+            assert!(STYLE.contains(&scoped), "{scoped}");
+            let cursor = format!(".ln{i} + .cursor {{ animation-delay: ");
+            assert!(STYLE.contains(&cursor), "{cursor}");
+        }
+    }
+
     #[test]
     fn every_text_colour_pair_meets_contrast() {
         for (scheme, vars) in [

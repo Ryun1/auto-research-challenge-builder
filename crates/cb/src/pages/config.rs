@@ -63,7 +63,7 @@ pub(crate) struct SiteConfig {
     pub upcoming: Vec<Upcoming>,
     /// The hub's headline, in place of the default.
     pub headline: Option<String>,
-    /// Text art for the hub, in place of the default.
+    /// Text art for the footer of every page, in place of the site title.
     pub wordmark: Option<String>,
     /// The join script, `scripts/[a-z0-9_-]+.sh`, relative to the repo root.
     pub join: Option<String>,

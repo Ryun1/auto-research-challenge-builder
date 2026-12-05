@@ -154,6 +154,7 @@ main { padding-block: var(--s5) var(--s6); }
   border-top: 1px solid var(--line); padding-block: var(--s3) var(--s5); font-size: 14px; color: var(--dim);
 }
 .site-footer p { margin: 0; }
+.foottitle { margin: 0; font-weight: 700; color: var(--ink); }
 .footart { font: 11px/1.1 var(--mono); color: var(--faint); margin: 0; padding: 0; background: none; border: 0; border-radius: 0; overflow: hidden; }
 main > section { border-top: 1px solid var(--line); margin-top: var(--s5); padding-top: var(--s4); }
 main > h1 + p, .summary, .intro { font-size: 19px; color: var(--dim); margin-top: var(--s2); }
@@ -179,8 +180,9 @@ main > section#bar, main > section#verdict { border-top: 0; padding-top: 0; marg
 .term .bar span { margin-left: 8px; }
 .term pre { margin: 0; padding: 14px 16px; border: 0; border-radius: 0; background: none; font: 12.5px/1.65 var(--mono); color: #D7DBE5; white-space: pre; }
 .term .ln { opacity: 0; animation: ln .01s forwards; }
-.ln1 { animation-delay: .35s; } .ln2 { animation-delay: .7s; } .ln3 { animation-delay: 1.05s; } .ln4 { animation-delay: 1.4s; }
-.ln5 { animation-delay: 1.75s; } .ln6 { animation-delay: 2.1s; } .ln7 { animation-delay: 2.45s; } .ln8 { animation-delay: 2.8s; }
+/* Scoped like .term .ln, so its animation shorthand does not reset the delay */
+.term .ln1 { animation-delay: .35s; } .term .ln2 { animation-delay: .7s; } .term .ln3 { animation-delay: 1.05s; } .term .ln4 { animation-delay: 1.4s; }
+.term .ln5 { animation-delay: 1.75s; } .term .ln6 { animation-delay: 2.1s; } .term .ln7 { animation-delay: 2.45s; } .term .ln8 { animation-delay: 2.8s; }
 @keyframes ln { to { opacity: 1; } }
 /* The cursor follows the last line, and blinks only once that line is shown */
 .cursor { display: inline-block; width: 7px; height: 14px; background: #6FE3B4; vertical-align: -2px; opacity: 0; animation: blink 1s steps(1) infinite; }
@@ -432,8 +434,6 @@ div.dl { white-space: pre; min-width: max-content; padding: 0 var(--s2) 0 calc(v
   main, .site-footer { padding-inline: var(--s2); }
   .site-header { flex-wrap: wrap; padding-inline: var(--s2); gap: 8px 16px; }
   .top { order: 3; flex: 1 1 100%; flex-wrap: wrap; gap: 8px 22px; }
-  .menu[open] { flex: 1 1 100%; }
-  details.menu[open] .menupanel { position: static; width: auto; margin-top: 10px; }
   main > section { margin-top: var(--s4); padding-top: var(--s3); }
   .chart-wide { display: none; }
   .chart-narrow { display: block; }
@@ -452,6 +452,12 @@ div.dl { white-space: pre; min-width: max-content; padding: 0 var(--s2) 0 calc(v
   .stack td { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: var(--s1); }
   .stack td::before { content: attr(data-label); content: attr(data-label) / ""; color: var(--dim); font-size: var(--t-1); font-weight: 400; font-stretch: 100%; }
   .stack td.num { font-size: var(--t0); }
+}
+
+/* Phone (720 px or less): the open menu is a full-width list in the header, scrolling */
+@media (max-width: 720px) {
+  .menu[open] { flex: 1 1 100%; }
+  details.menu[open] .menupanel { position: static; width: auto; margin-top: 10px; max-height: calc(100vh - 8rem); overflow-y: auto; }
 }
 
 /* Motion: the record line draws once and a terminal types; nothing moves, and every line
