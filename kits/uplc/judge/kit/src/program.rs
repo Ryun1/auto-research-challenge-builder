@@ -15,16 +15,20 @@
 //!   variables and the integer and bytestring bounds of every constant.
 //!
 //! The crate's decoder indexes its buffer without bounds checks and recurses
-//! once per nested term, so it only ever runs inside [`guarded`]: a thread with
-//! a 256 MiB stack, under `catch_unwind`. A refused program is dropped there
-//! too, because dropping a deeply nested term also recurses.
+//! once per nested term, and dropping a decoded tree recurses too. So the
+//! crate only ever decodes inside [`guarded`] (a thread with a 1 GiB stack,
+//! under `catch_unwind`), the `wire` reading first refuses programs nested
+//! deeper than [`MAX_TERM_DEPTH`] terms or [`MAX_DATA_DEPTH`] Data containers,
+//! and no decoded tree ever leaves the guarded thread: [`Checked`] holds the
+//! bytes, and [`with_programs`] re-decodes them on a guarded thread, runs the
+//! caller's closure there and drops the trees there.
 //!
-//! A [`Checked`] program may nest some 32,000 terms deep (the size cap allows
-//! no more). Evaluate it, and let it drop, on a big stack as well: inside
-//! [`guarded`], or a thread like it.
+//! A refusal's detail is public. It is built only from fixed text in this
+//! file, numbers and single bytes shown as hex: never from text a crate error,
+//! a pretty-printer or a panic produced, which can quote the submission.
 
 use crate::costs::Costs;
-use pallas_codec::flat::de::Decoder;
+use pallas_codec::flat::de::{Decoder, Error as FlatError};
 use pallas_codec::flat::filler::Filler;
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
@@ -40,16 +44,32 @@ pub const INTEGER_BOUND_BITS: u32 = 262_143;
 /// The longest bytestring a builtin accepts.
 pub const MAX_BYTESTRING: usize = 65_536;
 
-/// The stack of the thread [`guarded`] runs its closure on.
-const GUARDED_STACK_BYTES: usize = 256 << 20;
+/// The deepest term nesting the judge reads (the top term is depth 1): a
+/// judge rule, stricter than the node. The 16,384-byte cap already implies it
+/// (four bits per level at least: 2 × 16,384); the `wire` reading enforces it
+/// anyway, in case the cap changes. Measured in a debug build on a 1 GiB
+/// stack, decoding first overflows at about 168,000 nested `constr`s, the
+/// drop and a trivial evaluation deeper still: this is under a quarter of
+/// that. See `cost-model/NODE_LIMITS.md`.
+pub const MAX_TERM_DEPTH: usize = 32_768;
+/// The deepest nesting of arrays, maps and constructor fields inside one
+/// `Data` constant the judge reads: a judge rule, stricter than the node.
+/// Implied by the cap too (one byte per level at least); measured in a debug
+/// build on a 1 GiB stack, decoding first overflows at about 104,000 nested
+/// maps.
+pub const MAX_DATA_DEPTH: usize = 16_384;
+
+/// The stack of the thread [`guarded`] runs its closure on. Reserved lazily:
+/// only the pages a deep program touches are ever committed.
+const GUARDED_STACK_BYTES: usize = 1 << 30;
 /// Refusal details are public: at most this many characters.
 const DETAIL_CHARS: usize = 200;
 
 /// Why a program is refused: a stable code and a short, printable detail.
 ///
 /// Details appear next to a stranger's submission in public, so they never
-/// hold control characters, are at most 200 characters long, and quote no
-/// more of the input than one byte or a capped decoder message.
+/// hold control characters, are at most 200 characters long, and are built
+/// only from fixed text, numbers and single bytes shown as hex.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub code: &'static str,
@@ -79,27 +99,24 @@ fn printable(s: &str) -> String {
     out
 }
 
-/// The last `n` characters of `s`.
-fn tail(s: &str, n: usize) -> String {
-    let count = s.chars().count();
-    if count <= n {
-        return s.to_string();
-    }
-    let mut out = String::from("…");
-    out.extend(s.chars().skip(count - n));
-    out
-}
-
-/// A program that passed every check.
-#[derive(Debug)]
+/// A program that passed every check. Holds bytes, not a tree: cheap to clone, Send, safe to drop anywhere.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Checked {
-    /// The decoded program. It may nest deeply: evaluate and drop it on a big stack.
-    pub program: Program<DeBruijn>,
     /// The bare flat bytes the hex text holds.
     pub flat: Vec<u8>,
     /// `flat.len()`.
     pub script_bytes: usize,
     pub version: (usize, usize, usize),
+}
+
+/// A judge-side failure — never the submission's fault.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fault {
+    /// The guarded thread could not be started.
+    Spawn(String),
+    /// Code on the guarded thread panicked: the panic's first line, at most
+    /// 200 printable characters. It may quote a submission: never publish it.
+    Panicked(String),
 }
 
 /// Hex text → bytes. Accepts [0-9a-fA-F] and ASCII space, \t, \n, \r anywhere; refuses a UTF-8 BOM ("bom"), any other byte ("hex", detail names the byte offset and the byte as 0xNN), an odd digit count ("hex") and no digits ("empty").
@@ -149,7 +166,9 @@ pub fn parse_hex(text: &[u8]) -> Result<Vec<u8>, Refusal> {
 ///
 /// Before the crate decodes, the `wire` reading refuses what the node's
 /// decoder refuses and the crate's does not ("builtin", "type-header" or
-/// "decode"). A decoder panic is the refusal "panic".
+/// "decode") and programs nested too deep ("too-deep"). A failure of the
+/// judge itself (a panic, or no thread) is "judge-fault". Everything after
+/// the size cap runs on a guarded thread, and the decoded tree is dropped there.
 pub fn read_program(text: &[u8], costs: &Costs) -> Result<Checked, Refusal> {
     let flat = parse_hex(text)?;
     if let Some(&b) = flat.first().filter(|b| (0x40..=0x5f).contains(*b)) {
@@ -172,46 +191,66 @@ pub fn read_program(text: &[u8], costs: &Costs) -> Result<Checked, Refusal> {
         ));
     }
     let bytes = flat.clone();
-    match guarded(move || Unshared(decode_and_check(&bytes))) {
-        Err(message) => Err(Refusal::new(
-            "panic",
-            format!("decoder panicked: {}", tail(&message, 150)),
-        )),
-        Ok(Unshared(Err(refusal))) => Err(refusal),
-        Ok(Unshared(Ok(program))) => Ok(Checked {
-            version: program.version,
+    // The tree is dropped inside the closure; only the version leaves.
+    match guarded(move || decode_and_check(&bytes).map(|p| p.version)) {
+        Err(fault) => Err(fault_refusal(&fault)),
+        Ok(Err(refusal)) => Err(refusal),
+        Ok(Ok(version)) => Ok(Checked {
             script_bytes: flat.len(),
             flat,
-            program,
+            version,
         }),
     }
 }
 
-/// Carries a program decoded inside [`guarded`] out to the caller's thread.
-struct Unshared<T>(T);
+/// A judge failure as a refusal. The panic message is not used: it can quote
+/// the submission (it goes to stderr through the panic hook).
+fn fault_refusal(fault: &Fault) -> Refusal {
+    let what = match fault {
+        Fault::Spawn(_) => "the judge could not start its decoding thread",
+        Fault::Panicked(_) => "the judge's decoder panicked",
+    };
+    Refusal::new(
+        "judge-fault",
+        format!("{what} while reading this program: a failure of the judge, not of the submission"),
+    )
+}
 
-// SAFETY: `Program` is not `Send` only because its terms hold `Rc`s, whose
-// reference counts are not atomic. An `Unshared` wraps a tree decoded inside
-// the guarded closure: the decoder keeps no clone of any `Rc` in it once it
-// returns, so the counts are reachable only through this value. It crosses
-// threads once, as the closure's result through `JoinHandle::join`, which
-// orders every access on the guarded thread before any on the caller's. No two
-// threads ever touch the same counts.
-unsafe impl<T> Send for Unshared<T> {}
+/// Re-decodes each program on one guarded (big-stack) thread, runs `f` there, and drops the trees there.
+/// `f` gets the programs in the order given. A panic inside `f` is Err(Fault::Panicked(first line, ≤ 200 printable chars)).
+///
+/// Each program is read again with every check `read_program` makes, so a
+/// hand-built `Checked` that does not pass is a `Fault::Panicked`, never an
+/// overflow.
+pub fn with_programs<R: Send + 'static>(
+    cs: &[&Checked],
+    f: impl FnOnce(&[Program<DeBruijn>]) -> R + Send + 'static,
+) -> Result<R, Fault> {
+    let flats: Vec<Vec<u8>> = cs.iter().map(|c| c.flat.clone()).collect();
+    guarded(move || {
+        let programs: Vec<Program<DeBruijn>> = flats
+            .iter()
+            .enumerate()
+            .map(|(i, flat)| match decode_and_check(flat) {
+                Ok(p) => p,
+                Err(r) => panic!(
+                    "with_programs: Checked program {i} does not pass ({})",
+                    r.code
+                ),
+            })
+            .collect();
+        f(&programs)
+    })
+}
 
-/// Everything after the size cap. Runs on the guarded thread; a refused
-/// program is dropped here.
+/// Everything after the size cap. Runs on the guarded thread.
 fn decode_and_check(bytes: &[u8]) -> Result<Program<DeBruijn>, Refusal> {
     wire::check(bytes)?;
-    let decode_refusal = |e: pallas_codec::flat::de::Error| {
-        Refusal::new(
-            "decode",
-            format!("flat decoding failed: {}", tail(&e.to_string(), 150)),
-        )
-    };
     let mut d = Decoder::new(bytes);
-    let program: Program<DeBruijn> = d.decode().map_err(decode_refusal)?;
-    d.decode::<Filler>().map_err(decode_refusal)?;
+    // Not `Program::decode`: it goes through `Term::decode_debug`, whose error
+    // quotes every constant read so far, and whose frames are larger.
+    let program = decode_program(&mut d).map_err(|e| crate_refusal(&e, d.pos))?;
+    d.decode::<Filler>().map_err(|e| crate_refusal(&e, d.pos))?;
     if d.pos != bytes.len() || d.used_bits != 0 {
         let extra = bytes.len().saturating_sub(d.pos);
         return Err(Refusal::new(
@@ -221,6 +260,34 @@ fn decode_and_check(bytes: &[u8]) -> Result<Program<DeBruijn>, Refusal> {
     }
     check_program(&program)?;
     Ok(program)
+}
+
+fn decode_program(d: &mut Decoder) -> Result<Program<DeBruijn>, FlatError> {
+    let version = (d.decode()?, d.decode()?, d.decode()?);
+    let term = d.decode::<Term<DeBruijn>>()?;
+    Ok(Program { version, term })
+}
+
+/// A crate decode error as a fixed classification and a position: the
+/// error's own text can quote the submission.
+fn crate_refusal(e: &FlatError, pos: usize) -> Refusal {
+    let what = match e {
+        FlatError::EndOfBuffer | FlatError::NotEnoughBytes(_) | FlatError::NotEnoughBits(_) => {
+            "the flat encoding ends early".to_string()
+        }
+        FlatError::BufferNotByteAligned => {
+            "a bytestring does not start on a byte boundary".to_string()
+        }
+        FlatError::DecodeUtf8(_) => "a string constant is not valid UTF-8".to_string(),
+        FlatError::DecodeChar(_) => "a character is not a Unicode scalar value".to_string(),
+        FlatError::UnknownTermConstructor(tag, ..) => format!("unknown term tag {tag}"),
+        FlatError::IncorrectNumBits | FlatError::Message(_) => {
+            "the evaluator's decoder refuses a constant (for example a Value that is not \
+             canonical, or Data it cannot read)"
+                .to_string()
+        }
+    };
+    Refusal::new("decode", format!("{what} (near byte {pos})"))
 }
 
 /// Version 1.0.0 or 1.1.0 ("version"); constr/case in a 1.0.0 program ("constr-case-in-1.0.0"); builtin tag outside 0..=88 ∪ 92..=100 ("builtin");
@@ -449,16 +516,23 @@ fn big_endian_bits(be: &[u8]) -> u64 {
     }
 }
 
-/// Runs `f` on a thread with a 256 MiB stack under catch_unwind; Err carries the panic message.
-pub fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+/// Runs `f` on a thread with a 1 GiB stack under catch_unwind. A panic is
+/// `Fault::Panicked` (its first line, at most 200 printable characters); a
+/// thread that cannot start is `Fault::Spawn`.
+pub fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Fault> {
     let handle = std::thread::Builder::new()
         .name("uplc-guarded".into())
         .stack_size(GUARDED_STACK_BYTES)
         .spawn(move || panic::catch_unwind(AssertUnwindSafe(f)))
-        .map_err(|e| format!("could not start the guarded thread: {e}"))?;
+        .map_err(|e| Fault::Spawn(printable(&e.to_string())))?;
     match handle.join() {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(payload)) | Err(payload) => Err(panic_message(payload.as_ref())),
+        Ok(Err(payload)) | Err(payload) => {
+            let message = panic_message(payload.as_ref());
+            Err(Fault::Panicked(printable(
+                message.lines().next().unwrap_or(""),
+            )))
+        }
     }
 }
 
@@ -477,7 +551,9 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 /// grammar, holds no recursion over terms, and stops at the end of the term:
 /// the filler and trailing bytes are left to the main decode.
 mod wire {
-    use super::{builtin_allowed, builtin_refusal, Refusal, MAX_TYPE_TAGS};
+    use super::{
+        builtin_allowed, builtin_refusal, Refusal, MAX_DATA_DEPTH, MAX_TERM_DEPTH, MAX_TYPE_TAGS,
+    };
 
     pub(super) fn check(bytes: &[u8]) -> Result<(), Refusal> {
         let mut r = Reader {
@@ -489,53 +565,68 @@ mod wire {
         for _ in 0..3 {
             r.word()?;
         }
+        // Each entry carries the nesting depth of the term(s) it reads: the
+        // depth the crate's decoder recurses to, and later the drop.
         enum Todo {
-            Term,
+            Term(usize),
             /// The rest of a list of terms: a 1 bit then a term, or a 0 bit.
-            List,
+            List(usize),
         }
-        let mut todo = vec![Todo::Term];
+        let mut todo = vec![Todo::Term(1)];
         while let Some(next) = todo.pop() {
             match next {
-                Todo::List => {
+                Todo::List(depth) => {
                     if r.bit()? {
-                        todo.push(Todo::List);
-                        todo.push(Todo::Term);
+                        todo.push(Todo::List(depth));
+                        todo.push(Todo::Term(depth));
                     }
                 }
-                Todo::Term => match r.bits(4)? {
-                    // var: a de Bruijn index
-                    0 => {
-                        r.word()?;
+                Todo::Term(depth) => {
+                    if depth > MAX_TERM_DEPTH {
+                        return Err(Refusal::new(
+                            "too-deep",
+                            format!(
+                                "terms are nested more than {MAX_TERM_DEPTH} deep (at byte {}); \
+                                 the judge reads no deeper",
+                                r.pos
+                            ),
+                        ));
                     }
-                    // delay, lambda (a de Bruijn binder takes no bits), force
-                    1 | 2 | 5 => todo.push(Todo::Term),
-                    // apply
-                    3 => {
-                        todo.push(Todo::Term);
-                        todo.push(Todo::Term);
-                    }
-                    4 => constant(&mut r)?,
-                    // error
-                    6 => {}
-                    7 => {
-                        let tag = r.bits(7)?;
-                        if !builtin_allowed(tag) {
-                            return Err(builtin_refusal(tag));
+                    let inner = depth + 1;
+                    match r.bits(4)? {
+                        // var: a de Bruijn index
+                        0 => {
+                            r.word()?;
                         }
+                        // delay, lambda (a de Bruijn binder takes no bits), force
+                        1 | 2 | 5 => todo.push(Todo::Term(inner)),
+                        // apply
+                        3 => {
+                            todo.push(Todo::Term(inner));
+                            todo.push(Todo::Term(inner));
+                        }
+                        4 => constant(&mut r)?,
+                        // error
+                        6 => {}
+                        7 => {
+                            let tag = r.bits(7)?;
+                            if !builtin_allowed(tag) {
+                                return Err(builtin_refusal(tag));
+                            }
+                        }
+                        // constr: a tag, then its fields
+                        8 => {
+                            r.word()?;
+                            todo.push(Todo::List(inner));
+                        }
+                        // case: the scrutinee, then its branches
+                        9 => {
+                            todo.push(Todo::List(inner));
+                            todo.push(Todo::Term(inner));
+                        }
+                        t => return Err(r.malformed(format!("unknown term tag {t}"))),
                     }
-                    // constr: a tag, then its fields
-                    8 => {
-                        r.word()?;
-                        todo.push(Todo::List);
-                    }
-                    // case: the scrutinee, then its branches
-                    9 => {
-                        todo.push(Todo::List);
-                        todo.push(Todo::Term);
-                    }
-                    t => return Err(r.malformed(format!("unknown term tag {t}"))),
-                },
+                }
             }
         }
         Ok(())
@@ -578,16 +669,23 @@ mod wire {
         }
 
         /// A natural in 7-bit groups, least significant first. The crate reads
-        /// it into a 64-bit word and silently drops higher bits; the node does
-        /// not, so a value that does not fit is refused.
+        /// it into a 64-bit word: it silently drops bits past 64, and shifts a
+        /// group past bit 63 out of range (a panic in a debug build). So a
+        /// value that does not fit 64 bits is refused, and so is any group
+        /// after the tenth, even a zero one.
         fn word(&mut self) -> Result<u64, Refusal> {
             let mut value = 0u64;
             let mut shift = 0u32;
             loop {
+                if shift >= 64 {
+                    return Err(self.malformed(
+                        "a number in the flat encoding has more than ten 7-bit groups",
+                    ));
+                }
                 let group = self.bits(8)?;
                 let low = u64::from(group & 0x7f);
                 if low != 0 {
-                    if shift >= 64 || (low << shift) >> shift != low {
+                    if (low << shift) >> shift != low {
                         return Err(
                             self.malformed("a number in the flat encoding does not fit 64 bits")
                         );
@@ -597,7 +695,7 @@ mod wire {
                 if group & 0x80 == 0 {
                     return Ok(value);
                 }
-                shift = shift.saturating_add(7);
+                shift += 7;
             }
         }
 
@@ -727,11 +825,18 @@ mod wire {
             Ty::Data => {
                 let at = r.pos;
                 let cbor = r.bytes()?;
-                data_cbor(&cbor).map_err(|why| {
-                    Refusal::new(
+                data_cbor(&cbor).map_err(|e| match e {
+                    DataError::TooDeep => Refusal::new(
+                        "too-deep",
+                        format!(
+                            "the Data constant at byte {at} nests more than {MAX_DATA_DEPTH} \
+                             arrays, maps or constructors; the judge reads no deeper"
+                        ),
+                    ),
+                    DataError::Malformed(why) => Refusal::new(
                         "decode",
                         format!("the Data constant at byte {at} is refused by the node's decoder: {why}"),
-                    )
+                    ),
                 })
             }
             // [(currency, [(token, quantity)])]
@@ -854,9 +959,24 @@ mod wire {
         }
     }
 
+    enum DataError {
+        /// Fixed text and numbers only.
+        Malformed(String),
+        TooDeep,
+    }
+
+    impl From<String> for DataError {
+        fn from(why: String) -> Self {
+            DataError::Malformed(why)
+        }
+    }
+
     /// The node's `decodeData` (PlutusCore/Data.hs): exactly one item is
     /// read; bytes after it are ignored, as `deserialiseOrFail` ignores them.
-    fn data_cbor(b: &[u8]) -> Result<(), String> {
+    /// Also the judge's depth rule: at most `MAX_DATA_DEPTH` open containers
+    /// (arrays, maps, constructor fields; the break that closes an indefinite
+    /// tag-102 array counts as one too, which errs strict).
+    fn data_cbor(b: &[u8]) -> Result<(), DataError> {
         let mut c = Cbor { b, i: 0 };
         let mut open = vec![Open::Items(1)];
         while let Some(top) = open.last_mut() {
@@ -883,13 +1003,18 @@ mod wire {
                 }
                 Open::Break => {
                     if c.next()? != 0xff {
-                        return Err("a tag-102 constructor holds more than two items".into());
+                        return Err(DataError::Malformed(
+                            "a tag-102 constructor holds more than two items".into(),
+                        ));
                     }
                     open.pop();
                     continue;
                 }
             }
             item(&mut c, &mut open)?;
+            if open.len() - 1 > MAX_DATA_DEPTH {
+                return Err(DataError::TooDeep);
+            }
         }
         Ok(())
     }
@@ -953,6 +1078,9 @@ mod tests {
     use uplc::builtins::DefaultFunction;
 
     const BASE: &str = "01010022337006eb4008cdc01bad00148001";
+
+    /// A Value entry: a currency and its (token, quantity) pairs.
+    type ValueEntry = (Vec<u8>, Vec<(Vec<u8>, num_bigint::BigInt)>);
 
     fn read(hex_text: &str) -> Result<Checked, Refusal> {
         read_program(hex_text.as_bytes(), &mainnet().unwrap())
@@ -1047,6 +1175,37 @@ mod tests {
             self.type_tags(&[8]);
             self.bytes(cbor);
         }
+        /// A big integer: zigzag, then 7-bit groups.
+        fn bigint(&mut self, n: &num_bigint::BigInt) {
+            let z: num_bigint::BigUint = if n.sign() == num_bigint::Sign::Minus {
+                (n.magnitude() << 1u8) - 1u8
+            } else {
+                n.magnitude() << 1u8
+            };
+            let mut groups = z.to_radix_le(128);
+            if groups.is_empty() {
+                groups.push(0);
+            }
+            let last = groups.len() - 1;
+            for (i, g) in groups.into_iter().enumerate() {
+                self.put(8, u64::from(g) | if i < last { 0x80 } else { 0 });
+            }
+        }
+        fn value_constant(&mut self, entries: &[ValueEntry]) {
+            self.tag(4);
+            self.type_tags(&[13]);
+            for (currency, tokens) in entries {
+                self.bit(true);
+                self.bytes(currency);
+                for (token, q) in tokens {
+                    self.bit(true);
+                    self.bytes(token);
+                    self.bigint(q);
+                }
+                self.bit(false);
+            }
+            self.bit(false);
+        }
         fn finish(mut self) -> String {
             self.filler();
             hex::encode(self.out)
@@ -1059,7 +1218,8 @@ mod tests {
     fn the_toy_reads_and_round_trips() {
         let c = read_program(BASE.as_bytes(), &mainnet().unwrap()).unwrap();
         assert_eq!((c.script_bytes, c.version), (18, (1, 1, 0)));
-        assert_eq!(hex::encode(c.program.to_flat().unwrap()), BASE);
+        let flat = with_programs(&[&c], |ps| hex::encode(ps[0].to_flat().unwrap())).unwrap();
+        assert_eq!(flat, BASE);
     }
 
     #[test] // Review Focus 2
@@ -1425,35 +1585,266 @@ mod tests {
     #[test]
     fn guarded_returns_values_and_panic_messages() {
         assert_eq!(guarded(|| 5), Ok(5));
-        let e = guarded(|| -> u8 { panic!("boom {}", 7) }).unwrap_err();
-        assert!(e.contains("boom 7"), "{e}");
+        let e = guarded(|| -> u8 { panic!("boom {}\nsecond line", 7) }).unwrap_err();
+        assert_eq!(e, Fault::Panicked("boom 7".into()));
+        let long = guarded(|| -> u8 { panic!("{}", "x".repeat(500)) }).unwrap_err();
+        let Fault::Panicked(m) = long else {
+            panic!("{long:?}")
+        };
+        assert_eq!(m.chars().count(), 200);
+    }
+
+    #[test]
+    fn with_programs_decodes_on_the_guarded_thread_in_order() {
+        let fast = "01010022337006eb4008dd680081";
+        let a = read(BASE).unwrap();
+        let b = read(fast).unwrap();
+        let back = with_programs(&[&b, &a], |ps| {
+            ps.iter()
+                .map(|p| hex::encode(p.to_flat().unwrap()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(back, Ok(vec![fast.to_string(), BASE.to_string()]));
+        // A panic inside `f` is a fault, first line only.
+        let e = with_programs(&[&a], |_| -> u8 { panic!("inside f\nmore") });
+        assert_eq!(e, Err(Fault::Panicked("inside f".into())));
+        // A hand-built Checked that does not pass is a fault, not an overflow or UB.
+        let bad = Checked {
+            flat: vec![0x01, 0x01, 0x00, 0xf0],
+            script_bytes: 4,
+            version: (1, 1, 0),
+        };
+        assert!(matches!(
+            with_programs(&[&bad], |_| ()),
+            Err(Fault::Panicked(_))
+        ));
+        // A deep accepted program can be read, used and dropped anywhere: Checked is bytes.
+        let mut deep = Bits::program((1, 1, 0));
+        for _ in 0..32_000 {
+            deep.tag(1);
+        }
+        deep.tag(6);
+        let c = read(&deep.finish()).unwrap();
+        let cloned = c.clone();
+        assert_eq!(with_programs(&[&cloned], |ps| ps.len()), Ok(1));
+        drop(c);
+    }
+
+    #[test]
+    fn a_judge_fault_is_not_blamed_on_the_submission_and_quotes_nothing() {
+        for f in [
+            Fault::Panicked(format!("{MARKER} @someone")),
+            Fault::Spawn(MARKER.into()),
+        ] {
+            let r = fault_refusal(&f);
+            assert_eq!(r.code, "judge-fault");
+            assert!(r.detail.contains("not of the submission"), "{}", r.detail);
+            assert!(!r.detail.contains(MARKER), "{}", r.detail);
+        }
+    }
+
+    /// A distinctive ASCII payload a submission might try to get published.
+    const MARKER: &str = "QZX-MARKER-@someone-https://x.test/<b>";
+
+    /// Strings, bytestrings, Data and a Value, each carrying `MARKER`.
+    fn marked_program() -> Vec<u8> {
+        let m = MARKER.as_bytes();
+        let mut b = Bits::program((1, 1, 0));
+        for _ in 0..4 {
+            b.tag(3);
+        }
+        b.tag(4);
+        b.type_tags(&[2]);
+        b.bytes(m);
+        b.tag(4);
+        b.type_tags(&[1]);
+        b.bytes(m);
+        b.data_constant(&[&[0x58, m.len() as u8][..], m].concat());
+        b.value_constant(&[(m[..32].to_vec(), vec![(m[..32].to_vec(), 1i64.into())])]);
+        b.tag(4);
+        b.type_tags(&[7, 5, 2]);
+        b.bit(true);
+        b.bytes(m);
+        b.bit(false);
+        b.filler();
+        b.out
     }
 
     #[test]
     fn refusal_details_are_short_and_printable() {
         let costs = mainnet().unwrap();
         let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(11);
-        let mut inputs: Vec<String> = vec![
-            "zz".repeat(5000),
-            "\u{7}\u{1b}[31m".to_string(),
-            hex::encode([0x01, 0x01, 0x00, 0xf0]), // unknown term tag
+        let marked = marked_program();
+        assert!(read(&hex::encode(&marked)).is_ok());
+        let mut inputs: Vec<Vec<u8>> = vec![
+            b"zz".repeat(5000),
+            b"\x07\x1b[31m".to_vec(),
+            hex::encode([0x01, 0x01, 0x00, 0xf0]).into_bytes(), // unknown term tag
+            MARKER.as_bytes().to_vec(),
         ];
+        let hexed = |b: &[u8]| hex::encode(b).into_bytes();
+        for n in 0..marked.len() {
+            inputs.push(hexed(&marked[..n]));
+        }
+        for i in 0..marked.len() * 8 {
+            let mut f = marked.clone();
+            f[i / 8] ^= 0x80 >> (i % 8);
+            inputs.push(hexed(&f));
+        }
         for _ in 0..3000 {
+            let mut f = marked.clone();
+            for _ in 0..1 + rng.next_u32() % 4 {
+                let at = rng.next_u32() as usize % f.len();
+                f[at] = rng.next_u32() as u8;
+            }
+            inputs.push(hexed(&f));
             let n = 3 + (rng.next_u32() % 254) as usize;
             let mut b = vec![0u8; n];
             rng.fill_bytes(&mut b);
             if rng.next_u32() % 2 == 0 {
                 b[..3].copy_from_slice(&[1, 1, 0]); // past the version, into the term
             }
-            inputs.push(hex::encode(b));
+            inputs.push(hexed(&b));
         }
         for t in inputs {
-            if let Err(r) = read_program(t.as_bytes(), &costs) {
-                assert_ne!(r.code, "panic", "{r:?}");
+            if let Err(r) = read_program(&t, &costs) {
+                assert_ne!(r.code, "judge-fault", "{r:?}");
                 assert!(r.detail.chars().count() <= 200, "{r:?}");
                 assert!(!r.detail.chars().any(char::is_control), "{r:?}");
+                for needle in ["QZX", "MARKER", "@someone", "x.test", "<b>"] {
+                    assert!(!r.detail.contains(needle), "{r:?}");
+                }
             }
         }
+    }
+
+    #[test] // Review finding 1
+    fn refusal_details_never_quote_the_submission() {
+        let m = MARKER.as_bytes();
+        let check = |b: Bits, code: &str| {
+            let r = read(&b.finish()).unwrap_err();
+            assert_eq!(r.code, code, "{r:?}");
+            assert!(
+                !r.detail.contains("MARKER") && !r.detail.contains("@someone"),
+                "{r:?}"
+            );
+        };
+        // [(con string "<marker>") (con string <invalid UTF-8>)]: the wire passes it,
+        // the crate refuses the second string.
+        let mut b = Bits::program((1, 1, 0));
+        b.tag(3);
+        b.tag(4);
+        b.type_tags(&[2]);
+        b.bytes(m);
+        b.tag(4);
+        b.type_tags(&[2]);
+        b.bytes(&[0xff, 0xfe]);
+        check(b, "decode");
+        // A Data constant with the marker, then a shape only pallas refuses: an
+        // indefinite tag-102 array inside a definite one (the node accepts it).
+        let mut b = Bits::program((1, 1, 0));
+        b.tag(3);
+        b.tag(4);
+        b.type_tags(&[2]);
+        b.bytes(m);
+        let cbor = [
+            &[0x83, 0x58, m.len() as u8][..],
+            m,
+            &[0xd8, 0x66, 0x9f, 0x00, 0x80, 0xff, 0x01],
+        ]
+        .concat();
+        b.data_constant(&cbor);
+        check(b, "decode");
+        // A Value constant with the marker as a token name, then a zero quantity.
+        let mut b = Bits::program((1, 1, 0));
+        b.value_constant(&[(vec![1], vec![(m[..32].to_vec(), 0i64.into())])]);
+        check(b, "decode");
+    }
+
+    #[test] // NODE_LIMITS rule: Value.hs:73-95, :123-145, :556-606
+    fn value_constants_are_refused_where_the_node_refuses_them() {
+        use num_bigint::BigInt;
+        let read_value = |entries: &[ValueEntry]| {
+            let mut b = Bits::program((1, 1, 0));
+            b.value_constant(entries);
+            read(&b.finish())
+        };
+        let big = BigInt::from(2u8).pow(127);
+        let k = |n: usize| vec![7u8; n];
+        let ok = [
+            (k(32), vec![(k(32), &big - 1u8)]),
+            (k(33)[..0].to_vec(), vec![(vec![1], -big.clone())]),
+        ];
+        // Ascending currencies: [] < [7; 32].
+        let mut sorted = ok.to_vec();
+        sorted.reverse();
+        assert!(read_value(&sorted).is_ok());
+        assert!(read_value(&[]).is_ok());
+        for (why, entries) in [
+            (
+                "currency over 32 bytes",
+                vec![(k(33), vec![(vec![1], BigInt::from(1))])],
+            ),
+            (
+                "token over 32 bytes",
+                vec![(vec![1], vec![(k(33), BigInt::from(1))])],
+            ),
+            (
+                "quantity 2^127",
+                vec![(vec![1], vec![(vec![1], big.clone())])],
+            ),
+            (
+                "quantity -2^127 - 1",
+                vec![(vec![1], vec![(vec![1], -big.clone() - 1u8)])],
+            ),
+            (
+                "zero quantity",
+                vec![(vec![1], vec![(vec![1], BigInt::from(0))])],
+            ),
+            ("empty inner map", vec![(vec![1], vec![])]),
+            (
+                "currencies not ascending",
+                vec![
+                    (vec![2], vec![(vec![1], 1.into())]),
+                    (vec![1], vec![(vec![1], 1.into())]),
+                ],
+            ),
+            (
+                "tokens not ascending",
+                vec![(vec![1], vec![(vec![2], 1.into()), (vec![2], 1.into())])],
+            ),
+        ] {
+            let r = read_value(&entries).unwrap_err();
+            assert_eq!(r.code, "decode", "{why}: {r:?}");
+        }
+    }
+
+    #[test] // m1
+    fn an_eleventh_group_in_a_natural_is_refused_before_the_crate_sees_it() {
+        // 1 with nine zero groups after it: the crate would shift a group by 70 (a debug panic).
+        let mut b = Bits { out: vec![], n: 0 };
+        b.put(8, 0x81);
+        for _ in 0..9 {
+            b.put(8, 0x80);
+        }
+        b.put(8, 0x00);
+        b.word(1);
+        b.word(0);
+        b.tag(6);
+        let r = read(&b.finish()).unwrap_err();
+        assert_eq!(r.code, "decode", "{r:?}");
+        assert!(r.detail.contains("ten"), "{r:?}");
+        // Ten groups, the last at bit 63, still read.
+        let mut b = Bits { out: vec![], n: 0 };
+        b.put(8, 0x81);
+        for _ in 0..8 {
+            b.put(8, 0x80);
+        }
+        b.put(8, 0x00);
+        b.word(1);
+        b.word(0);
+        b.tag(6);
+        assert!(read(&b.finish()).is_ok());
     }
 
     /// Nesting tests build, read and drop deep programs: all of it on the big stack.
@@ -1562,23 +1953,96 @@ mod tests {
     }
 
     #[test]
-    fn the_decoder_has_stack_to_spare_beyond_the_cap() {
-        // Deeper than any program the cap admits (32,760 four-bit tags), straight into the
-        // guarded decoder. Measured on an M2: a debug build overflows the 256 MiB stack
-        // between 40,000 and 48,000 nested delays, a release build between 262,144 and 400,000.
-        const DEPTH: usize = if cfg!(debug_assertions) {
-            40_000
-        } else {
-            200_000
-        };
+    fn the_depth_limits_are_implied_by_the_cap() {
+        let cap = mainnet().unwrap().max_script_bytes;
+        // At least four bits per term level, at least one byte per Data level.
+        assert!(cap * 8 / 4 <= MAX_TERM_DEPTH);
+        assert!(cap <= MAX_DATA_DEPTH);
+    }
+
+    fn delays(n: usize) -> Vec<u8> {
         let mut b = Bits::program((1, 1, 0));
-        for _ in 0..DEPTH {
+        for _ in 0..n {
             b.tag(1);
         }
         b.tag(6);
         b.filler();
-        let bytes = b.out;
-        let r = guarded(move || decode_and_check(&bytes).map(|_| ()).map_err(|e| e.code)).unwrap();
+        b.out
+    }
+
+    fn nested_maps(n: usize) -> Vec<u8> {
+        let mut cbor = vec![];
+        for _ in 0..n {
+            cbor.extend([0xa1, 0x00]);
+        }
+        cbor.push(0x00);
+        cbor
+    }
+
+    #[test]
+    fn the_wire_refuses_programs_nested_past_the_limits() {
+        // Past the cap, so straight into the wire reading (iterative: any thread).
+        let code = |b: &[u8]| wire::check(b).map_err(|r| r.code);
+        // The top term is depth 1: MAX_TERM_DEPTH - 1 delays around `error` is the limit.
+        assert_eq!(code(&delays(MAX_TERM_DEPTH - 1)), Ok(()));
+        assert_eq!(code(&delays(MAX_TERM_DEPTH)), Err("too-deep"));
+        let data = |n: usize| {
+            let mut b = Bits::program((1, 1, 0));
+            b.data_constant(&nested_maps(n));
+            b.filler();
+            b.out
+        };
+        assert_eq!(code(&data(MAX_DATA_DEPTH)), Ok(()));
+        assert_eq!(code(&data(MAX_DATA_DEPTH + 1)), Err("too-deep"));
+    }
+
+    #[test]
+    fn the_crate_has_stack_to_spare_at_twice_the_limits() {
+        // Bypassing the wire reading: decode, evaluate and drop terms nested twice
+        // MAX_TERM_DEPTH (delays, and constr, the deepest frames measured), and Data nested
+        // twice MAX_DATA_DEPTH (maps, the deepest measured), all on one guarded thread.
+        use uplc::ast::NamedDeBruijn;
+        use uplc::machine::cost_model::ExBudget;
+        let r = guarded(|| {
+            let costs = mainnet().unwrap();
+            let budget = ExBudget {
+                mem: 165_000_000,
+                cpu: 100_000_000_000,
+            };
+            let run = |p: Program<DeBruijn>| {
+                Program::<NamedDeBruijn>::from(p).eval_as_with_protocol(
+                    &uplc::Language::PlutusV3,
+                    11,
+                    &costs.plutus_v3,
+                    Some(&budget),
+                )
+            };
+            let n = 2 * MAX_TERM_DEPTH;
+            let mut constrs = Bits::program((1, 1, 0));
+            for _ in 0..n {
+                constrs.tag(8);
+                constrs.word(0);
+                constrs.bit(true);
+            }
+            constrs.tag(6);
+            for _ in 0..n {
+                constrs.bit(false);
+            }
+            constrs.filler();
+            for bytes in [delays(n), constrs.out] {
+                let mut d = Decoder::new(&bytes);
+                let p = decode_program(&mut d).unwrap();
+                let again = p.clone();
+                drop(run(p));
+                drop(again);
+            }
+            let d = uplc::plutus_data(&nested_maps(2 * MAX_DATA_DEPTH)).unwrap();
+            let p = Program::<DeBruijn> {
+                version: (1, 1, 0),
+                term: Term::Constant(Constant::Data(d).into()),
+            };
+            drop(run(p));
+        });
         assert_eq!(r, Ok(()));
     }
 }
