@@ -112,7 +112,7 @@ fn text(p: &mut Vec<String>, field: &str, v: &str, max: usize, required: bool) {
 }
 
 /// `[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}`
-fn is_repo(s: &str) -> bool {
+pub(crate) fn is_repo(s: &str) -> bool {
     let Some((owner, name)) = s.split_once('/') else {
         return false;
     };
@@ -128,7 +128,7 @@ fn is_repo(s: &str) -> bool {
 
 /// A `https://github.com/` URL of at most `MAX_LINK` characters with nothing
 /// that could end an attribute or a URL early.
-fn is_link(s: &str) -> bool {
+pub(crate) fn is_link(s: &str) -> bool {
     s.starts_with(LINK_PREFIX)
         && s.chars().count() <= MAX_LINK
         && !s

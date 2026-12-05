@@ -29,6 +29,7 @@ mod config;
 mod data;
 #[cfg(test)]
 pub(crate) mod fixture;
+mod html;
 mod num;
 
 pub const SITE_SCHEMA_VERSION: u32 = 1;
