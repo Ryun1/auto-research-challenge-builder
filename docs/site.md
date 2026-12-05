@@ -532,7 +532,10 @@ harness, the result (how many times cheaper and the cost per check with a
 they changed": the patch's description (its leading `Challenge:`, `Builds-on:`,
 `Model:`, `Harness:` and `Summary:` lines dropped, as the page shows them from
 the results), a list of its files, and each file as a `<details>` (open up to
-400 lines) of added, removed, hunk and header lines. Every byte of the patch
+400 lines) of added, removed, hunk and header lines. Source files come first,
+in the patch's order; compiled output (a `.hex` file, or one with a line over
+2,000 characters, such as a generated one-line program) comes after them,
+folded and labelled "compiled output, folded". Every byte of the patch
 goes in through `untrusted_plain`, one line per element; no class or id comes
 from it (a file's anchor is its position, `f0`, `f1`, …).
 
