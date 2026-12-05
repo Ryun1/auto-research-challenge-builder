@@ -70,14 +70,19 @@ pub(crate) const ID_LINE: &str = "ID=yourlogin-short-name";
 const ID_PLACEHOLDER: &str = "yourlogin-short-name";
 
 /// Said above the "Set up" block (page and brief); code in backticks.
-pub(crate) const SETUP_LEAD: &str = "`ID` is your GitHub login, a hyphen and a short name for this attempt (`alice-unrolled`, say). Change it on the first line; every other line uses it.";
+pub(crate) const SETUP_LEAD: &str = "`ID` is your GitHub login in lower case, a hyphen and a short name for this attempt (`alice-unrolled`, say). Change it on the first line; every other line uses it.";
 
 /// Said above the "After editing" block (page and brief), for challenge `slug`.
 pub(crate) fn after_lead(slug: &str) -> String {
     format!(
-        "When your edits in `work/{slug}/` are done, run these in the same shell. `cb patch` also takes `--model \"…\"` and `--harness \"…\"`, both optional: the model and the harness you used. The chain stops at the first command that fails: while `ID` is still `{ID_PLACEHOLDER}`, if `cb patch` fails, or if `cb score` does not find the patch valid (its `score.json` must say `\"status\": \"valid\"`). A failed check opens no pull request."
+        "When your edits in `work/{slug}/` are done, run these in the same shell. `cb patch` also takes `--model \"…\"` and `--harness \"…\"`, both optional: the model and the harness you used. The chain stops at the first command that fails: while `ID` is still `{ID_PLACEHOLDER}`, if `cb patch` fails, or if `cb score` does not find the patch valid (its `score.json` must say `\"status\": \"valid\"`). A failed check opens no pull request. To try again after a failed check, delete the patch it wrote (`rm \"challenges/{slug}/submissions/$ID.patch\"`), keep the same `ID`, and paste the block again."
     )
 }
+
+/// The chain's check of `cb score`'s claim: the top-level `status` of `score.json`, which
+/// `main.rs` writes with `serde_json::to_string_pretty` (two-space indent), so a nested
+/// `"status"` (in `metrics`, say) never matches.
+const VALID_CLAIM: &str = "grep -q '^  \"status\": \"valid\"' score.json";
 
 /// The shell commands that take a participant from nothing to a pull request, as two blocks:
 /// "Set up" and "After editing". Patch mode only; in-place and research challenges have none
@@ -98,14 +103,20 @@ pub(crate) fn enter_commands(c: &Value, cfg: &SiteConfig) -> Option<[Vec<String>
         setup.push(format!("gh repo fork {repo} --clone && cd {name}"));
     }
     setup.extend(cfg.setup.iter().cloned());
-    setup.extend(["git switch -c \"$ID\"".into(), format!("cb work {slug}")]);
+    // An unedited paste makes no branch named after the placeholder. `cb work` still runs:
+    // it only copies the baseline into `work/<slug>/` (ignored by git), and refuses to
+    // overwrite a non-empty one, so a second paste after editing `ID` loses nothing.
+    setup.extend([
+        format!("[ \"$ID\" != {ID_PLACEHOLDER} ] && git switch -c \"$ID\""),
+        format!("cb work {slug}"),
+    ]);
     let file = format!("\"challenges/{slug}/submissions/$ID.patch\"");
     let after = vec![
         format!(
             "[ \"$ID\" != {ID_PLACEHOLDER} ] && cb patch {slug} --id \"$ID\" --summary \"what you changed\" &&"
         ),
         format!(
-            "cb score {slug} --patch {file} && grep -q '\"status\": \"valid\"' score.json && git add {file} && git commit -m \"{slug}: $ID\" && git push -u origin \"$ID\" && gh pr create --fill"
+            "cb score {slug} --patch {file} && {VALID_CLAIM} && git add {file} && git commit -m \"{slug}: $ID\" && git push -u origin \"$ID\" && gh pr create --fill"
         ),
     ];
     Some([setup, after])
@@ -611,7 +622,10 @@ mod tests {
         // Set up: the branch is made before the working copy, and the block ends with it.
         assert_eq!(
             setup[setup.len() - 2..],
-            ["git switch -c \"$ID\"", "cb work aiken-lms"]
+            [
+                "[ \"$ID\" != yourlogin-short-name ] && git switch -c \"$ID\"",
+                "cb work aiken-lms"
+            ]
         );
         // After editing: one chain, the placeholder guard first, `gh pr create` last.
         assert_eq!(after.len(), 2, "{after:?}");
@@ -623,7 +637,7 @@ mod tests {
                 "[ \"$ID\" != yourlogin-short-name ]",
                 "cb patch aiken-lms --id \"$ID\" --summary \"what you changed\"",
                 "cb score aiken-lms --patch \"challenges/aiken-lms/submissions/$ID.patch\"",
-                "grep -q '\"status\": \"valid\"' score.json",
+                "grep -q '^  \"status\": \"valid\"' score.json",
                 "git add \"challenges/aiken-lms/submissions/$ID.patch\"",
                 "git commit -m \"aiken-lms: $ID\"",
                 "git push -u origin \"$ID\"",
@@ -637,7 +651,8 @@ mod tests {
         let lead = after_lead("aiken-lms");
         assert!(lead.contains("`--model \"…\"`") && lead.contains("`--harness \"…\"`"));
         assert!(lead.contains("A failed check opens no pull request."));
-        assert!(SETUP_LEAD.contains("`ID` is your GitHub login"));
+        assert!(lead.contains("delete the patch it wrote (`rm \"challenges/aiken-lms/submissions/$ID.patch\"`), keep the same `ID`, and paste the block again."));
+        assert!(SETUP_LEAD.contains("`ID` is your GitHub login in lower case"));
         let cb: Vec<String> = commands_of(&blocks)
             .into_iter()
             .filter(|l| l.starts_with("cb "))
@@ -766,17 +781,31 @@ mod tests {
         })
     }
 
+    /// Whether a shell this test needs is at `path`. Missing, the test says it skipped that
+    /// part, unless `CB_REQUIRE_ZSH=1` (CI), when a missing zsh fails it.
+    fn have_shell(path: &str, test: &str) -> bool {
+        if std::path::Path::new(path).exists() {
+            return true;
+        }
+        assert!(
+            !(path.ends_with("zsh") && std::env::var("CB_REQUIRE_ZSH").as_deref() == Ok("1")),
+            "CB_REQUIRE_ZSH=1 but {path} is not installed"
+        );
+        println!("{test}: {path} not found; that part was skipped");
+        false
+    }
+
     /// Each block is a script `bash -n` and `zsh -n` accept: it pastes cleanly into either.
     #[test]
     fn the_command_blocks_parse_in_bash_and_zsh() {
         for blocks in pasted_blocks() {
             for block in &blocks {
                 for shell in ["/bin/bash", "/bin/zsh"] {
-                    match syntax_ok(shell, block) {
-                        Some(r) => r.unwrap_or_else(|e| panic!("{shell} -n:\n{block}\n{e}")),
-                        None => println!(
-                            "the_command_blocks_parse_in_bash_and_zsh: {shell} not found; that half was skipped"
-                        ),
+                    if !have_shell(shell, "the_command_blocks_parse_in_bash_and_zsh") {
+                        continue;
+                    }
+                    if let Some(Err(e)) = syntax_ok(shell, block) {
+                        panic!("{shell} -n:\n{block}\n{e}");
                     }
                 }
             }
@@ -791,10 +820,10 @@ mod tests {
     #[test]
     fn the_command_blocks_paste_into_an_interactive_zsh() {
         use std::os::unix::fs::PermissionsExt;
-        if !std::path::Path::new("/bin/zsh").exists() {
-            println!(
-                "the_command_blocks_paste_into_an_interactive_zsh: /bin/zsh not found; skipped"
-            );
+        if !have_shell(
+            "/bin/zsh",
+            "the_command_blocks_paste_into_an_interactive_zsh",
+        ) {
             return;
         }
         for blocks in pasted_blocks() {
@@ -886,13 +915,18 @@ mod tests {
                     assert_eq!(lines.contains(&l), status == "valid", "{l}\n{why}");
                 }
             }
-            // With the placeholder left in, nothing after the guard runs.
+            // With the placeholder left in, both blocks pasted: no branch is made and nothing
+            // after the chain's guard runs; only the fork, setup and `cb work` lines run.
             let dir = crate::paths::scratch("brief-zsh-guard");
             let bin = dir.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
             for name in ["cb", "git", "gh", "cargo"] {
                 let f = bin.join(name);
-                std::fs::write(&f, format!("#!/bin/sh\necho {name} >> \"$CB_LOG\"\n")).unwrap();
+                std::fs::write(
+                    &f,
+                    format!("#!/bin/sh\necho {name} \"$1\" >> \"$CB_LOG\"\n"),
+                )
+                .unwrap();
                 std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             let log = dir.join("log");
@@ -909,10 +943,63 @@ mod tests {
             {
                 use std::io::Write;
                 let mut stdin = child.stdin.take().unwrap();
-                write!(stdin, "ID=yourlogin-short-name\n{}\nexit\n", blocks[1]).unwrap();
+                write!(stdin, "{}\n{}\nexit\n", blocks[0], blocks[1]).unwrap();
             }
             child.wait().unwrap();
-            assert_eq!(std::fs::read_to_string(&log).unwrap_or_default(), "");
+            let log = std::fs::read_to_string(&log).unwrap_or_default();
+            let ran: Vec<&str> = log
+                .lines()
+                .filter(|l| !["gh repo", "cargo install"].contains(l))
+                .collect();
+            assert_eq!(ran, ["cb work"], "{log}");
+        }
+    }
+
+    /// Review S30: the chain's check matches the top-level `"status": "valid"` of the claim
+    /// as `cb score` writes it (`serde_json::to_string_pretty`, main.rs), and nothing else: not
+    /// a rejected claim, and not one whose `metrics` holds a nested `"status": "valid"`.
+    #[test]
+    fn the_chain_reads_only_the_claims_top_level_status() {
+        let main = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs"),
+        )
+        .unwrap();
+        assert!(
+            main.contains("let text = serde_json::to_string_pretty(&v).unwrap();")
+                && main.contains("std::fs::write(&out, text + \"\\n\")"),
+            "cb score no longer writes score.json as this test assumes"
+        );
+        let dir = crate::paths::scratch("brief-valid-claim");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (claim, valid) in [
+            (
+                json!({"schema": 1, "slug": "s", "status": "valid", "value": 1.2,
+                    "metrics": {"m": 1.2}}),
+                true,
+            ),
+            (
+                json!({"schema": 1, "slug": "s", "status": "rejected", "reason": "verify failed"}),
+                false,
+            ),
+            (
+                json!({"schema": 1, "slug": "s", "status": "rejected", "reason": "build: x",
+                    "metrics": {"status": "valid"}, "verify": {"ok": false}}),
+                false,
+            ),
+            (
+                json!({"status": "infra_failed", "paired": {"status": "valid"}}),
+                false,
+            ),
+        ] {
+            let text = serde_json::to_string_pretty(&claim).unwrap();
+            std::fs::write(dir.join("score.json"), text.clone() + "\n").unwrap();
+            let ok = std::process::Command::new("/bin/sh")
+                .args(["-c", VALID_CLAIM])
+                .current_dir(&dir)
+                .status()
+                .unwrap()
+                .success();
+            assert_eq!(ok, valid, "{text}");
         }
     }
 

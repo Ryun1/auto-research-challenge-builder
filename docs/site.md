@@ -182,7 +182,8 @@ What each key does:
 - `public_repo`: with `repo` set and `public_repo` true, the pages link to the
   repository: the footer's Repository link, the "Open pull requests on GitHub"
   link, pull-request and commit links on submission pages, and the link to the
-  full threat model. `challenges.json` then carries `site.repo`, and the
+  full threat model. `challenges.json` then carries `site.repo` (`null` when
+  `public_repo` is false), and the
   challenge page lists the open pull requests from `state.json`. Set it to
   `false` for a private repository: the pages then make no link into it, name
   it nowhere and list none of its pull requests.
@@ -331,11 +332,15 @@ Patch mode. The commands come in two blocks, each with its own Copy button:
 default interactive zsh as it is: nothing a Copy button copies holds a `#`
 (an interactive zsh does not read it as a comment, so a trailing comment would
 leave `$ID` empty), a `<` or a `>` (redirections). Explanations are prose above
-each block. Above "Set up": `ID` is your GitHub login, a hyphen and a short
-name for this attempt; change it on the first line. Above "After editing": the
-optional `--model "…"` and `--harness "…"` flags of `cb patch`, and that the
-chain stops at the first command that fails, so a failed check opens no pull
-request.
+each block. Above "Set up": `ID` is your GitHub login in lower case, a hyphen
+and a short name for this attempt; change it on the first line. Above "After
+editing": the optional `--model "…"` and `--harness "…"` flags of `cb patch`;
+that the chain stops at the first command that fails, so a failed check opens
+no pull request; and how to try again after a failed check: delete the patch it
+wrote (`rm "challenges/<slug>/submissions/$ID.patch"`), keep the same `ID`, and
+paste the block again. (`cb patch` refuses to overwrite a patch file: "…
+already exists; delete it to write it again, or choose another --id". A new id
+would commit on the old id's branch and push to a branch that does not exist.)
 
 Set up:
 
@@ -343,27 +348,37 @@ Set up:
 ID=yourlogin-short-name
 gh repo fork <repo> --clone && cd <name>
 <the setup lines from site.toml>
-git switch -c "$ID"
+[ "$ID" != yourlogin-short-name ] && git switch -c "$ID"
 cb work <slug>
 ```
 
-The fork line is there for a public repository only.
+The fork line is there for a public repository only. An unedited paste makes
+no branch named after the placeholder; `cb work` still runs, which is harmless:
+it only copies the baseline into `work/<slug>/` (which git ignores) and refuses
+to overwrite a non-empty one, so pasting again after editing `ID` loses
+nothing.
 
 After editing:
 
 ```sh
 [ "$ID" != yourlogin-short-name ] && cb patch <slug> --id "$ID" --summary "what you changed" &&
-cb score <slug> --patch "challenges/<slug>/submissions/$ID.patch" && grep -q '"status": "valid"' score.json && git add "challenges/<slug>/submissions/$ID.patch" && git commit -m "<slug>: $ID" && git push -u origin "$ID" && gh pr create --fill
+cb score <slug> --patch "challenges/<slug>/submissions/$ID.patch" && grep -q '^  "status": "valid"' score.json && git add "challenges/<slug>/submissions/$ID.patch" && git commit -m "<slug>: $ID" && git push -u origin "$ID" && gh pr create --fill
 ```
 
 The chain refuses to run while `ID` is still the placeholder. `cb score`
 exits 0 for a patch that does not verify (its claim says `rejected`), so the
-chain goes on only when `score.json` says `"status": "valid"`.
+chain goes on only when `score.json` says `"status": "valid"` at its top level.
+`cb score` writes it with `serde_json::to_string_pretty` (two-space indent), so
+the pattern `^  "status"` matches the top-level key and never a nested one (a
+`"status"` inside `metrics`); a test runs the real serialisation of valid,
+rejected and nested cases through the same command.
 
 Tests run both blocks through `bash -n` and `zsh -n`, and paste them into
 `zsh -f -i` with stub `cb`, `git` and `gh` that log their arguments: the id
 reaches every command, and a rejected patch stops the chain before `git add`.
-Where zsh is not installed those halves print that they were skipped. Under
+Where zsh is not installed those halves print that they were skipped, unless
+`CB_REQUIRE_ZSH=1` is set: then a missing zsh fails them. CI installs `zsh` and
+sets `CB_REQUIRE_ZSH=1` on its `cargo test` step. Under
 the commands, the steps taken from `SUBMITTING.md` are headed "What the
 commands do".
 
@@ -612,7 +627,8 @@ From the repository, written by the maintainer:
   published;
 - `context.toml` as parsed, and `THREAT_MODEL.md`'s sections and bullets (at
   most 8 of each, 600 characters a bullet);
-- `site.toml`.
+- `site.toml`, except that `repo` is left out of `challenges.json` (`site.repo`
+  is `null`) when `public_repo` is false.
 
 From the Site workflow, `state.json`: `generated_at` and `pulls`, the
 repository's open pull requests, each with its number, title, author's login,

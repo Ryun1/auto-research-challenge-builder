@@ -309,7 +309,7 @@ pub(crate) fn ratio_needed(maximise: bool, bips: u64) -> String {
     let t = if t == 1.0 {
         "1".to_string()
     } else {
-        format!("{t:.4}")
+        minus(&format!("{t:.4}"))
     };
     match (maximise, strict) {
         (true, false) => format!("at least {t}×"),
@@ -711,6 +711,7 @@ mod tests {
         assert_eq!(ratio_needed(false, 100), "at most 0.9900×");
         assert_eq!(ratio_needed(true, 0), "more than 1×");
         assert_eq!(ratio_needed(true, 10_001), "at least 2.0001×");
+        assert_eq!(ratio_needed(false, 10_001), "at most −0.0001×");
         // "Minimum step" says what the bar says (Review S29 D7).
         let step = |rec: f64| {
             let bar = bar_for(true, rec, 100).unwrap();

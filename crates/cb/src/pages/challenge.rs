@@ -1984,7 +1984,7 @@ mod tests {
         assert!(
             p.contains("<h3>Set up</h3><p><code>ID</code> is your GitHub login")
                 && p.contains("<pre class=\"cmds\" tabindex=\"0\"><code id=\"enter-setup\">ID=yourlogin-short-name\ngh repo fork ")
-                && p.contains("scripts/get-cb.sh\nexport PATH=&quot;$PWD/bin:$PATH&quot;\ngit switch -c &quot;$ID&quot;\ncb work aiken-lms</code></pre><button type=\"button\" class=\"copy\" data-copy=\"enter-setup\" hidden=\"\">Copy set-up commands</button><h3>After editing</h3>"),
+                && p.contains("scripts/get-cb.sh\nexport PATH=&quot;$PWD/bin:$PATH&quot;\n[ &quot;$ID&quot; != yourlogin-short-name ] &amp;&amp; git switch -c &quot;$ID&quot;\ncb work aiken-lms</code></pre><button type=\"button\" class=\"copy\" data-copy=\"enter-setup\" hidden=\"\">Copy set-up commands</button><h3>After editing</h3>"),
             "{p}"
         );
         assert!(p.contains("<code id=\"enter-after\">[ &quot;$ID&quot; != yourlogin-short-name ] &amp;&amp; cb patch aiken-lms --id &quot;$ID&quot;"));

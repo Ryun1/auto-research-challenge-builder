@@ -2783,9 +2783,22 @@ mod tests {
         // Without a script the research page still has its taxonomy and deferred contracts.
         let coin = std::fs::read_to_string(out2.join("coin-select/index.html")).unwrap();
         assert!(coin.contains("<section id=\"taxonomy\"><h2>Taxonomy</h2>"));
-        assert!(coin.contains(
-            "<code><bdi>largest-first</bdi></code> <span class=\"tax-count\">4 submissions</span>"
-        ));
+        // Live data that grows: the count is well-formed, never an exact number.
+        let head = "<code><bdi>largest-first</bdi></code> <span class=\"tax-count\">";
+        let count = &coin[coin.find(head).expect(head) + head.len()..];
+        let count = &count[..count.find("</span>").unwrap()];
+        let (n, word) = count.split_once(' ').unwrap();
+        assert!(
+            n.parse::<u64>().is_ok_and(|n| n >= 1)
+                && !n.starts_with('0')
+                && word
+                    == if n == "1" {
+                        "submission"
+                    } else {
+                        "submissions"
+                    },
+            "{count}"
+        );
         assert!(coin.contains("<dt>Deferred contracts</dt><dd><ul class=\"deferred\"><li><code>wallet-multiasset@0</code> — admits when: "));
         let _ = std::fs::remove_dir_all(&out);
         let _ = std::fs::remove_dir_all(&out2);
