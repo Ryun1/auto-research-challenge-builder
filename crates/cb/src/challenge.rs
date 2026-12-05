@@ -305,6 +305,19 @@ impl Spec {
                 if s.max_tree_bytes == 0 {
                     return Err("submissions.max_tree_bytes must be > 0".into());
                 }
+                // Fail closed until the patch gate enforces these source policies.
+                let policy = if c.kit.as_deref() == Some("rust") {
+                    Some(("kit = \"rust\"", "Rust"))
+                } else if self.rust.is_some() {
+                    Some(("[rust]", "Rust"))
+                } else if self.haskell.is_some() {
+                    Some(("[haskell]", "Haskell"))
+                } else {
+                    None
+                };
+                if let Some((what, lang)) = policy {
+                    return Err(no_policy_in_patch_mode(what, lang));
+                }
             }
         }
         match (c.family.as_str(), &self.perf, &self.commands.build) {
@@ -352,6 +365,11 @@ impl Spec {
         }
         Ok(())
     }
+}
+
+/// Why `[submissions]` refuses `what` (a source-policy section or kit for `lang`).
+pub(crate) fn no_policy_in_patch_mode(what: &str, lang: &str) -> String {
+    format!("[submissions] cannot be combined with {what}: the patch gate does not enforce the {lang} source policy on patches yet")
 }
 
 /// Reads only `[challenge].type` (default `"simple"`).
@@ -739,5 +757,29 @@ min_improvement_bips = 100
         assert!(Spec::parse(&neither)
             .unwrap_err()
             .contains("[paths] or [submissions]"));
+    }
+
+    /// The patch gate runs no source policy, so patch mode refuses the sections that need one.
+    #[test]
+    fn patch_mode_refuses_source_policy_kits() {
+        assert!(Spec::parse(PATCH_SPEC).is_ok());
+        let with = |extra: &str| PATCH_SPEC.replace("[commands]", &format!("{extra}\n[commands]"));
+        let cases = [
+            (with("[rust]\nallow = []"), "[rust]", "Rust"),
+            (with("[haskell]\nsrc = [\"src\"]"), "[haskell]", "Haskell"),
+            (
+                PATCH_SPEC.replace("runner = ", "kit = \"rust\"\nrunner = "),
+                "kit = \"rust\"",
+                "Rust",
+            ),
+        ];
+        for (text, what, lang) in cases {
+            let e = Spec::parse(&text).unwrap_err();
+            assert!(
+                e.contains(&format!("[submissions] cannot be combined with {what}"))
+                    && e.contains(&format!("{lang} source policy")),
+                "{what}: {e}"
+            );
+        }
     }
 }

@@ -703,50 +703,61 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
         Err(e) => r.push("path policy", Status::Fail, e),
     }
 
-    // Rust kit: the baseline must pass the token policy it imposes.
-    if let Some(rust) = &spec.rust {
-        match crate::rustpolicy::check_dir(&dir.join("baseline"), &rust.allow) {
-            Ok(()) => r.push(
-                "rust policy",
-                Status::Pass,
-                format!("baseline clean; allowed: {:?}", rust.allow),
-            ),
-            Err(e) => r.push("rust policy", Status::Fail, e.join("; ")),
-        }
-    }
-    // Haskell: the baseline passes its own policy, and so does every broken
-    // variant (else the gate would refuse it before the verifier sees it).
-    if let Some(hs) = &spec.haskell {
-        let base = dir.join("baseline");
-        let mut errs: Vec<String> = crate::haskellpolicy::check(&base, &base, &hs.src)
-            .err()
-            .unwrap_or_default();
-        // Patch mode: the gate does not run this policy on submissions.
-        let variants = if patch_mode {
-            Vec::new()
-        } else {
-            broken_variants(dir, false)
-        };
-        for name in variants {
-            let ws = workspace(
-                dir,
-                editable,
-                &[base.clone(), dir.join("preflight/broken").join(&name)],
-                &format!("hs-{name}"),
-            )?;
-            if let Err(e) = crate::haskellpolicy::check(&base, &ws.join(editable), &hs.src) {
-                errs.extend(e.into_iter().map(|e| format!("broken/{name}: {e}")));
+    // Source policies are in-place only: the patch gate enforces neither, and
+    // `Spec` refuses them with [submissions]. Should one get through, fail.
+    if patch_mode {
+        for (section, lang, on) in [
+            ("[rust]", "Rust", spec.rust.is_some()),
+            ("[haskell]", "Haskell", spec.haskell.is_some()),
+        ] {
+            if on {
+                r.push(
+                    &format!("{} policy", lang.to_lowercase()),
+                    Status::Fail,
+                    crate::challenge::no_policy_in_patch_mode(section, lang),
+                );
             }
-            let _ = std::fs::remove_dir_all(&ws);
         }
-        if errs.is_empty() {
-            r.push(
-                "haskell policy",
-                Status::Pass,
-                "baseline and broken variants clean",
-            );
-        } else {
-            r.push("haskell policy", Status::Fail, errs.join("; "));
+    } else {
+        // Rust kit: the baseline must pass the token policy it imposes.
+        if let Some(rust) = &spec.rust {
+            match crate::rustpolicy::check_dir(&dir.join("baseline"), &rust.allow) {
+                Ok(()) => r.push(
+                    "rust policy",
+                    Status::Pass,
+                    format!("baseline clean; allowed: {:?}", rust.allow),
+                ),
+                Err(e) => r.push("rust policy", Status::Fail, e.join("; ")),
+            }
+        }
+        // Haskell: the baseline passes its own policy, and so does every broken
+        // variant (else the gate would refuse it before the verifier sees it).
+        if let Some(hs) = &spec.haskell {
+            let base = dir.join("baseline");
+            let mut errs: Vec<String> = crate::haskellpolicy::check(&base, &base, &hs.src)
+                .err()
+                .unwrap_or_default();
+            for name in broken_variants(dir, false) {
+                let ws = workspace(
+                    dir,
+                    editable,
+                    &[base.clone(), dir.join("preflight/broken").join(&name)],
+                    &format!("hs-{name}"),
+                )?;
+                if let Err(e) = crate::haskellpolicy::check(&base, &ws.join(editable), &hs.src) {
+                    errs.extend(e.into_iter().map(|e| format!("broken/{name}: {e}")));
+                }
+                let _ = std::fs::remove_dir_all(&ws);
+            }
+            if errs.is_empty() {
+                r.push(
+                    "haskell policy",
+                    Status::Pass,
+                    "baseline and broken variants clean",
+                );
+            } else {
+                r.push("haskell policy", Status::Fail, errs.join("; "));
+            }
         }
     }
     let size = tree_bytes(&dir.join("baseline"));
@@ -928,10 +939,11 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
     // Deliberately broken candidates must build and then fail verify.
     // Patch mode: each must also be a valid submission, else it tests the gate.
     for name in &broken_variants(dir, patch_mode) {
+        let label = format!("broken: {}", crate::pipeline::esc(name));
         let (layers, tree) = match broken_layers(dir, &spec, name) {
             Ok(l) => l,
             Err(e) => {
-                r.push(&format!("broken: {name}"), Status::Fail, e);
+                r.push(&label, Status::Fail, e);
                 continue;
             }
         };
@@ -966,7 +978,7 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
             ),
             (None, false) => (Status::Pass, "rejected".to_string()),
         };
-        r.push(&format!("broken: {name}"), status, detail);
+        r.push(&label, status, detail);
         let _ = std::fs::remove_dir_all(&ws);
     }
 
@@ -1199,9 +1211,10 @@ mod tests {
     /// The toy as a patch-mode challenge: `[submissions]` over `baseline/`, no
     /// `candidate/`, and broken patches setting the answer to 41, 4 and 0.
     fn patch_toy() -> PathBuf {
-        let tag = crate::paths::scratch("x");
-        let tag = tag.file_name().unwrap().to_string_lossy();
-        let dir = toy_in(&format!("-patch{tag}"), "resource", false);
+        // Tests run in parallel and change their toy: one directory per call.
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = toy_in(&format!("-patch{n}"), "resource", false);
         let toml = std::fs::read_to_string(dir.join("challenge.toml")).unwrap();
         let (head, rest) = toml.split_once("[paths]").unwrap();
         let (_, tail) = rest.split_once("[commands]").unwrap();
@@ -1290,6 +1303,27 @@ mod tests {
             "{d}"
         );
         assert_eq!(status(&r, "broken: off-by-one"), Status::Pass);
+    }
+
+    /// A patch that deletes a file: its workspace is the patched tree alone, not
+    /// that tree over `baseline/`, so the file stays deleted and verify refuses it.
+    #[test]
+    fn a_broken_patch_that_deletes_a_file_is_run_without_it() {
+        let dir = patch_toy();
+        std::fs::write(
+            dir.join("preflight/broken/gone.patch"),
+            "Challenge: toy\nSummary: no answer\n\ndiff --git a/answer b/answer\ndeleted file mode 100644\n--- a/answer\n+++ /dev/null\n@@ -1 +0,0 @@\n-42\n",
+        )
+        .unwrap();
+        let spec = Spec::load(&dir).unwrap();
+        let (layers, tree) = broken_layers(&dir, &spec, "gone").unwrap();
+        let ws = workspace(&dir, "candidate", &layers, "gone-test").unwrap();
+        assert!(ws.join("candidate").is_dir());
+        assert!(!ws.join("candidate/answer").exists());
+        let _ = std::fs::remove_dir_all(ws);
+        let _ = std::fs::remove_dir_all(tree.unwrap());
+        let r = run_all(&dir).unwrap();
+        assert_eq!(status(&r, "broken: gone"), Status::Pass, "{}", render(&r));
     }
 
     /// Extra variants in patch mode are `*.patch` files; other files are not variants.

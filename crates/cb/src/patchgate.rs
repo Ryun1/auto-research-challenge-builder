@@ -563,6 +563,33 @@ min_improvement_bips = 0
         assert!(!out.exists());
     }
 
+    /// A source-policy section makes the patch-mode spec invalid: the gate refuses
+    /// at the spec and reaches neither the patch nor the in-place checks.
+    #[test]
+    fn a_patch_mode_challenge_with_a_source_policy_is_refused() {
+        let dir = patch_repo();
+        let toml = dir.join("challenges/toy/challenge.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        std::fs::write(
+            &toml,
+            text.replace("[commands]", "[haskell]\nsrc = [\"src\"]\n[commands]"),
+        )
+        .unwrap();
+        sh(&dir, "git commit -qam haskell");
+        let h = pr(&dir, &[("challenges/toy/submissions/bob-lower.patch", P40)]);
+        let out = paths::scratch("pg");
+        let g = pipeline::gate_as(&dir, "challenges", "main", &h, &out, Some("Bob"));
+        assert!(
+            g.errors
+                .iter()
+                .any(|e| e.contains("[submissions] cannot be combined with [haskell]")),
+            "{:?}",
+            g.errors
+        );
+        assert_eq!(g.mode, None);
+        assert!(!out.exists());
+    }
+
     /// A file name that would start a GitHub workflow command on its own log line.
     pub(crate) const HOSTILE: &str = "x\n::set-output name=slug::pwn";
 
