@@ -171,7 +171,10 @@ Each step prints `✓ <step>`; the steps, in order:
    fork --clone` sets), otherwise `origin`, fetched with `git fetch <remote>
    main` when needed.
 4. **A new attempt.** When `--id` differs from the current branch, it runs
-   `git switch -c <id> <remote>/main`. `work/` carries over.
+   `git switch -c <id> <remote>/main`. `work/` carries over. First it deletes
+   the old branch's own `submissions/<branch>.patch` if that is uncommitted
+   (left by `--no-pr` or a refusal): it would follow as an untracked file and
+   refuse the same tree as a duplicate.
 5. **Used id.** If `submissions/<id>.patch` is committed, the id is used: it
    says to pass `--id <login>-<new-name>`. An uncommitted one, left by an
    earlier run, is deleted.

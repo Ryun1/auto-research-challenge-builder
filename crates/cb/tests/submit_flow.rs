@@ -250,9 +250,7 @@ fn submit_refuses_an_invalid_score_and_commits_nothing() {
     assert_eq!(f.head(), before);
     assert!(f.repo.join(PATCH_X).is_file()); // kept, uncommitted
     assert!(!f.gh_log().contains("pr create"));
-    // A refusal after `--id` switched branches says so and how to go back. (A different
-    // edit: the same tree would be refused as identical to the leftover alice-x.patch.)
-    f.edit("150\n");
+    // A refusal after `--id` switched branches says so and how to go back.
     let err = f.refused(&["submit", "toy", "--summary", "s", "--id", "alice-y"]);
     assert!(err.contains(reason), "{err}");
     assert!(
@@ -294,6 +292,25 @@ fn submit_with_a_new_id_branches_from_upstream_main() {
         "A\tchallenges/toy/submissions/alice-y.patch"
     );
     assert_eq!(f.git(&["rev-list", "--count", "upstream/main..HEAD"]), "1");
+}
+
+/// A `--no-pr` run leaves alice-x.patch uncommitted; a new attempt with the same edit is not
+/// refused as a duplicate of it, because the switch to the new branch removes it first.
+#[test]
+fn submit_new_id_after_no_pr_with_the_same_edit() {
+    let _serial = serial();
+    let f = Flow::new();
+    f.edit("42\n");
+    f.ok(&["submit", "toy", "--summary", "s", "--no-pr"]);
+    assert!(f.repo.join(PATCH_X).is_file());
+    let out = f.ok(&["submit", "toy", "--summary", "s", "--id", "alice-y"]);
+    assert!(out.contains("removed the uncommitted"), "{out}");
+    assert!(!f.repo.join(PATCH_X).exists());
+    assert_eq!(f.git(&["branch", "--show-current"]), "alice-y");
+    assert_eq!(
+        f.git(&["show", "--name-status", "--format=", "HEAD"]),
+        "A\tchallenges/toy/submissions/alice-y.patch"
+    );
 }
 
 #[test]

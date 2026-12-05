@@ -141,6 +141,24 @@ pub fn submit(repo: &Path, root: &Path, slug: &str, a: &SubmitArgs) -> Result<()
     let switched = id != branch;
     if switched {
         fetch()?;
+        // The old branch's own patch, if uncommitted (left by --no-pr or a refusal), is
+        // untracked and would follow to the new branch, where `cb patch` would count it as
+        // landed and refuse the same tree as a duplicate. A committed one stays with its branch.
+        if patch::is_id(&branch) {
+            let old = root_rel
+                .join(slug)
+                .join("submissions")
+                .join(format!("{branch}.patch"));
+            let old_str = old.to_string_lossy().into_owned();
+            let committed = git(&repo, &["cat-file", "-e", &format!("HEAD:{old_str}")]).is_ok();
+            let file = repo.join(&old);
+            if !committed && std::fs::symlink_metadata(&file).is_ok() {
+                std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+                step(&format!(
+                    "removed the uncommitted {old_str} of branch {branch}"
+                ));
+            }
+        }
         git(&repo, &["switch", "-q", "-c", id, &upstream_main])?;
         step(&format!("switched to new branch {id} from {upstream_main}"));
     }
