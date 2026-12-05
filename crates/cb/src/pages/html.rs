@@ -20,10 +20,12 @@
 //!     values are escaped and double-quoted.
 //!   - [`a`] / [`a_attrs`], [`script`], [`link`], [`blank_icon`]: the only elements that carry
 //!     a URL, each taking an [`Href`] of the kind it needs.
-//!   - [`accent_style`] (the one `<style>`: numbers in, fixed CSS around them) and
-//!     [`json_script`] (the one inline `<script>`, JSON data with `<`, `>`, `&` escaped).
-//!     Any other data a script needs goes in `data-*` attributes through `el`; never an inline
-//!     script, never an inline `style=`.
+//!   - [`csp_meta`] (the page's Content-Security-Policy, one fixed string) and
+//!     [`json_script`] (the one inline `<script>`, JSON data with `<`, `>`, `&` escaped, of a
+//!     type no browser runs). Any other data a script needs goes in `data-*` attributes
+//!     through `el`; never an inline script, a `<style>` or an inline `style=`, which the
+//!     policy would refuse anyway. The accent colours are a generated style sheet,
+//!     [`accent_css`] (numbers in, fixed CSS around them), linked like `style.css`.
 //! - [`Href`] is a URL that passed an allowlist and remembers its kind: an `asset` (a file
 //!   `cb` ships under `assets/`, named in its source), a relative `internal` path of
 //!   `[a-z0-9._/-]`, a GitHub pull request, commit, user, blob or `site.toml` link, a page
@@ -734,15 +736,42 @@ pub(crate) fn blank_icon() -> Html {
     Html("<link rel=\"icon\" href=\"data:,\">".to_string())
 }
 
-/// The accent colours as the page's one `<style>`: three numbers each, in fixed CSS.
-pub(crate) fn accent_style(light: Rgb, dark: Rgb) -> Html {
+/// The Content-Security-Policy every page carries (Ruling S19), the run-time backstop to the
+/// build-time script scan. Each directive, and why:
+/// - `default-src 'none'`: nothing loads unless a directive below allows it.
+/// - `script-src 'self'`: the site's own `assets/*.js`; no inline script runs and nothing is
+///   evaluated from a string (the JSON data block is `application/json`, never run).
+/// - `style-src 'self'`: `style.css` and the generated `accent.css`; no `<style>`, no `style=`.
+/// - `img-src 'self' data:`: the blank favicon is `data:,` (charts are inline SVG markup).
+/// - `font-src 'self'`: Instrument Sans, `assets/instrument-sans.woff2`.
+/// - `connect-src 'self'`: `state.json` and `diffs/…`, fetched from this site.
+/// - `base-uri 'none'`, `form-action 'none'`: no `<base>` can move relative links, and no form
+///   (the attempts filter is one) can submit anywhere.
+///
+/// It does not stop navigation: a script that could run could still send the page elsewhere,
+/// which is what the scan and the scripts' own checks are for.
+pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+     img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; \
+     form-action 'none'";
+
+/// `<meta http-equiv="Content-Security-Policy" content="…">` with [`CSP`]: fixed text, the
+/// first thing after the charset in every page's `<head>`.
+pub(crate) fn csp_meta() -> Html {
+    Html(format!(
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">"
+    ))
+}
+
+/// The accent colours as `assets/accent.css`: three numbers each, in fixed CSS. Linked after
+/// `style.css`, so it overrides the style sheet's default accent.
+pub(crate) fn accent_css(light: Rgb, dark: Rgb) -> String {
     let hex = |Rgb([r, g, b]): Rgb| format!("#{r:02x}{g:02x}{b:02x}");
     let (l, d) = (hex(light), hex(dark));
-    Html(format!(
-        "<style>:root{{--accent:{l}}}\
-         @media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{--accent:{d}}}}}\
-         :root[data-theme=dark]{{--accent:{d}}}</style>"
-    ))
+    format!(
+        ":root{{--accent:{l}}}\n\
+         @media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{--accent:{d}}}}}\n\
+         :root[data-theme=dark]{{--accent:{d}}}\n"
+    )
 }
 
 /// Data for the page's scripts, as `<script id="…" type="application/json">`, with `<`, `>`
@@ -1576,10 +1605,16 @@ mod tests {
     fn style_and_script_data_come_from_typed_builders() {
         let accent = |s: &str| Rgb::parse(s).unwrap();
         assert_eq!(
-            accent_style(accent("#5b3fd1"), accent("#B4A6FF")).as_str(),
-            "<style>:root{--accent:#5b3fd1}\
-             @media (prefers-color-scheme: dark){:root:not([data-theme=light]){--accent:#b4a6ff}}\
-             :root[data-theme=dark]{--accent:#b4a6ff}</style>"
+            accent_css(accent("#5b3fd1"), accent("#B4A6FF")),
+            ":root{--accent:#5b3fd1}\n\
+             @media (prefers-color-scheme: dark){:root:not([data-theme=light]){--accent:#b4a6ff}}\n\
+             :root[data-theme=dark]{--accent:#b4a6ff}\n"
+        );
+        assert_eq!(
+            csp_meta().as_str(),
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
+             script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; \
+             connect-src 'self'; base-uri 'none'; form-action 'none'\">"
         );
         let cfg = crate::pages::config::SiteConfig::default();
         let (l, d) = cfg.accents();

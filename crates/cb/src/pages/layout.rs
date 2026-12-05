@@ -11,7 +11,7 @@
 
 use super::config::SiteConfig;
 use super::html::{
-    a, a_attrs, accent_style, blank_icon, el, json_script, link, lit, script, text, untrusted,
+    a, a_attrs, blank_icon, csp_meta, el, json_script, link, lit, script, text, untrusted,
     untrusted_plain, Href, Html, LinkRel, Mime, Repo,
 };
 use serde_json::Value;
@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 
 /// The asset files every page loads (`404.html` the style sheet only, absolutely).
 const STYLESHEET: &str = "assets/style.css";
+/// The site's accent colours, written by `pages::write` from `site.toml`; after `style.css`.
+pub(crate) const ACCENT: &str = "assets/accent.css";
 const FONT: &str = "assets/instrument-sans.woff2";
 /// The scripts every page (but `404.html`) loads, in this order.
 const LIB_JS: &str = "assets/lib.js";
@@ -61,12 +63,13 @@ fn head(cfg: &SiteConfig, title: &str, description: &str, extra: Html) -> Html {
     } else {
         description
     };
-    let (light, dark) = cfg.accents();
     el(
         "head",
         &[],
         Html::concat([
             meta(&[("charset", "utf-8")]),
+            // First after the charset, so it governs everything the head loads.
+            csp_meta(),
             meta(&[
                 ("name", "viewport"),
                 ("content", "width=device-width, initial-scale=1"),
@@ -76,7 +79,6 @@ fn head(cfg: &SiteConfig, title: &str, description: &str, extra: Html) -> Html {
             el("title", &[], t),
             blank_icon(),
             extra,
-            accent_style(light, dark),
         ]),
     )
 }
@@ -195,6 +197,7 @@ pub(crate) fn page(shell: &Shell, main: Html) -> String {
     let mut extra = Html::concat([
         link(LinkRel::FontPreload, &Href::asset(FONT, d)),
         link(LinkRel::Stylesheet, &Href::asset(STYLESHEET, d)),
+        link(LinkRel::Stylesheet, &Href::asset(ACCENT, d)),
     ]);
     for (mime, h) in &shell.alternates {
         extra.push(link(LinkRel::Alternate(*mime), h));
@@ -237,8 +240,10 @@ pub(crate) fn not_found(cfg: &SiteConfig, base_url: &str, generated_at: &str) ->
         .collect();
     let mut extra = Html::default();
     // Served at any depth: the style sheet is linked absolutely (its font is relative to it).
-    if let Some(css) = Href::absolute_asset(base_url, STYLESHEET) {
-        extra.push(link(LinkRel::Stylesheet, &css));
+    for sheet in [STYLESHEET, ACCENT] {
+        if let Some(css) = Href::absolute_asset(base_url, sheet) {
+            extra.push(link(LinkRel::Stylesheet, &css));
+        }
     }
     for (mime, h) in &alternates {
         extra.push(link(LinkRel::Alternate(*mime), h));
@@ -689,6 +694,7 @@ mod tests {
         let hub = std::fs::read_to_string(out.join("index.html")).unwrap();
         assert!(hub.contains("ledger-cbor/index.html") && hub.contains("coin-select/index.html"));
         assert_eq!(check_links(&out, base), Vec::<String>::new());
+        assert_eq!(policy_problems(&out), Vec::<String>::new());
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
         // the builder's site.toml: no links into its private repo
         assert!(!hub.contains("href=\"https://github.com/Ryun1/auto-research-challenge-builder"));
@@ -842,9 +848,60 @@ mod tests {
         assert_eq!(back["t"], "</script><img src=x onerror=alert(1)>&");
     }
 
+    /// What the Content-Security-Policy and the no-inline rule require of every page under
+    /// `out`: exactly one policy meta, with exactly [`super::super::html::CSP`], right after the
+    /// charset; no `<style`, no `style=` or `on…=` attribute, no `javascript:` in a tag; and
+    /// every `<script>` either a file (`src`) or the JSON data block.
+    fn policy_problems(out: &Path) -> Vec<String> {
+        let meta = format!(
+            "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{}\">",
+            super::super::html::CSP
+        );
+        let mut bad = Vec::new();
+        for f in walk_html(out) {
+            let t = std::fs::read_to_string(&f).unwrap();
+            let name = f.display().to_string();
+            let lower = t.to_ascii_lowercase();
+            if t.matches("Content-Security-Policy").count() != 1 || !t.contains(&meta) {
+                bad.push(format!("{name}: not exactly one policy, after the charset"));
+            }
+            if lower.contains("<style") {
+                bad.push(format!("{name}: a <style>"));
+            }
+            for (i, _) in lower.match_indices("<script") {
+                let rest = &t[i..];
+                if !rest.starts_with("<script src=\"")
+                    && !rest.starts_with("<script id=\"site-data\" type=\"application/json\">")
+                {
+                    bad.push(format!(
+                        "{name}: an inline script {}",
+                        &rest[..rest.len().min(40)]
+                    ));
+                }
+            }
+            // Attributes: ` style=`, ` on<letters>=` or `javascript:` inside a tag (escaped
+            // text such as a summary's `&lt;img src=x onerror=…&gt;` is not one).
+            let in_tag = |i: usize| t[..i].rfind('<') > t[..i].rfind('>');
+            for (i, _) in lower.match_indices(" on") {
+                let rest = &t[i + 3..];
+                let n = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+                if in_tag(i) && n > 0 && rest[n..].starts_with('=') {
+                    bad.push(format!("{name}: on{}=", &rest[..n]));
+                }
+            }
+            for word in [" style=", "javascript:"] {
+                if lower.match_indices(word).any(|(i, _)| in_tag(i)) {
+                    bad.push(format!("{name}: {word} in a tag"));
+                }
+            }
+        }
+        bad
+    }
+
     #[test]
-    fn the_shell_has_every_landmark_and_no_third_party_request() {
-        let (out, _) = fixture_site("shell");
+    fn every_page_carries_the_policy_and_nothing_inline() {
+        let (out, _) = fixture_site("policy");
+        assert_eq!(policy_problems(&out), Vec::<String>::new());
         for f in walk_html(&out) {
             let t = std::fs::read_to_string(&f).unwrap();
             let name = f.display().to_string();
@@ -862,21 +919,6 @@ mod tests {
                 "<footer",
             ] {
                 assert!(t.contains(need), "{name}: {need}");
-            }
-            assert!(!t.contains(" style="), "{name}");
-            // No event handler attribute: ` on<letters>=` inside a tag (escaped text such as a
-            // submission summary's `&lt;img src=x onerror=…&gt;` is not one).
-            for (i, _) in t.match_indices(" on") {
-                if t[..i].rfind('<') < t[..i].rfind('>') {
-                    continue;
-                }
-                let rest = &t[i + 3..];
-                let n = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
-                assert!(
-                    n == 0 || !rest[n..].starts_with('='),
-                    "{name}: {}",
-                    &rest[..n]
-                );
             }
             for (i, _) in t.match_indices("://") {
                 let from = t[..i].rfind('"').unwrap();
@@ -909,8 +951,14 @@ mod tests {
     #[test]
     fn the_accent_comes_from_site_toml() {
         let (out, _) = fixture_site("accent");
+        let css = std::fs::read_to_string(out.join("assets/accent.css")).unwrap();
+        assert!(css.contains(":root{--accent:#5b3fd1}") && css.contains("--accent:#b4a6ff"));
+        assert!(css.len() <= 256, "accent.css {}", css.len());
         let hub = std::fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(hub.contains(":root{--accent:#5b3fd1}") && hub.contains("--accent:#b4a6ff"));
+        let style = hub.find("href=\"assets/style.css\"").unwrap();
+        assert!(hub
+            .find("href=\"assets/accent.css\"")
+            .is_some_and(|a| a > style));
     }
 
     #[test]

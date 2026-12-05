@@ -888,6 +888,9 @@ pub fn write(
     w("assets/research.js", RESEARCH)?;
     w("assets/lib.js", LIB)?;
     w("assets/enhance.js", ENHANCE)?;
+    // The accent colours from site.toml, as a style sheet: the pages carry no <style>.
+    let (light, dark) = cfg.accents();
+    w(layout::ACCENT, &html::accent_css(light, dark))?;
     // Shipped until the site was split into pages; an old copy must not linger.
     let _ = std::fs::remove_file(out.join("assets/app.js"));
     // Rewritten whole each build: a diff whose row left the page goes too.
@@ -1159,7 +1162,7 @@ mod tests {
         // The system-dark block holds the same values as the explicit dark one.
         let sys = css_vars(STYLE, ":root:not([data-theme=light]) {");
         assert_eq!(sys, css_vars(STYLE, ":root[data-theme=dark] {"));
-        // The accents the page's own <style> sets by default are the style sheet's.
+        // The accents accent.css sets by default are the style sheet's.
         let (l, d) = config::DEFAULT_ACCENT;
         assert!(css_vars(STYLE, ":root {")["--accent"].eq_ignore_ascii_case(l));
         assert!(sys["--accent"].eq_ignore_ascii_case(d));
