@@ -21,8 +21,9 @@ cb feed --root challenges --out <dir> --base-url <url> --at <UTC time>
 is where `<dir>` is served. It must be an `http://` or `https://` URL with a
 host, and no credentials, query, fragment, whitespace, invisible or control
 characters, `"`, `<`, `>`, `\` or backtick; `cb feed` fails before writing
-anything when it is not. `--at` is the time the site says it was generated. Rendering reads no clock, so the same repository and
-`--at` give the same files.
+anything when it is not. `--at` is the time the site says it was generated.
+Rendering reads no clock, so the same repository and `--at` give the same
+files.
 
 For the test fixture (one patch-mode challenge, `aiken-lms`), the output is:
 
@@ -75,11 +76,16 @@ The rules behind that tree:
 - **Diffs.** `diffs/<slug>/<key>.patch`.
   - In place: the change a promoted or record-claiming commit made to the
     editable paths, from the git history the site is built in. A commit that is
-    not in that history gets no diff.
+    not in that history gets no diff. A record claim at the pull request
+    (`valid_claim_better`) is the PR's head commit, which may never land: the
+    Site workflow fetches every pull request's head from GitHub before
+    building, so in place the site re-hosts the changes of pull requests that
+    never landed (see "What is public").
   - Patch mode: only the submission's patch file as it is in the tree being
     built, `submissions/<id>.patch` (UTF-8), and only for an entry whose
     recorded `patch_sha` is that file's git blob id (an entry that records none
-    takes the file). Nothing is read from git's object store: a patch that never
+    takes the file of that id: see "What is public"). Nothing is read from
+    git's object store: a patch that never
     landed, or that landed and was later removed (a rejected patch is deleted
     from `main`), has no diff file, no `diff` path in `challenges.json` and no
     diff on its page, even when its blob is still in the repository. Its
@@ -286,12 +292,13 @@ Which attempts become dots and ticks depends on the mode:
   submission id, so the chart draws one dot per submission that never became the
   record: its newest scored value (`valid_claim_better` or
   `valid_not_promoted`). For a patch with no scored run on main, that value is
-  its claim at the pull request, and the dot's tooltip says so: "Rejected on
-  main: 1.3601 (claim, not measured on main), …", as the lineage marks a claim
-  `(claim)`. The tooltip names the outcome from the decision on main when there
-  is one. When any dot is a claim, the chart's description (and the sentence
-  under it) ends "A dot marked (claim) is a value claimed at the pull request,
-  not measured on main." Ticks are failed checks at the pull request.
+  its claim at the pull request. A value claimed at the pull request and not
+  measured on main is drawn as a dashed hollow dot; its label ends "(claim, not
+  measured on main)", for example "Rejected on main: 1.3601 (claim, not
+  measured on main), …" (the label names the outcome from the decision on main
+  when there is one). The lineage marks the same values `(claim)`. When any dot
+  is a claim, the chart's description and the note under it say what the dashed
+  dot means. Ticks are failed checks at the pull request.
 - **In place.** A pull request's check and its decision on main share no key
   (the PR's head commit is not the merge commit), so the chart draws only
   decisions on main: every scored promotion-stage entry that is not a record as
@@ -347,8 +354,8 @@ notes and the diff.
 
 A patch that never reached main (no decision on main and its patch not
 landed) shows only its summary, its outcome, its author, its pull request and
-when: "Not on main: only the summary is public." See "What is public" for its
-raw patch.
+when: "Not on main: only the summary is public." It has no diff: its patch is
+not published anywhere on the site.
 
 #### What a verdict sentence means
 
@@ -494,12 +501,31 @@ Never published:
   the record's first run's `host_policy` under `measurement_policy`, as it did
   before this site.)
 
-Patch text: a patch file holds its author's notes and diff, and both are
-published, on the submission page and as `diffs/<slug>/<id>.patch`, only while
-the file is in the tree the site is built from. A patch that never landed is
-never published: what the site shows must be reproducible from the tree alone,
-not from whichever pull-request heads happen to be in git's object store, and
-its page says "Not on main: only the summary is public."
+What each mode publishes of a change, which matters when choosing a mode:
+
+- **Patch mode publishes only what is in the tree.** A patch file holds its
+  author's notes and diff, and both are published, on the submission page and
+  as `diffs/<slug>/<id>.patch`, only while the file is in the tree the site is
+  built from. A patch that never landed is never published: in patch mode what
+  the site shows of a change is reproducible from the tree alone, not from
+  whichever pull-request heads happen to be in git's object store, and its page
+  says "Not on main: only the summary is public."
+- **In place re-hosts unlanded pull-request content.** An in-place challenge
+  publishes a diff for every record claim at the pull request
+  (`valid_claim_better`), taken from the PR's head commit. That commit may
+  never land; the Site workflow fetches every pull request's head from GitHub
+  before building, so the change of a pull request that was closed unmerged is
+  still published, as `diffs/<slug>/<commit>.patch` and on its submission page.
+  Promotions on main are published from `main`'s history.
+
+Patch mode relies on one rule to match a row to its file: an entry that
+recorded a `patch_sha` gets a diff only when that is the blob id of
+`submissions/<id>.patch` in the tree; an entry with no recorded `patch_sha`
+takes the file of that id as it is. That is safe because the pipeline records
+`patch_sha` in every entry it writes, and the gate refuses an id that is
+already landed or decided (gate rule 4), so one id never names two authors'
+patches. A hand-written legacy entry with no `patch_sha` could show another
+author's patch under its row.
 
 A research challenge's entry in `challenges.json` is its schema-2 feed
 (accepted submissions with their declared claims, predictions, axes and checks
@@ -565,8 +591,11 @@ How each kind of untrusted text reaches a page:
   lexer, not a JavaScript parser, and that agreement is an argument, not a
   proof, resting on the pinned lines having been read; it reads text and does
   not follow values or scopes; and a property name built at run time and read
-  through a computed member can reach anything. Behind those stand the CSP (for
-  loading and evaluating code) and review.
+  through a computed member can reach anything; and the member deny-list is
+  incomplete by nature (a window listener's `ev.target` is the window, and a
+  node reaches its document through `parentNode` chains, names that cannot be
+  refused because elements need them). Behind those stand the CSP (for loading
+  and evaluating code) and review.
 - **No third-party origin.** No page loads anything from another origin: no
   CDN, web font service, analytics or tracker. The font, styles and scripts are
   embedded in the `cb` binary and written into `assets/`. The scripts fetch only
@@ -749,8 +778,9 @@ most 60 KiB and `accent.css` at most 256 bytes.
   rows**, and the chart draws only decisions on main.
 - **`Builds-on` is attribution only**: nothing checks that a patch derives
   from what it names.
-- **A never-landed patch can be public as a raw patch** (see "What is
-  public"), although its page shows only its summary and outcome.
+- **In place, unlanded pull-request changes are published** (record claims
+  from fetched PR heads; see "What is public"). Only patch mode publishes
+  changes from the tree alone.
 - **The theme can flash on load.** The stored theme is applied by a deferred
   script; there is no inline script in `<head>` (the policy forbids one), so a
   visitor whose stored choice differs from the system's may see the other

@@ -408,28 +408,75 @@ mod tests {
         assert_eq!(repo_root(Path::new("challenges")), PathBuf::from("."));
     }
 
-    /// `docs/site.md` names every `site.toml` key, and the `[[metrics]]` table of
-    /// `context.toml`.
+    /// The field names a strict parser accepts, read from its own "unknown field" message
+    /// (`expected one of `a`, `b`, …`), so a field added to the parser is found here.
+    fn accepted_fields<T: serde::de::DeserializeOwned>(src: &str) -> Vec<String> {
+        let e = match toml::from_str::<T>(src) {
+            Ok(_) => panic!("{src:?} parsed: the probe field `zz` was accepted"),
+            Err(e) => e.message().to_string(),
+        };
+        let (_, expected) = e
+            .split_once("expected")
+            .unwrap_or_else(|| panic!("no field list in {e:?}"));
+        let names: Vec<String> = expected
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect();
+        assert!(!names.is_empty(), "no field names in {e:?}");
+        names
+    }
+
+    /// `docs/site.md` names every key of `site.toml` (`[site]`, `[[upcoming]]`) and of
+    /// `context.toml`'s `[[metrics]]`, backticked, as the parsers define them.
     #[test]
     fn docs_name_every_site_toml_key() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/site.md");
         let doc =
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        for key in [
-            "title",
-            "intro",
-            "repo",
-            "public_repo",
-            "accent",
-            "accent_dark",
-            "setup",
-            "[[upcoming]]",
-            "when",
-            "link",
-            "[[metrics]]",
-        ] {
-            assert!(doc.contains(key), "docs/site.md does not name {key}");
+        let mut missing = Vec::new();
+        // The tables: `[site]` and `[[upcoming]]`.
+        for table in accepted_fields::<Raw>("zz = 1\n[site]\ntitle = \"x\"\n") {
+            if !doc.contains(&format!("`[{table}]`")) && !doc.contains(&format!("`[[{table}]]`")) {
+                missing.push(format!("table {table}"));
+            }
         }
+        let fields = [
+            (
+                "[site]",
+                accepted_fields::<RawSite>("title = \"x\"\nzz = 1\n"),
+            ),
+            (
+                "[[upcoming]]",
+                accepted_fields::<RawUpcoming>(
+                    "slug = \"abc\"\ntitle = \"t\"\none_line = \"o\"\nzz = 1\n",
+                ),
+            ),
+            (
+                "[[metrics]]",
+                accepted_fields::<crate::context::MetricLabel>(
+                    "key = \"a\"\nlabel = \"l\"\nzz = 1\n",
+                ),
+            ),
+        ];
+        assert!(
+            doc.contains("`[[metrics]]`"),
+            "docs/site.md does not name [[metrics]]"
+        );
+        for (table, names) in &fields {
+            assert!(names.len() >= 4, "{table}: {names:?}");
+            for name in names {
+                if !doc.contains(&format!("`{name}`")) {
+                    missing.push(format!("{table} {name}"));
+                }
+            }
+        }
+        assert_eq!(
+            missing,
+            Vec::<String>::new(),
+            "docs/site.md does not name these keys"
+        );
     }
 
     #[test]
