@@ -22,7 +22,8 @@ use uplc_kit::{data, UPLC_CRATE};
 
 const USAGE: &str = "usage: uplc-judge version | check <hex-file> | \
     eval --program <hex-file> --cases <json-file> [--wrapper <hex-file>] | \
-    import <in> --out <file>";
+    import <in> --out <file> | \
+    differential --program <hex-file> --cases <json-file> --uplc <exe> [--wrapper <hex-file>] [--raw]";
 
 /// A program file larger than this cannot hold 16,384 bytes of flat in any
 /// sane layout; it is refused without being read in full.
@@ -75,6 +76,7 @@ fn run(args: &[String]) -> Out {
         Some("check") => check(rest),
         Some("eval") => eval(rest),
         Some("import") => import(rest),
+        Some("differential") => differential(rest),
         _ => error(USAGE),
     }
 }
@@ -556,5 +558,69 @@ fn text_to_flat(text: &str) -> Result<Vec<u8>, Out> {
             &refusal("parse", "the UPLC parser panicked on this text"),
             None,
         )),
+    }
+}
+
+/// `differential --program P --cases C --uplc EXE [--wrapper W] [--raw]`:
+/// exit 0 every case agrees with the Haskell uplc; 1 a case disagrees, or
+/// the program was refused; 2 usage, I/O, a judge fault, a case that could
+/// not be compared, or an executable that is not the pinned one; 3 not run
+/// (no pinned executable exists for this platform).
+fn differential(args: &[String]) -> Out {
+    use uplc_kit::differential as d;
+    if !d::platform_supported() {
+        return (3, d::not_run_report());
+    }
+    let raw = args.iter().any(|a| a == "--raw");
+    let args: Vec<String> = args.iter().filter(|a| *a != "--raw").cloned().collect();
+    let (pos, flags) = match parse_args(&args, &["program", "cases", "uplc", "wrapper"]) {
+        Ok(p) => p,
+        Err(out) => return out,
+    };
+    let flag = |k: &str| flags.get(k).and_then(Value::as_str);
+    let (Some(program), Some(cases_path), Some(uplc), true) =
+        (flag("program"), flag("cases"), flag("uplc"), pos.is_empty())
+    else {
+        return error(USAGE);
+    };
+    let c = match mainnet() {
+        Ok(c) => c,
+        Err(out) => return out,
+    };
+    let program = match read_checked(program, &c, None) {
+        Ok(p) => p,
+        Err(out) => return out,
+    };
+    let wrapper = match flag("wrapper").map(|w| read_checked(w, &c, Some("the wrapper"))) {
+        None => None,
+        Some(Ok(w)) => Some(w),
+        Some(Err(out)) => return out,
+    };
+    let cases = match read_capped(cases_path, MAX_CASES_FILE) {
+        Err(out) => return out,
+        Ok(None) => return error(format!("the cases file is over {MAX_CASES_FILE} bytes")),
+        Ok(Some(bytes)) => match parse_cases(&bytes) {
+            Ok(cases) => cases,
+            Err(e) => return error(e),
+        },
+    };
+    let cases: Vec<_> = cases.into_iter().map(|k| (k.id, k.args)).collect();
+    let pin = d::pinned();
+    match d::run(
+        &program,
+        wrapper.as_ref(),
+        &cases,
+        Path::new(uplc),
+        &pin,
+        &c,
+        d::CASE_TIMEOUT,
+    ) {
+        Ok(mut report) => {
+            if !raw {
+                d::strip_raw(&mut report);
+            }
+            (d::exit_code(&report), report)
+        }
+        Err(e) => error(e),
     }
 }

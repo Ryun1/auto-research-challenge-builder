@@ -958,6 +958,7 @@ name = "uplc-kit"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "libc",
  "num-bigint",
  "pallas-codec",
  "pallas-primitives",
