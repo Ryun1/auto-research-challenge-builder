@@ -60,6 +60,7 @@ h1, h2, h3 { font-weight: 650; line-height: 1.2; margin: 0; text-wrap: balance; 
 h1 { font-size: var(--t4); line-height: 1.08; letter-spacing: -.03em; overflow-wrap: anywhere; }
 h2 { font-size: var(--t2); letter-spacing: -.01em; margin-bottom: var(--s2); }
 h3 { font-size: var(--t1); margin: var(--s3) 0 var(--s1); }
+h4 { font-size: var(--t0); font-weight: 650; margin: var(--s3) 0 var(--s1); }
 p, ul, ol, dl, pre, table, details { margin: 0 0 var(--s2); }
 p, li, dd, caption { max-width: 68ch; }
 ul, ol { padding-left: var(--s3); }
@@ -321,6 +322,32 @@ details.more > summary { cursor: pointer; color: var(--accent); margin: var(--s1
 .facts > div { display: contents; }
 dt { color: var(--dim); }
 dd { margin: 0; }
+
+/* How it works: a sticky contents list beside the text, two groups */
+.doc { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: var(--s4) 40px; align-items: start; margin-top: var(--s5); }
+.toc { position: sticky; top: 88px; font-size: 14px; }
+.toc ul { list-style: none; padding: 0; margin: 0 0 var(--s2); }
+.toc li + li { margin-top: 0; }
+main .toc a { display: block; padding: 4px 12px; border-radius: 6px; color: var(--dim); text-decoration: none; }
+main .toc a:hover { background: var(--soft); color: var(--ink); }
+.tocgroup { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; margin: 0; padding-top: var(--s2); }
+.tocgroup:first-child { padding-top: 0; }
+main .tocgroup > a { color: var(--dim); }
+.prose { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: var(--s4); min-width: 0; }
+.prose h2.group { font: 600 12px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--accent); margin: 52px 0 18px; padding-top: 26px; border-top: 1px solid var(--line); }
+.prose h2.group.first { margin-top: 0; padding-top: 0; border-top: 0; }
+.prose h2.group + h3 { margin-top: 0; }
+.formula { font: 14px/1.6 var(--mono); background: var(--soft); border-radius: 8px; padding: 10px 14px; max-width: none; overflow-x: auto; }
+.flow { font-size: 13px; white-space: pre; }
+.checks td.num { width: 5rem; }
+.flow-crown { color: var(--bar); font-weight: 650; }
+.flow-no { color: var(--red); }
+.flow-ok { color: var(--good); }
+.flow-aside { color: var(--dim); }
+@media (max-width: 880px) {
+  .doc { grid-template-columns: minmax(0, 1fr); }
+  .toc { position: static; }
+}
 
 /* Context (the research page) */
 .ctx-lead { font-size: var(--t1); }

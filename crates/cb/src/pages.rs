@@ -40,6 +40,7 @@ mod config;
 mod data;
 #[cfg(test)]
 pub(crate) mod fixture;
+mod how;
 mod html;
 mod hub;
 mod judging;
@@ -1195,6 +1196,8 @@ pub fn write(
             &shell_page(&data, &cfg, generated_at, title),
         )?;
     }
+    std::fs::create_dir_all(out.join("how")).map_err(|e| format!("how: {e}"))?;
+    w("how/index.html", &how_doc(&data, &cfg, generated_at))?;
     w("404.html", &layout::not_found(&cfg, &base, generated_at))?;
     w("index.html", &hub_page(&data, &cfg, generated_at))?;
     // A restricted attribute whose value failed its rule was left out: the page is still
@@ -1224,13 +1227,9 @@ fn title_of(c: &Value) -> &str {
 }
 
 /// The pages the header links besides the hub and the challenges: `<dir>/index.html` and its
-/// title. Each is the shell around its title only until its own change writes its body (How it
-/// works, People, Bring your agent).
-const SHELL_PAGES: [(&str, &str); 3] = [
-    ("people", "People"),
-    ("how", "How it works"),
-    ("join", "Bring your agent"),
-];
+/// title. Each is the shell around its title only until its own change writes its body (People,
+/// Bring your agent).
+const SHELL_PAGES: [(&str, &str); 2] = [("people", "People"), ("join", "Bring your agent")];
 
 /// One of `SHELL_PAGES`: the shell, its title and a pointer back to the hub.
 fn shell_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str, title: &str) -> String {
@@ -1262,6 +1261,25 @@ fn shell_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str, title:
             generated_at: generated_at.to_string(),
         },
         main,
+    )
+}
+
+/// How it works, `how/index.html`: its `<main>` is `how::how_page`.
+fn how_doc(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
+    let menu = layout::menu_items(data, cfg, 1);
+    layout::page(
+        &layout::Shell {
+            cfg,
+            menu: &menu,
+            depth: 1,
+            title: how::TITLE.to_string(),
+            description: Some(how::DESCRIPTION.to_string()),
+            scripts: &[],
+            data: None,
+            alternates: Vec::new(),
+            generated_at: generated_at.to_string(),
+        },
+        how::how_page(data, cfg),
     )
 }
 

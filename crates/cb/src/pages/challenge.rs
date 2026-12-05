@@ -70,7 +70,7 @@ fn thead(cols: &[&str]) -> Html {
 }
 
 /// The metric in words: its label from `context.metrics`, else its key.
-fn metric_label(c: &Value) -> String {
+pub(crate) fn metric_label(c: &Value) -> String {
     let key = str_of(&c["metric"]);
     arr(&c["context"]["metrics"])
         .iter()
@@ -80,7 +80,7 @@ fn metric_label(c: &Value) -> String {
         .to_string()
 }
 
-fn better_words(c: &Value) -> &'static str {
+pub(crate) fn better_words(c: &Value) -> &'static str {
     if c["direction"] == "maximise" {
         "higher is better"
     } else {
@@ -617,7 +617,7 @@ use super::brief;
 use super::html::Repo;
 
 /// Text with `code` spans between backticks, as `brief::limit_rows` writes them.
-fn code_text(s: &str) -> Html {
+pub(crate) fn code_text(s: &str) -> Html {
     Html::concat(s.split('`').enumerate().map(|(i, part)| {
         if i % 2 == 1 {
             el("code", &[], text(part))
@@ -628,7 +628,7 @@ fn code_text(s: &str) -> Html {
 }
 
 /// The repository, when the site may link to it.
-fn public_repo(cfg: &SiteConfig) -> Option<(Repo, &str)> {
+pub(crate) fn public_repo(cfg: &SiteConfig) -> Option<(Repo, &str)> {
     let r = cfg.repo.as_deref().filter(|_| cfg.public_repo)?;
     Some((Repo::parse(r)?, r))
 }

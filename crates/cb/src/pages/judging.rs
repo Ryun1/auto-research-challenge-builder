@@ -1,22 +1,13 @@
 //! How an entry is judged, in `cb`'s own fixed words: the steps from a pull request to a
 //! record, the gate's rules, the facts of the measurement (the pairing rule of the two runs on
 //! main, the inputs) and the context's cautions. The challenge page used to show them under
-//! "How it is judged"; the How it works page says them now, from here. The step a record must
+//! "How it is judged"; the How it works page (`how.rs`) says them now, from here. The step a record must
 //! clear (`1% past the record`, from `min_improvement_bips`) is `num::min_step` and
 //! `num::step_pct`.
 //!
 //! Every sentence is `cb`'s, except what the challenge's own files say: the statistic and the
 //! runner (`challenge.toml`) and the cautions (`context.toml`), which go in as repository text
 //! through `untrusted_plain`.
-
-// The How it works page reads these; until it does, only the research page's cautions do.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the How it works page reads these from its change on"
-    )
-)]
 
 use serde_json::Value;
 

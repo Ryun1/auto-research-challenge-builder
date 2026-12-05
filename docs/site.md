@@ -38,7 +38,7 @@ For the test fixture (one patch-mode challenge, `aiken-lms`), the output is:
   challenges.json                the data the pages are rendered from
   state.json                     a placeholder (see below)
   people/index.html              People (the shell only, for now)
-  how/index.html                 How it works (the shell only, for now)
+  how/index.html                 How it works: how entries are scored, and why it is safe
   join/index.html                Bring your agent (the shell only, for now)
   assets/
     style.css                    the whole visual system
@@ -139,7 +139,8 @@ and added to each challenge:
   `diagram_caption`, `rules`; see "`context.toml`"). `name` falls back to the
   slug, `title` to the challenge's title (from `candidates/` or the README,
   else the slug), and `headline` to `one_line`; the others are left out when
-  not set.
+  not set. The whole parsed `context` is published too: the How it works page
+  reads its `scoring`, `checks`, `judge_note` and `cautions` from there.
 - `cost`: `{"unit", "per", "was", "now"}` from `[cost]`, or `null` without it.
   `was` is `[cost].baseline`; `now` is `baseline ÷` the record's score. With no
   record yet `now` equals `was`; a record whose score is not a finite number
@@ -402,8 +403,8 @@ site title as plain text (`p.foottitle`); then, when the repository is public,
 the Licence and Repository links, the "Data: challenges.json" link and the
 build time.
 
-People, How it works and Bring your agent are, for now, the shell around their
-title and a link back to the hub. A challenge whose slug is `people`, `how` or
+People and Bring your agent are, for now, the shell around their title and a
+link back to the hub. A challenge whose slug is `people`, `how` or
 `join` (or `assets`, `feeds`, `diffs`) gets no page.
 
 `404.html` differs only in the menu: it has a plain Challenges link to the hub
@@ -513,7 +514,7 @@ what is not, reference points and the data links.
 
 How an entry is judged (the steps from a pull request to a record, the gate's
 rules, the facts of the measurement) is `cb`'s own fixed text in
-`pages/judging.rs`, for the How it works page. Its Pairing fact is the
+`pages/judging.rs`, which the How it works page shows. Its Pairing fact is the
 pipeline's rule, not the maintainer's text: "A record needs two independent
 runs on main with fresh seeds, and both must clear the bar. If one clears it
 and the other does not, the decision is recorded as a failed run and sets no
@@ -625,6 +626,63 @@ visitor asks for reduced motion it appears without the animation.
 The verdicts, everywhere on the site: ▲ Record, ● Valid, not a record, ✕ Rejected on main, ◌ Deciding, ✕ Failed checks, ! Run failed, and ?
 Unrecognised for anything else. The glyph is decoration; the word carries the
 meaning.
+
+### How it works
+
+`how/index.html` (`pages/how.rs`): a hero ("How it works", the `<h1>` "How
+entries are scored, and why you can trust the result.", one lede, the shield
+over a wire mesh), then `div.doc`: a sticky contents list (`nav.toc`, one
+`p.tocgroup` per group, linking its heading and each `h3`) beside `div.prose`
+with two groups.
+
+1. **`h2.group#g-score`, "How it's scored"**: The idea; The formula
+   (`[scoring]`: `formula` in `p.formula`, then each `explain` paragraph);
+   The score (the metric's label and direction; with a `[cost]` in lovelace
+   the starting cost and the record's cost, both "about", the record's being
+   the starting cost divided by the score; the bar, `num::min_step` from
+   `min_improvement_bips`; the facts of `judging::facts`); the inputs
+   ("Fresh inputs every time" when `judging.salted_inputs` is true, "The same
+   inputs every time" when false, left out when unsaid, with the total of the
+   `[[checks]]` cases when there are any); From entry to crown (the fixed
+   flow in `pre.flow`, then `judging::steps` for the mode and inputs, and with
+   salted inputs a note to aim past the bar); Shown, but not scored (it names
+   a cost only when a challenge here has a `[cost]`, and a transaction's
+   limits only when one has a `[[budget]]`).
+2. **`h2.group#g-safe`, "Why it's safe"**: Can a wrong answer win? (the
+   verifier comes first; with salted inputs, why memorising fails; the
+   `[[checks]]` as a table: test group, cases, what it tries); Can an entry
+   attack the scoring system? (`cb`'s words for the mode, below, then the
+   gate's rules, `judging::gate_rules`); Is the judge the real thing?
+   (`judge_note`, only when set); Can I use a record in production? (records
+   are not audited, then the `cautions`); Found a problem? (the repository's
+   security policy, `/security/policy`, and issues, only when `public_repo`).
+
+Every sentence not taken from the challenge's files is `cb`'s own and true of
+any challenge: nothing names a subject (signatures, a node, ada). "Can an
+entry attack the scoring system?" says only what `docs/pipeline.md`
+describes. In patch mode: the gate reads the pull request only as stored
+files and runs nothing from it, and writes the patched files out as data for
+the judge, which comes from `main`; the program is verified and scored as an
+unprivileged user with no network, in a copy it cannot write and without the
+workflow's tokens; and a patch is checked again against `main` as it stands
+before it lands. In place: the check and the scoring run `main`'s copy of
+the workflow with a read-only token and no secrets, the files are read as
+data, the program is built offline and then verified and scored as an
+unprivileged user with no network, in a copy it cannot write and without the
+workflow's tokens, and nothing reaches `main` before a maintainer merges it,
+where two sandboxed runs score it again. With both modes open, each mode's
+words are introduced by it.
+
+The page speaks for the open and opening challenges (`state` `open` or
+`pending`) that are not research; with none, it has only the shared parts.
+With one, its parts are
+the page's own `h3` sections. With several, the shared parts stay `h3`
+sections, once, and in each group every challenge gets an `h3` with its
+`display.name` (`#g-score-<slug>`, `#g-safe-<slug>`) and its own parts under
+it as `h4`s (`#<section>-<slug>`); the inputs heading of each follows that
+challenge's own inputs. A section with nothing to say is left out, and the
+count of correctness cases (which links to the test-group table) counts only
+`[[checks]]` with a group, the table's rows.
 
 ### Numbers
 
