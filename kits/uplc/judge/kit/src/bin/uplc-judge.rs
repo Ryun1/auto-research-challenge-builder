@@ -9,7 +9,8 @@
 //! In `eval`'s summary, `cpu_mean`, `mem_mean`, `fee_mean_lovelace` (the
 //! execution fee), `ref_script_fee_lovelace` (the reference-script fee each
 //! run pays: 15 lovelace per byte of the program, and of the wrapper if one is
-//! given, each wrapped as a CBOR bytestring) and `total_fee_mean_lovelace`
+//! given, each wrapped as a CBOR bytestring; refused past the first tier,
+//! 25,600 bytes in total) and `total_fee_mean_lovelace`
 //! (their sum), and each case's `fee_lovelace` (execution only), are floats
 //! for display. Anything that ranks or
 //! takes a ratio works from the exact integers instead: each case's `cpu` and
@@ -392,14 +393,13 @@ fn eval(args: &[String]) -> Out {
     let Some(fee_mean_e7) = fee_sum.checked_add(n as u128 / 2).map(|s| s / n as u128) else {
         return error("the sums over cases overflowed");
     };
-    // Every run pays the reference-script fee of every script it runs.
-    let ref_fee_e7 = c.ref_script_fee_e7(program.flat.len()).saturating_add(
-        wrapper
-            .as_ref()
-            .map_or(0, |w| c.ref_script_fee_e7(w.flat.len())),
-    );
+    // Every run pays the reference-script fee of every script it runs, the
+    // tier applying to their total size, as the ledger prices it.
+    let mut scripts = vec![program.flat.len()];
+    scripts.extend(wrapper.as_ref().map(|w| w.flat.len()));
+    let ref_fee_e7 = c.ref_scripts_fee_e7(&scripts);
     if ref_fee_e7 == u128::MAX {
-        return error("the scripts are past the reference-script fee's first tier");
+        return error("the scripts together are past the reference-script fee's first tier");
     }
     (
         0,
@@ -631,7 +631,7 @@ fn text_to_flat(text: &str) -> Result<Vec<u8>, Out> {
 /// (no pinned executable exists for this platform).
 fn differential(args: &[String]) -> Out {
     use uplc_kit::differential as d;
-    if !d::platform_supported() {
+    if !d::platform_supported_for_this_run() {
         return (3, d::not_run_report());
     }
     let raw = args.iter().any(|a| a == "--raw");

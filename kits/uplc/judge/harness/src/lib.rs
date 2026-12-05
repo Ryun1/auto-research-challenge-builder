@@ -521,6 +521,39 @@ pub fn wrapper_unavailable(error: impl Into<String>) -> Map<String, Value> {
     m
 }
 
+/// `bench`'s third phase: builds the wrapper cases with `make_cases` (the
+/// challenge's `iface::wrapper_cases`; a panic there is reported, never
+/// fails the score), starts the phase on `progress` at case `base` with
+/// [`wrapper_phase_limits`], reads the wrapper at `wrapper_file` (relative to
+/// the working directory) and runs [`wrapper_metric_watched`]. Always the
+/// wrapper's keys, never an error.
+pub fn wrapper_phase(
+    candidate_hex: &[u8],
+    wrapper_file: &str,
+    make_cases: impl FnOnce() -> Vec<WrapperCase>,
+    costs: &Costs,
+    progress: Option<(Arc<Progress>, usize)>,
+) -> Map<String, Value> {
+    let cases = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(make_cases)) {
+        Ok(c) => c,
+        Err(_) => return wrapper_unavailable("the challenge's wrapper_cases panicked"),
+    };
+    let progress = progress.map(|(p, base)| {
+        let limits = watchdog::limits_for_this_build(wrapper_phase_limits(&cases));
+        p.new_phase(base, limits, Instant::now());
+        p
+    });
+    match read_program_file(wrapper_file) {
+        Ok(w) => wrapper_metric_watched(candidate_hex, &w, &cases, costs, progress),
+        // The OS error text is not published; the path is the judge's own.
+        Err(FileError::Unreadable(_)) => wrapper_unavailable(format!("cannot read {wrapper_file}")),
+        Err(FileError::TooLarge(r)) => wrapper_unavailable(format!(
+            "the wrapper: program refused ({}): {}",
+            r.code, r.detail
+        )),
+    }
+}
+
 /// The mean of `n` fees summing to `sum_e7`, in lovelace, for display.
 fn mean_lovelace(sum_e7: u128, n: u128) -> f64 {
     Costs::e7_to_lovelace(sum_e7 / n) + Costs::e7_to_lovelace(sum_e7 % n) / n as f64
@@ -567,6 +600,13 @@ pub fn wrapper_metric_watched(
     if cases.is_empty() {
         return wrapper_unavailable("the challenge has no wrapper cases");
     }
+    // Both scripts priced together: the tier applies to their total size.
+    let ref_fee = costs.ref_scripts_fee_e7(&[candidate.flat.len(), wrapper.flat.len()]);
+    if ref_fee == u128::MAX {
+        return wrapper_unavailable(
+            "the candidate and the wrapper together are past the reference-script fee's first tier",
+        );
+    };
     for (i, c) in cases.iter().enumerate() {
         if let Err(r) = check_data(&c.context) {
             return wrapper_unavailable(format!(
@@ -602,16 +642,11 @@ pub fn wrapper_metric_watched(
         return wrapper_unavailable("the judge evaluated fewer wrapper cases than it was given");
     }
     let n = runs.len() as u128;
-    // Two scripts in the transaction, each charged for its own bytes.
-    let ref_fees = [candidate.flat.len(), wrapper.flat.len()].map(|b| costs.ref_script_fee_e7(b));
-    if ref_fees.contains(&u128::MAX) {
-        return wrapper_unavailable("a program is past the reference-script fee's first tier");
-    }
     let total = runs
         .iter()
         .try_fold(0u128, |sum, e| sum.checked_add(costs.fee_e7(e.used)))
         .and_then(|exec| {
-            let refs = (ref_fees[0] + ref_fees[1]).checked_mul(n)?;
+            let refs = ref_fee.checked_mul(n)?;
             Some((exec, exec.checked_add(refs)?))
         });
     let Some((exec, total)) = total else {

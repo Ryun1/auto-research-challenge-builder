@@ -7,6 +7,14 @@
 //! redeemer, scriptInfo]`, a 16-field `TxInfo`, and `SpendingScript = Constr 1
 //! [outRef, Maybe datum]`. `Maybe` is `Just x = Constr 0 [x]`, `Nothing =
 //! Constr 1 []`; a `TxId` is a plain bytestring (V3 derives its Data newtype).
+//!
+//! A mock, not a node's context: [`SpendContext::minimal`] spends `own_ref`
+//! (an all-zero `TxId`, index 0) while `txInfoInputs` is empty (a node always
+//! lists the spent input there, with its `TxOut` and datum),
+//! `txInfoRedeemers` is empty (a node holds `Spending own_ref` → the redeemer
+//! there), the fee is 0 and the transaction id all zeros. A fee measured on it
+//! is the script part of the fee for that wrapper on that mock, not a
+//! transaction's fee (which also pays `minFeeA` × size + `minFeeB`).
 
 use crate::data;
 use num_bigint::BigInt;
@@ -312,9 +320,78 @@ mod tests {
     }
 
     #[test]
+    fn the_minimal_context_leaves_out_what_a_node_fills_in() {
+        // What the README and THREAT_MODEL say the mock leaves out: the
+        // spent input is not in txInfoInputs, txInfoRedeemers is empty, the
+        // fee is 0 and every transaction id is zero.
+        let d = SpendContext::minimal(Some(data::int(&2.into())), data::int(&3.into())).to_data();
+        let info = fields_of(&fields_of(&d)[0]);
+        assert_eq!(info[0], data::list(vec![])); // inputs: own_ref not listed
+        assert_eq!(info[9], data::map(vec![])); // redeemers
+        assert_eq!(info[3], data::int(&0.into())); // fee
+        assert_eq!(info[11], data::bytes(&[0; 32])); // tx id
+        let own = fields_of(&fields_of(&d)[2]);
+        assert_eq!(
+            own[0],
+            out_ref_data(&OutRef {
+                tx_id: [0; 32],
+                index: 0
+            })
+        );
+    }
+
+    #[test]
     fn serialise_data_is_the_builtins_encoding() {
-        // Non-empty lists and constr fields are indefinite (9f…ff); empty
-        // ones definite (80); maps definite.
+        // The evaluator's own `serialiseData` on the same Data, compared byte
+        // for byte: big integers either side of ±2^64, a 65-byte bytestring
+        // (chunked), nested lists and maps, constructors 0, 7 and 200 (tags
+        // 121, 1280 and the general form 102), and a whole context.
+        use crate::costs::mainnet;
+        use crate::eval::{evaluate, Outcome};
+        let c = mainnet().unwrap();
+        let src = "(program 1.1.0 (lam d [(builtin serialiseData) d]))";
+        let p = uplc::parser::program(src).unwrap().to_debruijn().unwrap();
+        let p =
+            crate::program::read_program(hex::encode(p.to_flat().unwrap()).as_bytes(), &c).unwrap();
+        let big = BigInt::from(1u8) << 64;
+        let d = data::constr(
+            200,
+            vec![
+                data::int(&big),
+                data::int(&-(big.clone() + BigInt::from(1u8))),
+                data::int(&(big - BigInt::from(1u8))),
+                data::bytes(&[7; 65]),
+                data::list(vec![
+                    data::constr(7, vec![data::int(&(-1).into())]),
+                    data::map(vec![(data::bytes(&[]), data::list(vec![]))]),
+                ]),
+                data::constr(0, vec![]),
+            ],
+        );
+        let ctx = SpendContext {
+            inputs: vec![(
+                OutRef {
+                    tx_id: [1; 32],
+                    index: 3,
+                },
+                TxOut {
+                    address: Address {
+                        payment: Credential::Script([7; 28]),
+                        stake: Some(Credential::PubKey([8; 28])),
+                    },
+                    lovelace: 2_000_000,
+                    datum: OutDatum::Inline(d.clone()),
+                },
+            )],
+            ..SpendContext::minimal(Some(d.clone()), data::int(&5.into()))
+        }
+        .to_data();
+        for value in [d, ctx, data::constr(0, vec![data::int(&1.into())])] {
+            let e = evaluate(&p, std::slice::from_ref(&value), &c, c.eval_cap()).unwrap();
+            assert_eq!(e.outcome, Outcome::Bytes(serialise_data(&value)));
+        }
+        // The canonical forms: non-empty arrays indefinite, empty ones and
+        // maps definite.
         assert_eq!(
             serialise_data(&data::constr(0, vec![data::int(&1.into())])),
             vec![0xd8, 0x79, 0x9f, 0x01, 0xff]

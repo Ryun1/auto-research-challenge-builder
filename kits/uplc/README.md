@@ -96,12 +96,14 @@ while any is left.
    wrapper" below): a validator that calls your program the way a real one
    would, and the mock ScriptContexts it reads. Or delete `judge/wrapper/`:
    `bench` then still scores, and reports `fidelity_wrapper_fee: null` with
-   `fidelity_wrapper_error` naming the missing file.
+   `fidelity_wrapper_error` naming the missing file. `cb preflight` warns
+   while `judge/wrapper/wrapper.uplc` still carries the toy's `[KIT-TOY]`.
 
 ### The wrapper
 
-`bench` reports, and never ranks, what the candidate costs when a real
-spending validator calls it: after the score is known it evaluates
+`bench` reports, and never ranks, what the candidate's script costs when a
+spending validator calls it on a mock context: after the score is known it
+evaluates
 `[[wrapper candidate] context]` on each of `iface::wrapper_cases(seed)` and
 adds to `metrics`:
 
@@ -121,6 +123,24 @@ contexts are the judge's own data, built from the seed with
 16-field `TxInfo`, the redeemer and `SpendingScript`); nothing in them comes
 from the submission. `judge/bin/wrapper-cases --seed <n>` prints them as a
 cases file for `uplc-judge eval --wrapper` and `differential --wrapper`.
+
+What the metric leaves out: it is the script part of the fee for this
+wrapper on this mock context, not a transaction's fee.
+`SpendContext::minimal` spends `own_ref` (an all-zero `TxId`, index 0) while
+`txInfoInputs` is empty (a node always lists the spent input there, with its
+`TxOut` and datum), `txInfoRedeemers` is empty (a node holds `Spending
+own_ref` → the redeemer there), the fee is 0 and the transaction id all
+zeros; the toy wrapper reads only the datum and the redeemer and walks
+nothing else, where a real validator would also read the inputs, outputs or
+signatories; and the transaction's size-based minimum fee (the protocol's
+`minFeeA` × size + `minFeeB`), is not counted.
+
+The reference-script fee is priced on the two scripts' bytes together, as
+the ledger prices a transaction's reference scripts: if they pass the first
+tier (25,600 bytes, each script counted with its CBOR header), the metric is
+`null` with "the candidate and the wrapper together are past the
+reference-script fee's first tier". The ranked `fee_ratio` is unchanged: it
+counts the candidate alone.
 
 The toy wrapper (`judge/wrapper/wrapper.uplc`, 62 bytes of flat) reads the
 datum `I a` and the redeemer `I b`, calls `f a b` and succeeds if the result
@@ -168,8 +188,9 @@ run's limits add up to less than that: with the default limits, a verify of
 at most 4,425 cases and a bench workload of at most 2,175 cases without a
 wrapper (the candidate's limit starts when the reference ends, so it can
 trip as late as 120 s + 1.6 s per workload case), or 2,135 with the toy's 4
-wrapper cases (the wrapper's 63.2 s come after). Beyond that, or with raised limits, a slow
-candidate is cut off by `cb`'s timeout as infra, not failed by the judge.
+wrapper cases (the wrapper's 63.2 s come after). Beyond that, or with
+raised limits, a slow candidate is cut off by `cb`'s timeout as infra, not
+failed by the judge.
 
 These are `TimeLimits::DEFAULT` (`judge/kit/src/watchdog.rs`, with the
 measurements behind them). A challenge whose honest cases are slower sets
@@ -254,7 +275,12 @@ tests (re-measuring, never editing values to pass), and record the change in
     cargo test --manifest-path judge/Cargo.toml
 
 On macOS the differential's tests report "not run" (the Haskell executable is
-fetched and run only on Linux x86_64 in GitHub Actions).
+fetched and run only on Linux x86_64 in GitHub Actions). The tests that depend
+on the platform run under both of `UPLC_KIT_TEST_PLATFORM=other` and
+`=linux-x86_64`, which `uplc-judge differential` honours for tests only:
+`other` forces "not run" (never success), and off Linux the Linux path still
+needs the pinned executable, which cannot run there. `run-ci.sh` reads no
+platform; its log always ends with one JSON line.
 
 ## Setup cost (measured)
 

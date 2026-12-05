@@ -351,6 +351,42 @@ fn eval_reports_errors_summaries_and_bad_inputs_as_json() {
     );
     assert!(v["detail"].as_str().unwrap().starts_with("the wrapper"));
 
+    // The reference-script tier is on the two scripts' total size, as the
+    // ledger prices a transaction's reference scripts: each program below
+    // the 16,384-byte cap, together past 25,600 bytes, is exit 2.
+    let padded = |name: &str, head: &str, pad: usize| {
+        let t = d.file(
+            &format!("{name}.uplc"),
+            format!(
+                "(program 1.1.0 {head} [(lam p x) (con bytestring #{})])))",
+                "00".repeat(pad)
+            ),
+        );
+        let out = d.path(&format!("{name}.flat.hex"));
+        let (code, v) = judge(&["import", &t, "--out", &out]);
+        assert_eq!(code, 0, "{v}");
+        (out, v["script_bytes"].as_u64().unwrap())
+    };
+    let (big, big_bytes) = padded("big", "(lam x (lam b", 16_000);
+    let (bigw, bigw_bytes) = padded("bigw", "(lam f (lam x", 9_600);
+    assert!(big_bytes + 3 + bigw_bytes + 3 > 25_600);
+    let (code, v) = judge(&["eval", "--program", &big, "--cases", &none]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = judge(&[
+        "eval",
+        "--program",
+        &big,
+        "--cases",
+        &none,
+        "--wrapper",
+        &bigw,
+    ]);
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(
+        v["error"],
+        "the scripts together are past the reference-script fee's first tier"
+    );
+
     // Bad cases files are exit 2 with one JSON object, never a panic.
     let deep = format!("{}00", "81".repeat(100_000));
     for (name, content) in [

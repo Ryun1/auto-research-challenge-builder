@@ -984,3 +984,140 @@ fn the_wrapper_has_its_own_time_limit_within_cbs_hour() {
     };
     assert!(all(2_135) <= 3_600.0 && all(2_136) > 3_600.0);
 }
+
+// Review of Task 12, Minor 3: the ledger prices a transaction's reference
+// scripts by their total size, so the first tier (25,600 bytes) applies to
+// the candidate's and the wrapper's bytes together, each counted with its
+// CBOR header (3 bytes from 256 bytes of flat on).
+#[test]
+fn the_wrapper_fee_tier_counts_both_scripts_together() {
+    let c = mainnet().unwrap();
+    // 16,384 + 3 + 9,210 + 3 = 25,600: still linear; one byte more is not.
+    assert_eq!(
+        c.ref_scripts_fee_e7(&[16_384, 9_210]),
+        25_600 * 15 * 10_000_000
+    );
+    assert_eq!(c.ref_scripts_fee_e7(&[16_384, 9_211]), u128::MAX);
+    assert_eq!(c.ref_scripts_fee_e7(&[9_211, 16_384]), u128::MAX);
+    // Each alone is far below the tier.
+    assert_ne!(c.ref_script_fee_e7(16_384), u128::MAX);
+    assert_ne!(c.ref_script_fee_e7(9_211), u128::MAX);
+    // The toy: (14 + 1) + (62 + 2) bytes.
+    assert_eq!(c.ref_scripts_fee_e7(&[14, 62]), 79 * 15 * 10_000_000);
+    // End to end: two programs each under the 16,384-byte cap, together past
+    // the tier, give a null fee with the reason (checked before evaluating).
+    let padded = |head: &str, pad: usize| {
+        encode(&format!(
+            "(program 1.1.0 {head} [(lam p x) (con bytestring #{})])))",
+            "00".repeat(pad)
+        ))
+    };
+    let candidate = padded("(lam x (lam b", 16_000);
+    let wrapper = padded("(lam f (lam x", 9_600);
+    let (cl, wl) = (candidate.len() / 2, wrapper.len() / 2);
+    assert!(cl <= 16_384 && wl <= 16_384, "{cl} {wl}");
+    assert!(cl + 3 + wl + 3 > 25_600, "{cl} {wl}");
+    let m = wrapper_metric(
+        candidate.as_bytes(),
+        wrapper.as_bytes(),
+        &iface::wrapper_cases(1),
+        &c,
+    );
+    assert_eq!(m["fidelity_wrapper_fee"], Value::Null);
+    assert_eq!(
+        m["fidelity_wrapper_error"],
+        "the candidate and the wrapper together are past the reference-script fee's first tier"
+    );
+    // The ranked fee counts the candidate alone: unchanged by any wrapper.
+    let v = bench(FAST.as_bytes(), BASE.as_bytes(), &iface::workload(1), &c).unwrap();
+    assert_eq!(v["metrics"]["fee_ratio"].as_f64(), Some(1.2727253149616768));
+}
+
+// Review of Task 12, Minor 5: the wrapper's cases are built inside the
+// third phase; a panic in the challenge's wrapper_cases is a null fee.
+#[test]
+fn a_panicking_wrapper_cases_is_a_null_fee_not_a_failure() {
+    let c = mainnet().unwrap();
+    let wrapper = concat!(env!("CARGO_MANIFEST_DIR"), "/../wrapper/wrapper.flat.hex");
+    let m = harness::wrapper_phase(
+        FAST.as_bytes(),
+        wrapper,
+        || panic!("a maker's bug"),
+        &c,
+        None,
+    );
+    assert_eq!(m["fidelity_wrapper_fee"], Value::Null);
+    assert_eq!(
+        m["fidelity_wrapper_error"],
+        "the challenge's wrapper_cases panicked"
+    );
+    let m = harness::wrapper_phase(
+        FAST.as_bytes(),
+        wrapper,
+        || iface::wrapper_cases(1),
+        &c,
+        None,
+    );
+    assert_eq!(
+        m["fidelity_wrapper_fee"].as_f64(),
+        Some(19_116_566_567.0 / 1e7)
+    );
+    let m = harness::wrapper_phase(
+        FAST.as_bytes(),
+        "no/such/wrapper.flat.hex",
+        || iface::wrapper_cases(1),
+        &c,
+        None,
+    );
+    assert_eq!(
+        m["fidelity_wrapper_error"],
+        "cannot read no/such/wrapper.flat.hex"
+    );
+}
+
+// Review of Task 12, Minor 6: what the differential and a maker do by hand,
+// through the binaries: wrapper-cases --seed 1 into uplc-judge eval
+// --wrapper, BASE inside the toy wrapper.
+#[test]
+fn wrapper_cases_output_is_a_cases_file_for_eval_wrapper() {
+    let judge = Path::new(WRAPPER_CASES).with_file_name("uplc-judge");
+    assert!(
+        judge.exists(),
+        "{} is built by `cargo test` in judge/ (the whole workspace)",
+        judge.display()
+    );
+    let d = Dir::new("wrapper-cases-eval", Some(BASE), None);
+    let o = Command::new(WRAPPER_CASES)
+        .args(["--seed", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0));
+    let cases = d.0.join("wc.json");
+    std::fs::write(&cases, &o.stdout).unwrap();
+    let wrapper = d.0.join("wrapper.flat.hex");
+    std::fs::write(&wrapper, wrapper_hex()).unwrap();
+    let o = Command::new(&judge)
+        .args(["eval", "--program"])
+        .arg(d.0.join("candidate/program.flat.hex"))
+        .arg("--cases")
+        .arg(&cases)
+        .arg("--wrapper")
+        .arg(&wrapper)
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(o.status.code(), Some(0), "{v}");
+    for c in v["cases"].as_array().unwrap() {
+        assert_eq!(c["result"], serde_json::json!({"unit": true}), "{c}");
+        assert_eq!(
+            (&c["cpu"], &c["mem"]),
+            (&serde_json::json!(2_948_335), &serde_json::json!(9_518))
+        );
+    }
+    let s = &v["summary"];
+    assert_eq!(s["n"], 4);
+    assert_eq!(s["fee_mean_lovelace"].as_f64(), Some(761.7635535));
+    // (18 + 1) + (62 + 2) bytes at 15 lovelace.
+    assert_eq!(s["ref_script_fee_lovelace"].as_f64(), Some(1_245.0));
+    assert_eq!(s["total_fee_mean_lovelace"].as_f64(), Some(2_006.7635535));
+}

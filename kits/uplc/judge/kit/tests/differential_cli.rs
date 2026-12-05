@@ -33,34 +33,56 @@ fn report_lines(out: &Output) -> Vec<Value> {
 }
 
 fn judge(args: &[&str]) -> (i32, Value) {
-    let out = Command::new(env!("CARGO_BIN_EXE_uplc-judge"))
-        .args(args)
-        .output()
-        .unwrap();
+    judge_on(None, args)
+}
+
+/// The platforms the differential can be told to act on (tests only,
+/// `UPLC_KIT_TEST_PLATFORM`): every test that depends on the platform runs
+/// under both, so the Linux path is exercised off Linux too.
+const PLATFORMS: [&str; 2] = ["other", "linux-x86_64"];
+
+fn judge_on(platform: Option<&str>, args: &[&str]) -> (i32, Value) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_uplc-judge"));
+    cmd.args(args);
+    if let Some(p) = platform {
+        cmd.env("UPLC_KIT_TEST_PLATFORM", p);
+    }
+    let out = cmd.output().unwrap();
     let lines = json_lines(&out);
     assert_eq!(lines.len(), 1, "{lines:?}");
     (out.status.code().unwrap(), lines[0].clone())
 }
 
-fn toy_args(uplc: &str) -> Vec<String> {
-    let d = differential_dir();
+/// The toy's BASE and two of its cases, written into `d`: embedded, since a
+/// maker replaces programs/ and toy-cases.json (README item 7).
+fn toy_args(d: &Path, uplc: &str) -> Vec<String> {
+    let (program, cases) = (d.join("base.flat.hex"), d.join("cases.json"));
+    std::fs::write(&program, "01010022337006eb4008cdc01bad00148001\n").unwrap();
+    std::fs::write(
+        &cases,
+        r#"{"cases": [{"id": "a", "args": [{"int": "2"}, {"int": "3"}]}, {"id": "e", "args": [{"bytes": "00"}, {"int": "1"}]}]}"#,
+    )
+    .unwrap();
     vec![
         "differential".into(),
         "--program".into(),
-        d.join("programs/base.flat.hex").to_str().unwrap().into(),
+        program.to_str().unwrap().into(),
         "--cases".into(),
-        d.join("toy-cases.json").to_str().unwrap().into(),
+        cases.to_str().unwrap().into(),
         "--uplc".into(),
         uplc.into(),
     ]
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 #[test]
 fn off_linux_the_cli_says_not_run_and_exits_3() {
-    let args = toy_args("/bin/sh");
+    let d = Dir::new("off-linux");
+    let args = toy_args(&d.0, "/bin/sh");
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (code, v) = judge(&args);
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert_eq!(judge(&args).0, 3);
+    }
+    let (code, v) = judge_on(Some("other"), &args);
     assert_eq!(code, 3);
     assert_eq!(v["ran"], false);
     assert_eq!(v["ok"], Value::Null);
@@ -69,18 +91,21 @@ fn off_linux_the_cli_says_not_run_and_exits_3() {
         "not run: the pinned Haskell uplc 1.65.0.0 exists only for x86_64 Linux; the differential runs in CI"
     );
     // It does nothing else: not even a usage error.
-    assert_eq!(judge(&["differential"]).0, 3);
+    assert_eq!(judge_on(Some("other"), &["differential"]).0, 3);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn on_linux_an_executable_that_is_not_the_pinned_one_is_refused() {
-    let args = toy_args("/bin/sh");
+    let d = Dir::new("on-linux");
+    let args = toy_args(&d.0, "/bin/sh");
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (code, v) = judge(&args);
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert_eq!(judge(&args).0, 2);
+    }
+    let (code, v) = judge_on(Some("linux-x86_64"), &args);
     assert_eq!(code, 2, "{v}");
     assert!(v["error"].as_str().unwrap().contains("sha256"), "{v}");
-    let (code, _) = judge(&["differential", "--program"]);
+    let (code, _) = judge_on(Some("linux-x86_64"), &["differential", "--program"]);
     assert_eq!(code, 2);
 }
 
@@ -113,24 +138,85 @@ impl Drop for Dir {
     }
 }
 
+/// The agreement runs of the run-ci.sh at `script`, counted from disk: one
+/// per programs/*.flat.hex (a maker replaces programs/, README item 7), one
+/// per probes/*.uplc, and one for the wrapper when judge/wrapper/ is there
+/// (a maker may delete it, item 9). The tests stay green after either.
+fn agreement_runs(script: &Path) -> usize {
+    let here = script.parent().unwrap();
+    let count = |sub: &str, ext: &str| {
+        std::fs::read_dir(here.join(sub))
+            .map(|d| {
+                d.filter(|e| {
+                    e.as_ref()
+                        .is_ok_and(|e| e.file_name().to_string_lossy().ends_with(ext))
+                })
+                .count()
+            })
+            .unwrap_or(0)
+    };
+    let wrapper = here.join("../wrapper/wrapper.flat.hex").exists() as usize;
+    count("programs", ".flat.hex") + count("probes", ".uplc") + wrapper
+}
+
+/// A copy of the kit's differential/ at <dir>/judge/differential as a maker
+/// may leave it: no judge/wrapper/ beside it (README item 9) and programs/
+/// replaced, here by BASE alone (item 7). Returns its run-ci.sh.
+fn a_makers_differential(dir: &Path) -> PathBuf {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let (f, t) = (e.path(), to.join(e.file_name()));
+            if e.file_type().unwrap().is_dir() {
+                copy(&f, &t);
+            } else {
+                std::fs::copy(&f, &t).unwrap();
+            }
+        }
+    }
+    let to = dir.join("judge/differential");
+    copy(&differential_dir(), &to);
+    std::fs::remove_dir_all(to.join("programs")).unwrap();
+    std::fs::create_dir_all(to.join("programs")).unwrap();
+    std::fs::write(
+        to.join("programs/mine.flat.hex"),
+        "01010022337006eb4008cdc01bad00148001\n",
+    )
+    .unwrap();
+    assert!(!dir.join("judge/wrapper").exists());
+    to.join("run-ci.sh")
+}
+
 #[test]
 fn run_ci_never_reports_success_without_a_comparison() {
-    let script = differential_dir().join("run-ci.sh");
+    let copy = Dir::new("no-wrapper");
+    let without = a_makers_differential(&copy.0);
+    for platform in PLATFORMS {
+        for script in [differential_dir().join("run-ci.sh"), without.clone()] {
+            never_reports_success(&script, platform);
+        }
+    }
+}
+
+fn never_reports_success(script: &Path, platform: &str) {
+    let script = script.to_path_buf();
+    let env = [("UPLC_KIT_TEST_PLATFORM", platform)];
     // The real judge, with a stand-in wrapper-cases beside it (Task 12).
     let d = Dir::new("never");
     let judge = d.0.join("uplc-judge");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_uplc-judge"), &judge).unwrap();
     stand_in_wrapper_cases(&d.0);
-    let out = bash(&script, &["/bin/sh", judge.to_str().unwrap()], &[]);
+    let out = bash(&script, &["/bin/sh", judge.to_str().unwrap()], &env);
     let lines = report_lines(&out);
-    let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
-    // Off Linux: 6 toy programs, 6 probes and the wrapper run (each "not
-    // run"), then the summary. On Linux, /bin/sh is not the pinned
-    // executable: the first
-    // agreement run exits 2 and ends the agreement section. The divergence
-    // probes before it print no JSON line, and, all "unknown", never change
-    // the exit.
-    let runs = if linux { 1 } else { 13 };
+    let linux = platform == "linux-x86_64";
+    // Off Linux: every program, every probe and the wrapper run if there is
+    // a wrapper (each "not run"; 6 + 6 + 1 for the toy), then the summary.
+    // On Linux, /bin/sh is not the pinned executable: the first agreement
+    // run exits 2 and ends the agreement section. The divergence probes
+    // before it print no JSON line, and, all "unknown", never change the
+    // exit.
+    let runs = if linux { 1 } else { agreement_runs(&script) };
     assert_eq!(lines.len(), runs + 1, "{lines:?}");
     let summary = &lines[runs];
     assert_eq!(summary["ok"], false);
@@ -179,7 +265,7 @@ fn run_ci_never_reports_success_without_a_comparison() {
     let out = bash(
         &d.0.join("run-ci.sh"),
         &["/bin/sh", judge.to_str().unwrap()],
-        &[],
+        &env,
     );
     assert_eq!(out.status.code(), Some(3));
     let lines = report_lines(&out);
@@ -190,7 +276,7 @@ fn run_ci_never_reports_success_without_a_comparison() {
         lines[0]
     );
 
-    let out = bash(&script, &[], &[]);
+    let out = bash(&script, &[], &env);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(json_lines(&out).len(), 1);
 }
@@ -220,7 +306,18 @@ fn run_ci_exit_status_follows_the_most_serious_run() {
         std::fs::set_permissions(&judge, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     stand_in_wrapper_cases(&d.0);
-    let script = differential_dir().join("run-ci.sh");
+    let copy = Dir::new("fakejudge-no-wrapper");
+    let without = a_makers_differential(&copy.0);
+    for script in [differential_dir().join("run-ci.sh"), without] {
+        exit_status_follows(&script, &judge);
+    }
+}
+
+fn exit_status_follows(script: &Path, judge: &Path) {
+    let script = script.to_path_buf();
+    // Every program, every probe and the wrapper run (if any), then the
+    // summary.
+    let runs = agreement_runs(&script);
     let run = |exit: &str, ran: &str| {
         let out = bash(
             &script,
@@ -234,18 +331,17 @@ fn run_ci_exit_status_follows_the_most_serious_run() {
             lines.len(),
         )
     };
-    // 6 programs, 6 probes and the wrapper run, then the summary.
     let (code, summary, n) = run("0", "true");
-    assert_eq!((code, n), (0, 14), "{summary}");
+    assert_eq!((code, n), (0, runs + 1), "{summary}");
     assert_eq!(
         (&summary["ok"], &summary["agreed"]),
-        (&Value::Bool(true), &Value::from(13))
+        (&Value::Bool(true), &Value::from(runs))
     );
     // Exit 0 without "ran": true is never success.
     let (code, summary, _) = run("0", "false");
     assert_eq!(code, 2, "{summary}");
     let (code, summary, n) = run("1", "true");
-    assert_eq!((code, n), (1, 14), "{summary}");
+    assert_eq!((code, n), (1, runs + 1), "{summary}");
     // The first agreement run that exits 2 ends the agreement section (the
     // 80 divergence probes before it all ran).
     let (code, summary, n) = run("2", "true");

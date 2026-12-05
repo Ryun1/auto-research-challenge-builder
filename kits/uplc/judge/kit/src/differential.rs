@@ -149,6 +149,21 @@ pub fn platform_supported() -> bool {
     cfg!(all(target_os = "linux", target_arch = "x86_64"))
 }
 
+/// The platform `uplc-judge differential` acts on: [`platform_supported`],
+/// unless `UPLC_KIT_TEST_PLATFORM` (tests only) names one. `other` takes the
+/// "not run" path (exit 3) anywhere; `linux-x86_64` takes the Linux path
+/// anywhere, where the executable must still be the pinned one, which runs
+/// only on x86_64 Linux. Neither can make a run succeed that would not: "not
+/// run" is never success, and off Linux the Linux path ends in a refusal or
+/// a failed run. Any other value is ignored.
+pub fn platform_supported_for_this_run() -> bool {
+    match std::env::var("UPLC_KIT_TEST_PLATFORM").as_deref() {
+        Ok("other") => false,
+        Ok("linux-x86_64") => true,
+        _ => platform_supported(),
+    }
+}
+
 /// What the CLI prints, with exit 3, where the executable cannot run.
 pub fn not_run_report() -> Value {
     json!({
@@ -1659,32 +1674,47 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
 
     #[test]
     fn the_toy_files_are_the_plan_table() {
+        // A maker replaces programs/ and toy-cases.json (README item 7): each
+        // is checked only while it is still the toy's (the toy's six program
+        // names; case ids a to e), so the kit's tests stay green after.
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../differential");
-        for (name, hex) in [
+        let toy = [
             ("base", "01010022337006eb4008cdc01bad00148001"),
             ("fast", "01010022337006eb4008dd680081"),
             ("off-by-one", "01010022337006eb4008cdc01bad00148009"),
             ("partial", "01010022375a0041"),
             ("constant", "01010022480001"),
             ("lut", "01010022337006eb4008cdc29bad0014820225e9"),
-        ] {
-            let text = std::fs::read_to_string(format!("{dir}/programs/{name}.flat.hex")).unwrap();
-            assert_eq!(text, format!("{hex}\n"));
+        ];
+        let mut names: Vec<String> = std::fs::read_dir(format!("{dir}/programs"))
+            .map(|d| {
+                d.filter_map(|e| e.ok()?.file_name().into_string().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        let mut toy_names: Vec<String> = toy.iter().map(|t| format!("{}.flat.hex", t.0)).collect();
+        toy_names.sort();
+        if names == toy_names {
+            for (name, hex) in toy {
+                let text =
+                    std::fs::read_to_string(format!("{dir}/programs/{name}.flat.hex")).unwrap();
+                assert_eq!(text, format!("{hex}\n"));
+            }
         }
-        let cases: Value = serde_json::from_str(
-            &std::fs::read_to_string(format!("{dir}/toy-cases.json")).unwrap(),
-        )
-        .unwrap();
+        let Ok(text) = std::fs::read_to_string(format!("{dir}/toy-cases.json")) else {
+            return;
+        };
+        let cases: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         let ids: Vec<&str> = cases["cases"]
             .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| c["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids, ["a", "b", "c", "d", "e"]);
-        assert_eq!(
-            cases["cases"][4]["args"],
-            json!([{"bytes": "00"}, {"int": "1"}])
-        );
+            .map(|a| a.iter().filter_map(|c| c["id"].as_str()).collect())
+            .unwrap_or_default();
+        if ids == ["a", "b", "c", "d", "e"] {
+            assert_eq!(
+                cases["cases"][4]["args"],
+                json!([{"bytes": "00"}, {"int": "1"}])
+            );
+        }
     }
 }

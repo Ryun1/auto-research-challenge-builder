@@ -238,6 +238,8 @@ fn uplc_kit_scaffold_preflight_and_submission() {
     let (status, detail) = check(&pf, "kit placeholders");
     assert_eq!(status, "warn", "{pf}");
     assert!(detail.contains("[KIT-TOY]"), "{detail}");
+    // The toy wrapper is toy text too.
+    assert!(detail.contains("judge/wrapper/wrapper.uplc"), "{detail}");
     // Preflight works on copies: the scaffold gains no build output.
     assert!(!ch.join("judge/bin").exists() && !ch.join("judge/target").exists());
 

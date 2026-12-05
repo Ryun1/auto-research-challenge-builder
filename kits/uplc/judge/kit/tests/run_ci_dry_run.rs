@@ -26,6 +26,10 @@ use uplc_kit::program::{read_program, with_programs, Checked};
 const KIT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 const JUDGE: &str = env!("CARGO_BIN_EXE_uplc-judge");
 const BASE: &str = "01010022337006eb4008cdc01bad00148001";
+/// The toy wrapper (judge/wrapper/wrapper.flat.hex as shipped), embedded: a
+/// maker replaces or deletes judge/wrapper/ (README item 9), and these tests
+/// must not read it.
+const TOY_WRAPPER: &str = "010100223232325333573466e212000001149858cc010d5d09aab9e37546ae84d5d11aab9e37540026ae84d5d10011aba1357446ae88004d55cf1baa0011";
 
 fn differential_dir() -> PathBuf {
     Path::new(KIT).join("differential")
@@ -217,7 +221,30 @@ struct Ran {
     step_summary: String,
 }
 
+/// Runs the script once per platform the judge can be told it is on
+/// (`UPLC_KIT_TEST_PLATFORM`): run-ci.sh reads no platform itself and the
+/// stand-in judges ignore it, so both runs must end alike. Returns the last.
 fn run_script(d: &Path, script: &Path, judge: &Path, direct: &Path, sha: &str) -> Ran {
+    let other = run_script_on("other", d, script, judge, direct, sha);
+    let linux = run_script_on("linux-x86_64", d, script, judge, direct, sha);
+    assert_eq!(
+        (other.code, &other.summary),
+        (linux.code, &linux.summary),
+        "the platform changed the run:\n{}\n----\n{}",
+        other.log,
+        linux.log
+    );
+    linux
+}
+
+fn run_script_on(
+    platform: &str,
+    d: &Path,
+    script: &Path,
+    judge: &Path,
+    direct: &Path,
+    sha: &str,
+) -> Ran {
     let step = d.join("step-summary.md");
     let _ = std::fs::remove_file(&step);
     let out = Command::new("bash")
@@ -225,10 +252,23 @@ fn run_script(d: &Path, script: &Path, judge: &Path, direct: &Path, sha: &str) -
         .args([direct.to_str().unwrap(), judge.to_str().unwrap()])
         .env("CB_UPLC_RUN_CI_TEST_SHA256", sha)
         .env("GITHUB_STEP_SUMMARY", &step)
+        .env("UPLC_KIT_TEST_PLATFORM", platform)
         .output()
         .unwrap();
     let log = String::from_utf8(out.stdout).unwrap();
-    let summary: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    // The log always ends with one JSON line; when it does not, the whole
+    // log and stderr are the diagnosis.
+    let summary: Value = log
+        .lines()
+        .last()
+        .and_then(|l| serde_json::from_str(l).ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "{platform}: the log does not end with a JSON line (exit {:?})\n{log}\n---- stderr ----\n{}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
     for line in log.lines() {
         assert!(
             line.len() <= 320 || line.starts_with('{'),
@@ -1002,7 +1042,7 @@ fn the_wrapper_run_is_the_baseline_inside_the_wrapper_on_wrapper_cases() {
     let agree = vec![probe(1, "agrees", VALUE, ok_with("(con integer 7)"), "")];
     let (script, judge, direct, sha) = layout(&judge_dir, &[], &agree);
     let costs = mainnet().unwrap();
-    let wrapper_hex = std::fs::read(Path::new(KIT).join("wrapper/wrapper.flat.hex")).unwrap();
+    let wrapper_hex = format!("{TOY_WRAPPER}\n").into_bytes();
     std::fs::create_dir_all(judge_dir.join("wrapper")).unwrap();
     std::fs::write(judge_dir.join("wrapper/wrapper.flat.hex"), &wrapper_hex).unwrap();
     std::fs::create_dir_all(d.0.join("baseline")).unwrap();
@@ -1127,4 +1167,39 @@ fn the_wrapper_run_is_the_baseline_inside_the_wrapper_on_wrapper_cases() {
     let r = run_script(&d.0, &script, &logged, &direct, &sha);
     assert_eq!(r.code, 2, "{}", r.log);
     line(&r.log, "-- wrapper: wrapper-cases failed");
+}
+
+// ---- the single exit point (CI run 2 of PR #125) ----
+
+#[test]
+fn a_run_that_stops_anywhere_still_ends_with_one_json_line() {
+    // report.pl failing in the agreement section stops the script under
+    // set -e, inside a function: the EXIT trap prints the summary line.
+    let d = Dir::new("stops");
+    let agree = vec![probe(1, "agrees", VALUE, ok_with("(con integer 7)"), "")];
+    let (script, judge, direct, sha) = layout(&d.0, &[], &agree);
+    let report = script.parent().unwrap().join("report.pl");
+    let text = std::fs::read_to_string(&report).unwrap();
+    let broken = text.replacen(
+        "use strict;",
+        "use strict;\nexit 7 if ($ARGV[0] // '') eq 'agreement';",
+        1,
+    );
+    assert_ne!(text, broken);
+    std::fs::write(&report, broken).unwrap();
+    let r = run_script(&d.0, &script, &judge, &direct, &sha);
+    assert_eq!(r.code, 2, "{}", r.log);
+    let detail = r.summary["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("run-ci.sh stopped before its summary (status 7 at line "),
+        "{detail}"
+    );
+    assert_eq!(r.summary["ok"], false);
+    assert_eq!(r.summary["exit"], 2);
+    // The agreement run's report was printed before it stopped.
+    assert!(
+        r.log.contains("-- programs/agrees.flat.hex\n{"),
+        "{}",
+        r.log
+    );
 }

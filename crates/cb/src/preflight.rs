@@ -620,7 +620,9 @@ fn fact(ok: bool, secs: f64) -> Fact {
 /// The marker a kit puts on toy text the challenge maker must replace.
 const KIT_TOY: &str = "[KIT-TOY]";
 
-/// The files among the ones a kit's toy text lives in that still carry [`KIT_TOY`].
+/// The files among the ones a kit's toy text lives in that still carry
+/// [`KIT_TOY`]. `judge/wrapper/wrapper.uplc` is the UPLC kit's toy wrapper
+/// (a maker replaces or deletes it; a missing file is not listed).
 pub(crate) fn kit_placeholders(dir: &Path) -> Vec<String> {
     [
         "THREAT_MODEL.md",
@@ -628,6 +630,7 @@ pub(crate) fn kit_placeholders(dir: &Path) -> Vec<String> {
         "PROMPT.md",
         "README.md",
         "context.toml",
+        "judge/wrapper/wrapper.uplc",
     ]
     .into_iter()
     .filter(|f| std::fs::read_to_string(dir.join(f)).is_ok_and(|t| t.contains(KIT_TOY)))
@@ -1115,7 +1118,7 @@ mod tests {
         assert!(kit_placeholders(&d).is_empty());
         std::fs::write(d.join("THREAT_MODEL.md"), "x [KIT-TOY]\n").unwrap();
         std::fs::write(d.join("SUBMITTING.md"), "done\n").unwrap();
-        // Only the five files are read; the marker in words is not the marker.
+        // Only the listed files are read; the marker in words is not the marker.
         std::fs::write(d.join("NOTES.md"), "[KIT-TOY]\n").unwrap();
         std::fs::write(
             d.join("README.md"),
@@ -1125,6 +1128,27 @@ mod tests {
         assert_eq!(kit_placeholders(&d), ["THREAT_MODEL.md"]);
         std::fs::write(d.join("context.toml"), "a = \"b [KIT-TOY]\"\n").unwrap();
         assert_eq!(kit_placeholders(&d), ["THREAT_MODEL.md", "context.toml"]);
+        // The UPLC kit's toy wrapper, in a comment of its text.
+        std::fs::create_dir_all(d.join("judge/wrapper")).unwrap();
+        std::fs::write(
+            d.join("judge/wrapper/wrapper.uplc"),
+            "-- toy\n(program 1.1.0 (con unit ()))\n",
+        )
+        .unwrap();
+        assert_eq!(kit_placeholders(&d), ["THREAT_MODEL.md", "context.toml"]);
+        std::fs::write(
+            d.join("judge/wrapper/wrapper.uplc"),
+            "-- toy [KIT-TOY]\n(program 1.1.0 (con unit ()))\n",
+        )
+        .unwrap();
+        assert_eq!(
+            kit_placeholders(&d),
+            [
+                "THREAT_MODEL.md",
+                "context.toml",
+                "judge/wrapper/wrapper.uplc"
+            ]
+        );
     }
 
     /// Only a failed verify that says `"infra": true` is the infrastructure's.

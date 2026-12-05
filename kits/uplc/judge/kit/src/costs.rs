@@ -257,6 +257,25 @@ impl Costs {
             * FEE_UNITS_PER_LOVELACE as u128
     }
 
+    /// The reference-script fee of one transaction that runs the scripts of
+    /// `flat_bytes` bytes of flat each (a candidate and its wrapper, say), in
+    /// units of 1e-7 lovelace. The ledger prices a transaction's reference
+    /// scripts by their total size, so the tier applies to the sum of their
+    /// `ref_script_bytes`: past `REF_SCRIPT_TIER_BYTES` in total it is
+    /// `u128::MAX`. Below, the sum of each script's `ref_script_fee_e7`.
+    pub fn ref_scripts_fee_e7(&self, flat_bytes: &[usize]) -> u128 {
+        let total = flat_bytes
+            .iter()
+            .fold(0usize, |s, &b| s.saturating_add(ref_script_bytes(b)));
+        if total > REF_SCRIPT_TIER_BYTES {
+            return u128::MAX;
+        }
+        // Below 2^15 · 2^64 · 2^24: no overflow.
+        total as u128
+            * self.min_fee_ref_script_cost_per_byte as u128
+            * FEE_UNITS_PER_LOVELACE as u128
+    }
+
     /// The fee of one run, in units of 1e-7 lovelace: the execution fee of
     /// `u` plus the reference-script fee of `flat_bytes` (saturating).
     pub fn total_fee_e7(&self, u: ExUnits, flat_bytes: usize) -> u128 {
@@ -338,6 +357,19 @@ mod tests {
         // 25,597 B of flat are 25,600 B charged, the last linear size.
         assert_eq!(c.ref_script_fee_e7(25_597), 25_600 * 15 * 10_000_000);
         assert_eq!(c.ref_script_fee_e7(25_598), u128::MAX);
+        // Several scripts in one transaction: the tier is on their total.
+        assert_eq!(c.ref_scripts_fee_e7(&[]), 0);
+        assert_eq!(
+            c.ref_scripts_fee_e7(&[18, 14]),
+            c.ref_script_fee_e7(18) + c.ref_script_fee_e7(14)
+        );
+        assert_eq!(c.ref_scripts_fee_e7(&[25_597]), c.ref_script_fee_e7(25_597));
+        assert_eq!(
+            c.ref_scripts_fee_e7(&[16_384, 9_210]),
+            25_600 * 15 * 10_000_000
+        );
+        assert_eq!(c.ref_scripts_fee_e7(&[16_384, 9_211]), u128::MAX);
+        assert_eq!(c.ref_scripts_fee_e7(&[usize::MAX, usize::MAX]), u128::MAX);
         let base = ExUnits {
             cpu: 548_004,
             mem: 2_068,

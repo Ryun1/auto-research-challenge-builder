@@ -16,9 +16,15 @@
 #      with toy-cases.json, and on every probes/*.uplc (imported first) with
 #      no arguments. Each report as one JSON line, then one line per case, and
 #      Haskell's output for every case that did not agree;
+#   4b. the wrapper: the baseline inside judge/wrapper/ on wrapper-cases
+#      --seed 1, one more agreement run (skipped without judge/wrapper/);
 #   then a summary, one JSON line. Report and summary lines are the only lines
 #   that start with "{". Every other line comes from report.pl, which keeps
-#   each one printable ASCII and bounded.
+#   each one printable ASCII and bounded. The log always ends with one JSON
+#   line: every exit prints one, and a run that stops anywhere else (a command
+#   that fails under set -e, a broken tool) prints {"ok": false, "detail":
+#   "run-ci.sh stopped ...", "exit": 2} from its EXIT trap and exits 2. Only
+#   SIGKILL can end it without that line.
 #
 # The executable is run directly (sections 1, 2 and the direct runs of 3) only
 # when its sha256 is the pin's, as the judge runs it: from a fresh temp
@@ -49,17 +55,37 @@
 # only if every run ends just under its timeout. The judge kills a case at
 # 120 s and a direct run here is killed at DIRECT_LIMIT = 30 s. Section 1:
 # 30 s; section 2: 2 x 30 s; section 3: 80 probes x (120 s + 30 s), 200 min;
-# section 4: 6 programs x 5 cases + 6 probes = 36 cases x 120 s, 72 min. In
-# all about 4.5 h, so the CI job's 30-minute timeout is the real bound (the
+# section 4: 6 programs x 5 cases + 6 probes = 36 cases x 120 s, 72 min;
+# section 4b: the wrapper's 4 cases x 120 s, 8 min. In all about 4.6 h, so the CI job's 30-minute timeout is the real bound (the
 # first timeout in section 3 ends it, so in practice 150 s there). A
 # looping program costs one timeout in section 3 (it ends the section) and
 # one per agreement run in section 4 (the first ends the section).
-set -euo pipefail
+set -eEuo pipefail
+
+# The single exit point: whatever ends the run, the log ends with one JSON
+# line. Every deliberate exit prints its own and sets printed=1 first.
+printed=0
+failed_line=''
+tmp=''
+# The failing command's line, and inside a function the lines it was called
+# from (digits and spaces only: safe in the JSON line).
+trap 'failed_line="$LINENO${FUNCNAME[0]:+ in ${FUNCNAME[*]} called from lines ${BASH_LINENO[*]}}"' ERR
+on_exit() {
+  local status=$?
+  [ -z "$tmp" ] || rm -rf "$tmp"
+  if [ "$printed" = 0 ]; then
+    printf '{"ok": false, "detail": "run-ci.sh stopped before its summary (status %s at line %s)", "exit": 2}\n' \
+      "$status" "${failed_line:-unknown}"
+    exit 2
+  fi
+}
+trap on_exit EXIT
 
 here=$(cd "$(dirname "$0")" && pwd)
 DIRECT_LIMIT=30
 
 if [ $# -ne 2 ]; then
+  printed=1
   echo '{"ok": false, "detail": "usage: run-ci.sh <uplc-exe> <uplc-judge>"}'
   exit 2
 fi
@@ -73,6 +99,7 @@ esac
 
 # fail <detail>: a broken kit copy or tool; exit 2 with one JSON line.
 fail() {
+  printed=1
   printf '{"ok": false, "detail": "%s"}\n' "$1"
   exit 2
 }
@@ -101,6 +128,7 @@ while read -r row label expect extra; do
     rust-laxer)
       # The judge would rank a program the node rejects: that needs a guard
       # (kit/src/eval.rs GUARDS), never a recorded expectation.
+      printed=1
       printf '{"ok": false, "detail": "%s"}\n' "divergence-probes.txt: $label expects rust-laxer: the judge returns a value where the node fails; add a guard (Ruling K16) instead of recording it"
       exit 1
       ;;
@@ -124,7 +152,6 @@ for f in "$here"/divergence/*.uplc; do
 done
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/uplc-run-ci.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
 printf '%s\n' '{"cases": [{"id": "probe", "args": []}]}' > "$tmp/probe-cases.json"
 printf '%s' "$probe_list" > "$tmp/divergence-probes"
 
@@ -392,6 +419,7 @@ fi
 # ---- end 4b -----------------------------------------------------------------
 
 if [ "$programs" = 0 ] || [ "$runs" = 0 ]; then
+  printed=1
   echo '{"ok": false, "detail": "nothing was compared: no programs/*.flat.hex"}'
   exit 3
 fi
@@ -409,6 +437,7 @@ case $div_worst in
 esac
 ok=false
 [ "$worst" != 0 ] || ok=true
+printed=1
 printf '{"ok": %s, "runs": %d, "agreed": %d, "stopped_early": %s, "divergence": {"probes": %d, "unknown": %d, "as_expected": %d, "contradicted": %d, "uncheckable": %d, "observed": {"agree": %d, "rust-stricter": %d, "rust-laxer": %d, "mismatch": %d, "not-compared": %d}, "stopped_early": %s}, "exit": %d}\n' \
   "$ok" "$runs" "$agreed" "$([ "$stopped" = 1 ] && echo true || echo false)" \
   "$n_div" "$div_unknown" "$div_as_expected" "$div_contradicted" "$div_uncheckable" \

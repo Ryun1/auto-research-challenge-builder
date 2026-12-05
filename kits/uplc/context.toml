@@ -9,5 +9,5 @@ stakes = "This is the UPLC kit's toy: it exists to show the judge working, not t
 why_this_instance = "The toy's cases are two Data integers in [−2^62, 2^62); every case costs the same, so the score measures one program shape. [KIT-TOY]"
 
 cautions = [
-  "The ranked fee counts one run of the program with its arguments, not a whole transaction or a validator's ScriptContext; `fidelity_wrapper_fee` reports, without ranking, the cost inside a toy spending validator on a mock ScriptContext. [KIT-TOY]",
+  "The ranked fee counts one run of the program with its arguments, not a whole transaction or a validator's ScriptContext; `fidelity_wrapper_fee` reports, without ranking, the script part of the fee inside a toy spending validator on a mock ScriptContext (no spent input, no redeemer map, no transaction size fee), not a transaction's fee. [KIT-TOY]",
 ]

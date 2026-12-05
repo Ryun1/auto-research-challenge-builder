@@ -19,13 +19,11 @@
 
 use harness::{
     bench_phase_limits, bench_watched, iface, labels, quiet_panics, read_program_file,
-    seed_from_env, wrapper_metric_watched, wrapper_phase_limits, wrapper_unavailable, Failure,
-    FileError, CANDIDATE, REFERENCE,
+    seed_from_env, wrapper_phase, wrapper_unavailable, Failure, FileError, CANDIDATE, REFERENCE,
 };
 use serde_json::{json, Map, Value};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 use uplc_kit::costs;
 use uplc_kit::watchdog::{self, Progress};
 
@@ -64,7 +62,6 @@ fn run() -> (u8, Value) {
     let labels = labels(&workload);
     let progress = Progress::new();
     let limits = watchdog::limits_for_this_build(bench_phase_limits(&workload));
-    let wrapper_cases = iface::wrapper_cases(seed);
     // The score, once known: from then on a trip only loses the wrapper fee.
     let scored: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
     let stash = scored.clone();
@@ -110,19 +107,15 @@ fn run() -> (u8, Value) {
         Err(Failure::Infra(e)) => return infra(e),
     };
     *scored.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone());
-    let wrapper_limits = watchdog::limits_for_this_build(wrapper_phase_limits(&wrapper_cases));
-    progress.new_phase(2 * n, wrapper_limits, Instant::now());
-    let m = match read_program_file(iface::WRAPPER) {
-        Ok(w) => wrapper_metric_watched(&candidate, &w, &wrapper_cases, &costs, Some(progress)),
-        // The OS error text is not published; the path is the judge's own.
-        Err(FileError::Unreadable(_)) => {
-            wrapper_unavailable(format!("cannot read {}", iface::WRAPPER))
-        }
-        Err(FileError::TooLarge(r)) => wrapper_unavailable(format!(
-            "the wrapper: program refused ({}): {}",
-            r.code, r.detail
-        )),
-    };
+    // The wrapper's cases are built only now, inside `wrapper_phase`: a
+    // panic in the challenge's wrapper_cases cannot touch the score.
+    let m = wrapper_phase(
+        &candidate,
+        iface::WRAPPER,
+        || iface::wrapper_cases(seed),
+        &costs,
+        Some((progress, 2 * n)),
+    );
     with_wrapper(&mut v, m);
     (0, v)
 }
