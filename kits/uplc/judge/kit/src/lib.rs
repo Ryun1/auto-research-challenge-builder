@@ -3,3 +3,5 @@
 
 /// The exact `uplc` crate version the judge evaluates with (pinned in Cargo.toml).
 pub const UPLC_CRATE: &str = "1.1.24";
+
+pub mod costs;

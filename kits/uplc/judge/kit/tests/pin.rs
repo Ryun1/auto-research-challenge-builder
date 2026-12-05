@@ -19,4 +19,10 @@ fn version_prints_one_json_object() {
     assert!(out.status.success());
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["uplc_crate"], "1.1.24");
+    assert_eq!(v["protocol_major"], 11);
+    assert_eq!(v["plutus_v3_params"], 350);
+    assert_eq!(
+        v["plutus_v3_sha256"],
+        "6b74a19b00bcca178a4c723c0ce871d41fc5c5a417d738798faea60930961b4e"
+    );
 }
