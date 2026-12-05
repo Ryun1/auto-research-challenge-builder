@@ -85,8 +85,13 @@ impl Flow {
     /// The child's environment. `GITHUB_ACTIONS` changes what `cb gate` requires, and CI runs
     /// these tests with it set, so it is cleared here and set only where a test means it.
     fn env(&self, c: &mut Command) {
+        // A git hook or a caller's environment can set these; they would point the
+        // test's git commands at another repository.
         c.current_dir(&self.repo)
             .env_remove("GITHUB_ACTIONS")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE")
             .env("TMPDIR", self.tmp.join("tmp"))
             .env("GIT_CONFIG_GLOBAL", self.tmp.join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -287,6 +292,7 @@ impl Flow {
 
 #[test]
 fn patch_flow_from_work_to_record() {
+    let _serial = serial();
     let f = Flow::new();
 
     // 1. The baseline record.
@@ -399,8 +405,23 @@ fn patch_flow_from_work_to_record() {
     assert!(err.contains("candidates"), "{err}");
 }
 
+/// `cb patch` computes tree ids against a temporary object database; it leaves nothing
+/// behind in `$TMPDIR`.
+#[test]
+fn patch_leaves_nothing_in_tmpdir() {
+    let _serial = serial();
+    let f = Flow::new();
+    f.make_patch("alice-first", "40\n", "lower");
+    let left: Vec<_> = std::fs::read_dir(f.tmp.join("tmp"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "left in TMPDIR: {left:?}");
+}
+
 #[test]
 fn version_flag_prints_the_crate_version() {
+    let _serial = serial();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_cb"))
         .arg("--version")
         .output()
@@ -409,5 +430,21 @@ fn version_flag_prints_the_crate_version() {
         String::from_utf8_lossy(&out.stdout).trim(),
         concat!("cb ", env!("CARGO_PKG_VERSION"))
     );
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.0");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.2.0");
+}
+
+/// Every test in this binary holds this lock for its whole run. On Linux,
+/// `execve` of a file that some process still has open for writing fails
+/// with ETXTBSY ("Text file busy"). A test writes its stand-in executables
+/// and then runs them; if another test thread forks (any `Command::spawn`)
+/// while the file is open for writing, the child holds a copy of that
+/// descriptor until its own exec, and an exec of the stand-in in that window
+/// fails. Writing to a temp name and renaming does not help: the inherited
+/// descriptor is on the same inode. Holding one lock from before the first
+/// write until every spawned process has exited means no fork in this
+/// binary can overlap a write. (macOS has no ETXTBSY for scripts, so this
+/// showed only on Linux CI.)
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }

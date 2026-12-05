@@ -102,9 +102,19 @@ fn diff_offset(text: &str) -> Option<usize> {
     text.find(&format!("\n{DIFF_START}")).map(|i| i + 1)
 }
 
-/// First `MAX_QUOTED` characters of untrusted text, for error messages.
+/// First `MAX_QUOTED` characters of untrusted text, for error messages. Each character
+/// `is_invisible` matches is shown as `U+XXXX`, never raw (Ruling 16).
 fn quote(s: &str) -> String {
-    s.chars().take(MAX_QUOTED).collect()
+    s.chars()
+        .take(MAX_QUOTED)
+        .map(|c| {
+            if is_invisible(c) {
+                format!("U+{:04X}", c as u32)
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// Splits a patch file into header, notes and the diff text (from the first "diff --git " line).
@@ -245,9 +255,6 @@ pub struct FileChange {
 #[derive(Debug)]
 pub struct Patch {
     pub header: Header,
-    /// Read only by tests so far; kept so a parsed patch carries the whole file.
-    #[allow(dead_code)]
-    pub notes: String,
     pub files: Vec<FileChange>,
 }
 
@@ -273,12 +280,8 @@ pub fn parse(bytes: &[u8]) -> Result<Patch, Vec<String>> {
                 Some(at) => parse_diff(&text[at..], line_of(at), &mut errors),
                 None => Vec::new(),
             };
-            if let (Some((header, notes, _)), true) = (head, errors.is_empty()) {
-                return Ok(Patch {
-                    header,
-                    notes,
-                    files,
-                });
+            if let (Some((header, _, _)), true) = (head, errors.is_empty()) {
+                return Ok(Patch { header, files });
             }
         }
     }
@@ -546,12 +549,46 @@ fn files(dir: &Path) -> Result<Vec<(String, u64)>, String> {
     Ok(acc)
 }
 
-/// Runs git in `dir` with `input` on stdin.
-fn git_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+/// An empty bare SHA-1 repository under the scratch root, used only as the object database
+/// `tree_id` hashes against (nothing is ever written to it). Naming it with `--git-dir` means
+/// an enclosing repository, SHA-256 or not, cannot change the ids. Removed when dropped, so no
+/// command leaves one behind in `$TMPDIR`.
+struct ObjectDb(PathBuf);
+
+impl Drop for ObjectDb {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn object_db() -> Result<ObjectDb, String> {
+    let dir = crate::paths::scratch("objdb");
+    let dir = std::path::absolute(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let db = ObjectDb(dir);
+    let out = std::process::Command::new("git")
+        .args(["init", "--bare", "-q", "--object-format=sha1"])
+        .arg(&db.0)
+        .current_dir(&db.0)
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git init --bare: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(db)
+}
+
+/// Runs `git --git-dir <db> args` in `db` with `input` on stdin.
+fn git_stdin(db: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
     use std::process::{Command, Stdio};
     let mut child = Command::new("git")
+        .arg("--git-dir")
+        .arg(db)
         .args(args)
-        .current_dir(dir)
+        .current_dir(db)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -577,16 +614,19 @@ fn git_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String>
 }
 
 /// Identity of a tree's contents: git blob id of each regular file, then the git blob id of the
-/// "<blob> <path>\n" listing sorted by path. Errors on a symlink or other non-regular entry.
+/// "<blob> <path>\n" listing sorted by path. Ids are SHA-1 whatever repository encloses `dir`.
+/// Errors on a symlink or other non-regular entry.
 pub fn tree_id(dir: &Path) -> Result<String, String> {
     let files = files(dir)?;
+    let db = object_db()?;
+    let db = &db.0;
     if let Some((p, _)) = files.iter().find(|(p, _)| p.contains('\n')) {
         return Err(format!("`{}`: a newline in a file name", p.escape_debug()));
     }
     let blobs = if files.is_empty() {
         String::new()
     } else {
-        // Absolute paths: inside a git work tree, git resolves relative ones from its top level.
+        // Absolute paths: git resolves relative ones from its own directory, not ours.
         let abs = std::path::absolute(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let abs = abs
             .to_str()
@@ -594,7 +634,7 @@ pub fn tree_id(dir: &Path) -> Result<String, String> {
             .ok_or_else(|| format!("{}: not a usable directory name", dir.display()))?;
         let paths: String = files.iter().map(|(p, _)| format!("{abs}/{p}\n")).collect();
         let out = git_stdin(
-            dir,
+            db,
             &["hash-object", "--no-filters", "--stdin-paths"],
             paths.as_bytes(),
         )?;
@@ -613,7 +653,7 @@ pub fn tree_id(dir: &Path) -> Result<String, String> {
         .zip(&files)
         .map(|(b, (p, _))| format!("{b} {p}\n"))
         .collect();
-    let id = git_stdin(dir, &["hash-object", "--stdin"], listing.as_bytes())?;
+    let id = git_stdin(db, &["hash-object", "--stdin"], listing.as_bytes())?;
     Ok(String::from_utf8_lossy(&id).trim().to_string())
 }
 
@@ -1584,6 +1624,39 @@ min_improvement_bips = 100
         let c = tree(&[("x", b"1\n"), ("d/z", b"2\n")]);
         assert_eq!(tree_id(&a).unwrap(), tree_id(&b).unwrap());
         assert_ne!(tree_id(&a).unwrap(), tree_id(&c).unwrap());
+    }
+
+    #[test]
+    fn tree_id_has_a_golden_value_even_inside_a_sha256_repository() {
+        let a = tree(&[("x", b"1\n"), ("d/y", b"2\n")]);
+        assert_eq!(
+            tree_id(&a).unwrap(),
+            "029041b738b7252c038ff077a47cdab36df74010"
+        );
+        let repo = paths::scratch("sha256-repo");
+        std::fs::create_dir_all(repo.join("t/d")).unwrap();
+        crate::pipeline::tests::sh(&repo, "git init -q --object-format=sha256");
+        std::fs::write(repo.join("t/x"), "1\n").unwrap();
+        std::fs::write(repo.join("t/d/y"), "2\n").unwrap();
+        assert_eq!(
+            tree_id(&repo.join("t")).unwrap(),
+            "029041b738b7252c038ff077a47cdab36df74010"
+        );
+    }
+
+    #[test] // Ruling 16
+    fn malformed_header_lines_never_quote_invisible_characters() {
+        let bad = |t: &str| split(t).unwrap_err().join("; ");
+        let e = bad(&OK.replace("Model: m1", "Mo\u{202E}del: m1"));
+        assert!(
+            e.contains("unknown header key") && e.contains("U+202E") && !e.contains('\u{202E}'),
+            "{e}"
+        );
+        let e = bad(&OK.replace("Model: m1", "no colon \u{200B} here"));
+        assert!(
+            e.contains("not `Key: value`") && e.contains("U+200B") && !e.contains('\u{200B}'),
+            "{e}"
+        );
     }
 
     #[test]

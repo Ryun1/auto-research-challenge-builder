@@ -488,6 +488,26 @@ pub(crate) fn metrics(r: &Run) -> Option<Value> {
     v.get("metrics").filter(|m| m.is_object()).cloned()
 }
 
+/// A bench that blames the candidate: a JSON object with `error` and without
+/// `"infra": true` (the UPLC kit's bench exits 1 with one). Returns the error
+/// as one line, bounded like verify's detail. `None` for anything else: an
+/// infra-flagged error, or output that is not such an object, is not a verdict
+/// on the candidate.
+pub(crate) fn bench_error(r: &Run) -> Option<String> {
+    let v: Value = serde_json::from_str(r.stdout.trim()).ok()?;
+    if v["infra"].as_bool() == Some(true) {
+        return None;
+    }
+    let e = v.get("error").filter(|e| !e.is_null())?;
+    let text = e.as_str().map_or_else(|| e.to_string(), str::to_owned);
+    Some(
+        text.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(2000)
+            .collect(),
+    )
+}
+
 pub(crate) fn max_child_rss_gb() -> f64 {
     // SAFETY: getrusage writes into the zeroed struct we pass.
     let mut u: libc::rusage = unsafe { std::mem::zeroed() };
@@ -617,6 +637,45 @@ fn fact(ok: bool, secs: f64) -> Fact {
     }
 }
 
+/// The marker a kit puts on toy text the challenge maker must replace.
+const KIT_TOY: &str = "[KIT-TOY]";
+
+/// The files among the ones a kit's toy text lives in that still carry
+/// [`KIT_TOY`]. `judge/wrapper/wrapper.uplc` is the UPLC kit's toy wrapper;
+/// `judge/differential/run-ci.sh` holds the toy's expected results and
+/// `judge/differential/sample/` the toy's sample programs (every file there is
+/// read). A maker replaces or deletes them; a missing file is not listed.
+pub(crate) fn kit_placeholders(dir: &Path) -> Vec<String> {
+    let mut files: Vec<String> = [
+        "THREAT_MODEL.md",
+        "SUBMITTING.md",
+        "PROMPT.md",
+        "README.md",
+        "context.toml",
+        "judge/wrapper/wrapper.uplc",
+        "judge/differential/run-ci.sh",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let mut samples: Vec<String> = std::fs::read_dir(dir.join("judge/differential/sample"))
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            Some(format!(
+                "judge/differential/sample/{}",
+                e.ok()?.file_name().to_str()?
+            ))
+        })
+        .collect();
+    samples.sort();
+    files.extend(samples);
+    files
+        .into_iter()
+        .filter(|f| std::fs::read_to_string(dir.join(f)).is_ok_and(|t| t.contains(KIT_TOY)))
+        .collect()
+}
+
 /// Unanswered template lines: a `- question:` bullet with nothing after it,
 /// or a `## section` with no text before the next heading.
 pub(crate) fn threat_model_gaps(text: &str) -> Vec<String> {
@@ -685,6 +744,27 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
             ),
             g => r.push("threat model", Status::Fail, g.join("; ")),
         },
+    }
+
+    // Toy text may stay while the challenge is a draft; an open one fails.
+    match kit_placeholders(dir) {
+        p if p.is_empty() => r.push("kit placeholders", Status::Pass, "none"),
+        p if spec.challenge.status == "open" => r.push(
+            "kit placeholders",
+            Status::Fail,
+            format!(
+                "the challenge is open but still has the kit's toy text (marked {KIT_TOY}): {}",
+                p.join(", ")
+            ),
+        ),
+        p => r.push(
+            "kit placeholders",
+            Status::Warn,
+            format!(
+                "still the kit's toy text (marked {KIT_TOY}): {}",
+                p.join(", ")
+            ),
+        ),
     }
 
     match crate::context::Context::load(dir) {
@@ -1078,6 +1158,120 @@ mod tests {
     use super::*;
     use crate::challenge::scaffold;
 
+    #[test]
+    fn kit_placeholders_are_listed() {
+        let d = crate::paths::scratch("ph");
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(kit_placeholders(&d).is_empty());
+        std::fs::write(d.join("THREAT_MODEL.md"), "x [KIT-TOY]\n").unwrap();
+        std::fs::write(d.join("SUBMITTING.md"), "done\n").unwrap();
+        // Only the listed files are read; the marker in words is not the marker.
+        std::fs::write(d.join("NOTES.md"), "[KIT-TOY]\n").unwrap();
+        std::fs::write(
+            d.join("README.md"),
+            "the marker KIT-TOY in square brackets\n",
+        )
+        .unwrap();
+        assert_eq!(kit_placeholders(&d), ["THREAT_MODEL.md"]);
+        std::fs::write(d.join("context.toml"), "a = \"b [KIT-TOY]\"\n").unwrap();
+        assert_eq!(kit_placeholders(&d), ["THREAT_MODEL.md", "context.toml"]);
+        // The UPLC kit's toy wrapper, in a comment of its text.
+        std::fs::create_dir_all(d.join("judge/wrapper")).unwrap();
+        std::fs::write(
+            d.join("judge/wrapper/wrapper.uplc"),
+            "-- toy\n(program 1.1.0 (con unit ()))\n",
+        )
+        .unwrap();
+        assert_eq!(kit_placeholders(&d), ["THREAT_MODEL.md", "context.toml"]);
+        std::fs::write(
+            d.join("judge/wrapper/wrapper.uplc"),
+            "-- toy [KIT-TOY]\n(program 1.1.0 (con unit ()))\n",
+        )
+        .unwrap();
+        assert_eq!(
+            kit_placeholders(&d),
+            [
+                "THREAT_MODEL.md",
+                "context.toml",
+                "judge/wrapper/wrapper.uplc"
+            ]
+        );
+        // The differential's toy results and its sample programs, every file of sample/.
+        std::fs::create_dir_all(d.join("judge/differential/sample")).unwrap();
+        for (f, t) in [
+            ("run-ci.sh", "# [KIT-TOY] BASE's results\n"),
+            ("sample/base-case-e.uplc", "-- [KIT-TOY]\n"),
+            ("sample/base-case-a.uplc", "-- [KIT-TOY]\n"),
+            ("sample/mine.uplc", "-- replaced\n"),
+        ] {
+            std::fs::write(d.join("judge/differential").join(f), t).unwrap();
+        }
+        assert_eq!(
+            kit_placeholders(&d),
+            [
+                "THREAT_MODEL.md",
+                "context.toml",
+                "judge/wrapper/wrapper.uplc",
+                "judge/differential/run-ci.sh",
+                "judge/differential/sample/base-case-a.uplc",
+                "judge/differential/sample/base-case-e.uplc",
+            ]
+        );
+    }
+
+    /// A fresh UPLC scaffold lists every file the kit marks as toy text.
+    #[test]
+    fn a_fresh_uplc_scaffold_lists_its_toy_files() {
+        let root = crate::paths::scratch("ph-uplc");
+        let dir = scaffold(&root, "toy-uplc", "resource", Some("uplc")).unwrap();
+        let p = kit_placeholders(&dir);
+        for f in [
+            "README.md",
+            "THREAT_MODEL.md",
+            "PROMPT.md",
+            "SUBMITTING.md",
+            "context.toml",
+            "judge/wrapper/wrapper.uplc",
+            "judge/differential/run-ci.sh",
+            "judge/differential/sample/base-case-a.uplc",
+            "judge/differential/sample/base-case-e.uplc",
+        ] {
+            assert!(p.iter().any(|x| x == f), "{f} not listed: {p:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Toy text left in an `open` challenge fails preflight; while it is a draft it warns.
+    #[test]
+    fn kit_placeholders_fail_an_open_challenge() {
+        let root = crate::paths::scratch("ph-open");
+        let dir = scaffold(&root, "toy", "math", None).unwrap();
+        let row = |dir: &Path| {
+            let r = run_all(dir).unwrap();
+            let c = r
+                .checks
+                .iter()
+                .find(|c| c.name == "kit placeholders")
+                .unwrap();
+            (c.status, c.detail.clone())
+        };
+        assert_eq!(row(&dir).0, Status::Pass);
+        std::fs::write(dir.join("PROMPT.md"), "toy [KIT-TOY]\n").unwrap();
+        let (status, detail) = row(&dir);
+        assert_eq!(status, Status::Warn, "{detail}");
+        let spec = dir.join("challenge.toml");
+        let text = std::fs::read_to_string(&spec).unwrap();
+        let opened = text.replacen("status    = \"draft\"", "status    = \"open\"", 1);
+        assert_ne!(opened, text);
+        std::fs::write(&spec, opened).unwrap();
+        let (status, detail) = row(&dir);
+        assert_eq!(status, Status::Fail, "{detail}");
+        assert!(
+            detail.contains("PROMPT.md") && detail.contains("open"),
+            "{detail}"
+        );
+    }
+
     /// Only a failed verify that says `"infra": true` is the infrastructure's.
     #[test]
     fn verify_infra_needs_the_judges_flag() {
@@ -1098,6 +1292,35 @@ mod tests {
         assert!(!verify_infra(&r(false, "not json")));
         // A pass is a pass, whatever else the output says.
         assert!(!verify_infra(&r(true, r#"{"ok": true, "infra": true}"#)));
+    }
+
+    /// Only a bench object with `error` and without the infra flag blames the candidate.
+    #[test]
+    fn bench_error_needs_an_error_without_the_infra_flag() {
+        let r = |out: &str| Run {
+            ok: false,
+            stdout: out.into(),
+            secs: 0.0,
+            detail: String::new(),
+        };
+        assert_eq!(
+            bench_error(&r(r#"{"error": "a\r\nb\tc"}"#)).as_deref(),
+            Some("a  b c")
+        );
+        assert_eq!(
+            bench_error(&r(r#"{"error": {"code": 1}}"#)).as_deref(),
+            Some(r#"{"code":1}"#)
+        );
+        assert_eq!(
+            bench_error(&r(r#"{"error": "x", "infra": false}"#)).as_deref(),
+            Some("x")
+        );
+        assert_eq!(bench_error(&r(r#"{"error": "x", "infra": true}"#)), None);
+        assert_eq!(bench_error(&r(r#"{"error": null}"#)), None);
+        assert_eq!(bench_error(&r(r#"{"metrics": {"v": 1}}"#)), None);
+        assert_eq!(bench_error(&r(r#"["error"]"#)), None);
+        assert_eq!(bench_error(&r("error")), None);
+        assert_eq!(bench_error(&r("")), None);
     }
 
     /// Output bigger than a pipe buffer must not block until the timeout.

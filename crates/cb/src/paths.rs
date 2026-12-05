@@ -20,7 +20,6 @@ pub fn is_canonical(path: &str) -> bool {
 }
 
 /// Every path is canonical and sits at or under one of the `editable` roots.
-#[allow(dead_code)] // used by preflight and the PR gate
 pub fn within(paths: &[&str], editable: &[&str]) -> bool {
     paths.iter().all(|p| {
         is_canonical(p)
