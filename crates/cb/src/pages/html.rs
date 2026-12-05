@@ -666,10 +666,11 @@ pub(crate) fn a_attrs(href: Option<&Href>, attrs: &[(&'static str, &str)], body:
     ))
 }
 
-/// `<script src defer>` for a script `cb` ships: an `Href::asset` ending in `.js` only.
+/// `<script src defer>` for a script `cb` ships: an `Href::asset` (or, for `404.html`,
+/// `Href::absolute_asset`) ending in `.js` only.
 pub(crate) fn script(src: &Href) -> Html {
     assert!(
-        src.kind == Kind::Asset && src.url.ends_with(".js"),
+        src.is_asset() && src.url.ends_with(".js"),
         "script: not a .js asset: {src:?}"
     );
     Html(format!(
@@ -698,7 +699,7 @@ pub(crate) enum Mime {
 /// A `<link>`; panics, in every build, if `href`'s kind does not fit `rel`.
 pub(crate) fn link(rel: LinkRel, href: &Href) -> Html {
     let url = escape(&href.url);
-    let asset = |ext: &str| href.kind == Kind::Asset && href.url.ends_with(ext);
+    let asset = |ext: &str| href.is_asset() && href.url.ends_with(ext);
     let out = match rel {
         LinkRel::Stylesheet => {
             assert!(
@@ -775,6 +776,8 @@ impl Repo {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Asset,
+    /// An asset under the site's `--base-url`, for `404.html` only (served at any depth).
+    AbsoluteAsset,
     Internal,
     Absolute,
     GitHub,
@@ -827,6 +830,21 @@ impl Href {
             "Href::asset: {path:?}"
         );
         Href::new(format!("{}{path}", "../".repeat(depth)), Kind::Asset)
+    }
+
+    /// `asset`'s file under the site's `--base-url` (checked as `absolute` checks it):
+    /// `https://<host>/<prefix>/assets/style.css`. For `404.html`, which GitHub Pages serves
+    /// at any depth, so a relative asset would not resolve. The path is `cb`'s own, never
+    /// data; `script` and `link` (style sheet, font) accept it like `asset`. Panics on a path
+    /// `asset` refuses; None when the base URL is refused.
+    pub fn absolute_asset(base_url: &str, path: &'static str) -> Option<Href> {
+        let rel = Href::asset(path, 0);
+        let base = super::base_url(base_url).ok()?;
+        (!base.contains('@')).then(|| Href::new(format!("{base}/{}", rel.url), Kind::AbsoluteAsset))
+    }
+
+    fn is_asset(&self) -> bool {
+        matches!(self.kind, Kind::Asset | Kind::AbsoluteAsset)
     }
 
     /// A path from the site root ("aiken-lms/s/x.html", "feeds/x.json"), seen from a page
@@ -1510,6 +1528,31 @@ mod tests {
         assert!(panics(|| link(LinkRel::Alternate(Mime::Json), &js)));
         assert!(panics(|| script(&Href::asset("assets/style.css", 0))));
         assert!(panics(|| link(LinkRel::Stylesheet, &js)));
+        // 404.html's assets: absolute under the base URL, by asset's own path rule.
+        let css = Href::absolute_asset("https://x.io/pq/", "assets/style.css").unwrap();
+        assert_eq!(
+            link(LinkRel::Stylesheet, &css).as_str(),
+            "<link rel=\"stylesheet\" href=\"https://x.io/pq/assets/style.css\">"
+        );
+        let abs_js = Href::absolute_asset("http://localhost", "assets/lib.js").unwrap();
+        assert_eq!(
+            script(&abs_js).as_str(),
+            "<script src=\"http://localhost/assets/lib.js\" defer></script>"
+        );
+        assert!(panics(|| link(LinkRel::Stylesheet, &abs_js)));
+        assert!(panics(|| link(LinkRel::Alternate(Mime::Json), &css)));
+        assert_eq!(
+            Href::absolute_asset("javascript:x", "assets/style.css"),
+            None
+        );
+        assert_eq!(
+            Href::absolute_asset("https://u@x.io", "assets/style.css"),
+            None
+        );
+        assert!(panics(|| Href::absolute_asset(
+            "https://x.io",
+            "diffs/x.js"
+        )));
         for bad in [
             "diffs/t/x.js",
             "assets/x.patch",

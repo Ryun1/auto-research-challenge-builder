@@ -129,7 +129,12 @@ fn subtrees(
             continue;
         }
         seen[i] = true;
-        out.push(lit("<li>"));
+        // The record's node is filled with the accent (style.css); the class is a literal.
+        out.push(if nodes[i].item["verdict"] == "record" {
+            lit("<li class=\"chain-rec\">")
+        } else {
+            lit("<li>")
+        });
         out.push(line(c, &nodes[i], depth, show_parent && level == 1));
         let kids: Vec<usize> = children[i].iter().copied().filter(|&k| !seen[k]).collect();
         if kids.is_empty() {
@@ -296,6 +301,12 @@ mod tests {
         let h = lineage(&c, 1).unwrap();
         let h = h.as_str();
         assert!(h.contains(">1.3400</span><ul"), "{h}");
+        // Only the record's node carries the class the stylesheet fills with the accent.
+        assert_eq!(h.matches("<li class=\"chain-rec\">").count(), 1, "{h}");
+        assert!(
+            h.contains("<li class=\"chain-rec\"><span><bdi>a-1</bdi>"),
+            "{h}"
+        );
         for v in ["1.3600", "1.4000", "1.5000"] {
             assert!(h.contains(&format!(">{v}</span> (claim)")), "{v}: {h}");
         }

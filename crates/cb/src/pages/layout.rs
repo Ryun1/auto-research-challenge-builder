@@ -3,7 +3,7 @@
 //! The site is served from a sub-path (`https://<user>.github.io/<repo>/`), so every link a
 //! page makes is relative to its own depth (`../../index.html` from `<slug>/s/<key>.html`) and
 //! names a file. The one exception is `404.html`, which GitHub Pages serves for a missing path
-//! at any depth: it links with absolute URLs under `--base-url` and loads no relative asset.
+//! at any depth: it links, and loads its style sheet, with absolute URLs under `--base-url`.
 //!
 //! The document is built from `html`'s typed builders only; `page` and `not_found` turn the
 //! `Html` into text at the very end. The test-only `check_links` parses the output again and
@@ -18,7 +18,7 @@ use serde_json::Value;
 #[cfg(test)]
 use std::path::{Path, PathBuf};
 
-/// The asset files every page (but `404.html`) loads.
+/// The asset files every page loads (`404.html` the style sheet only, absolutely).
 const STYLESHEET: &str = "assets/style.css";
 const FONT: &str = "assets/instrument-sans.woff2";
 /// The scripts every page (but `404.html`) loads, in this order.
@@ -228,7 +228,7 @@ pub(crate) fn page(shell: &Shell, main: Html) -> String {
 }
 
 /// `404.html`. GitHub Pages serves it for a missing path at any depth, so it links only with
-/// absolute URLs under `base_url` and loads no style sheet (a relative one would not resolve).
+/// absolute URLs under `base_url`, its style sheet included (a relative one would not resolve).
 pub(crate) fn not_found(cfg: &SiteConfig, base_url: &str, generated_at: &str) -> String {
     let home = Href::absolute(base_url, "index.html");
     let alternates: Vec<(Mime, Href)> = Href::absolute(base_url, "challenges.json")
@@ -236,6 +236,10 @@ pub(crate) fn not_found(cfg: &SiteConfig, base_url: &str, generated_at: &str) ->
         .into_iter()
         .collect();
     let mut extra = Html::default();
+    // Served at any depth: the style sheet is linked absolutely (its font is relative to it).
+    if let Some(css) = Href::absolute_asset(base_url, STYLESHEET) {
+        extra.push(link(LinkRel::Stylesheet, &css));
+    }
     for (mime, h) in &alternates {
         extra.push(link(LinkRel::Alternate(*mime), h));
     }
@@ -648,6 +652,20 @@ mod tests {
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
         let nf = std::fs::read_to_string(out.join("404.html")).unwrap();
         assert!(nf.contains("href=\"https://ryun1.github.io/cardano-pq-challenges/index.html\""));
+        // 404.html loads its style sheet from under the base URL; every other page relatively.
+        assert!(nf.contains(
+            "<link rel=\"stylesheet\" href=\"https://ryun1.github.io/cardano-pq-challenges/assets/style.css\">"
+        ));
+        for (p, prefix) in [
+            ("index.html", ""),
+            ("aiken-lms/index.html", "../"),
+            ("aiken-lms/s/mallory-xss.html", "../../"),
+        ] {
+            let t = std::fs::read_to_string(out.join(p)).unwrap();
+            let want = format!("<link rel=\"stylesheet\" href=\"{prefix}assets/style.css\">");
+            assert!(t.contains(&want), "{p}");
+            assert!(!t.contains("cardano-pq-challenges/assets/"), "{p}");
+        }
         for f in walk_html(&out) {
             let t = std::fs::read_to_string(&f).unwrap();
             assert!(

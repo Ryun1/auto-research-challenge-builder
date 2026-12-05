@@ -45,6 +45,16 @@ fn td(body: Html) -> Html {
     el("td", &[], body)
 }
 
+/// A cell of a `stack` table: `data-label` is its column's heading, shown before the value
+/// when the stylesheet stacks the rows on a phone. `class` is `""` or `"num"`.
+fn tdl(label: &'static str, class: &'static str, body: Html) -> Html {
+    if class.is_empty() {
+        el("td", &[("data-label", label)], body)
+    } else {
+        el("td", &[("class", class), ("data-label", label)], body)
+    }
+}
+
 fn thead(cols: &[&str]) -> Html {
     let ths = Html::concat(cols.iter().map(|c| el("th", &[("scope", "col")], text(c))));
     el("thead", &[], el("tr", &[], ths))
@@ -271,14 +281,14 @@ fn board_section(c: &Value) -> Option<Html> {
             .as_u64()
             .map_or("–".to_string(), |n| n.to_string());
         let gain = v.map_or("–".to_string(), |v| num::gain_text(c, v, base));
-        let mut tr = td(text(&rank));
-        tr.push(el("td", &[("class", "num")], text(&vt(c, v))));
-        tr.push(el("td", &[("class", "num")], text(&gain)));
-        tr.push(td(opt_text(&r["solver"])));
-        tr.push(td(submission_link(c, r)));
-        tr.push(td(opt_text(&r["model"])));
-        tr.push(td(opt_text(&r["harness"])));
-        tr.push(td(time_html(str_of(&r["at"]))));
+        let mut tr = tdl("Rank", "", text(&rank));
+        tr.push(tdl("Value", "num", text(&vt(c, v))));
+        tr.push(tdl("On the baseline", "num", text(&gain)));
+        tr.push(tdl("Who", "", opt_text(&r["solver"])));
+        tr.push(tdl("Submission", "", submission_link(c, r)));
+        tr.push(tdl("Model", "", opt_text(&r["model"])));
+        tr.push(tdl("Harness", "", opt_text(&r["harness"])));
+        tr.push(tdl("Date", "", time_html(str_of(&r["at"]))));
         el("tr", &[], tr)
     }));
     let mut table = thead(&[
@@ -295,7 +305,7 @@ fn board_section(c: &Value) -> Option<Html> {
     Some(section(
         "board",
         "Leaderboard",
-        el("table", &[("class", "board")], table),
+        el("table", &[("class", "board stack")], table),
     ))
 }
 
@@ -404,14 +414,14 @@ fn measured_section(c: &Value) -> Option<Html> {
                 name.push(el("span", &[("class", "unit")], untrusted_plain(unit)));
             }
             let mut tr = el("th", &[("scope", "row")], name);
-            tr.push(el("td", &[("class", "num")], cell(&b)));
-            tr.push(el("td", &[("class", "num")], cell(&r)));
-            tr.push(el("td", &[("class", "num")], text(&change)));
+            tr.push(tdl("Baseline", "num", cell(&b)));
+            tr.push(tdl("Record", "num", cell(&r)));
+            tr.push(tdl("Change", "num", text(&change)));
             let better = match better {
                 "higher" | "lower" => better,
                 _ => "–",
             };
-            tr.push(td(text(better)));
+            tr.push(tdl("Better", "", text(better)));
             Some(el("tr", &[], tr))
         });
         let mut table = thead(&["Measure", "Baseline", "Record", "Change", "Better"]);
@@ -419,7 +429,7 @@ fn measured_section(c: &Value) -> Option<Html> {
         return Some(section(
             "measured",
             "Measured",
-            el("table", &[("class", "measured")], table),
+            el("table", &[("class", "measured stack")], table),
         ));
     }
     let first = [rec, base]
@@ -795,13 +805,17 @@ fn attempts_section(c: &Value, cfg: &SiteConfig) -> Html {
             None => text("–"),
         };
         let value = finite(&r["value"]);
-        let mut tr = td(time_html(str_of(&r["at"])));
-        tr.push(td(opt_text(&r["by"])));
-        tr.push(td(sub));
-        tr.push(td(stage_html(stage)));
-        tr.push(td(super::hub::outcome_badge(stage, status)));
-        tr.push(el("td", &[("class", "num")], value_html(c, value)));
-        tr.push(td(opt_text(&Value::String(tidy(str_of(&r["reason"]))))));
+        let mut tr = tdl("When", "", time_html(str_of(&r["at"])));
+        tr.push(tdl("Who", "", opt_text(&r["by"])));
+        tr.push(tdl("Submission", "", sub));
+        tr.push(tdl("Stage", "", stage_html(stage)));
+        tr.push(tdl("Outcome", "", super::hub::outcome_badge(stage, status)));
+        tr.push(tdl("Value", "num", value_html(c, value)));
+        tr.push(tdl(
+            "Why",
+            "",
+            opt_text(&Value::String(tidy(str_of(&r["reason"])))),
+        ));
         el("tr", &attrs, tr)
     }));
     let mut table = thead(&[
@@ -814,7 +828,7 @@ fn attempts_section(c: &Value, cfg: &SiteConfig) -> Html {
         "Why",
     ]);
     table.push(el("tbody", &[], trs));
-    body.push(el("table", &[("class", "attempts")], table));
+    body.push(el("table", &[("class", "attempts stack")], table));
     section("attempts", "Attempts", body)
 }
 
@@ -1601,7 +1615,7 @@ mod tests {
         let m = &p[at("id=\"measured\"")..];
         assert!(m.contains("3\u{202F}383\u{202F}000\u{202F}000"), "{m}");
         assert!(
-            m.contains("<td class=\"num\">1852</td><td class=\"num\">1672</td><td class=\"num\">+9.72%</td>"),
+            m.contains("<td class=\"num\" data-label=\"Baseline\">1852</td><td class=\"num\" data-label=\"Record\">1672</td><td class=\"num\" data-label=\"Change\">+9.72%</td>"),
             "{m}"
         );
         // mallory's declared parent is shown as text in the lineage; never in an attribute.
@@ -1660,10 +1674,10 @@ mod tests {
             // measured: the record column is a dash, so is every change; the own metric
             // prints as the bar does
             assert!(
-                s.contains("<th scope=\"row\">Fee ratio</th><td class=\"num\">1.0000</td><td class=\"num\">–</td><td class=\"num\">–</td>"),
+                s.contains("<th scope=\"row\">Fee ratio</th><td class=\"num\" data-label=\"Baseline\">1.0000</td><td class=\"num\" data-label=\"Record\">–</td><td class=\"num\" data-label=\"Change\">–</td>"),
                 "{s}"
             );
-            assert!(s.contains("<td class=\"num\">1852</td><td class=\"num\">–</td>"));
+            assert!(s.contains("<td class=\"num\" data-label=\"Baseline\">1852</td><td class=\"num\" data-label=\"Record\">–</td>"));
             assert!(!s.contains("±0.00%"));
             // closed with no record
             let mut closed = c.clone();
@@ -1697,10 +1711,10 @@ mod tests {
                                     {"key": "n", "label": "En", "better": "", "unit": ""}]}});
         let s = render(&c);
         assert!(
-            s.contains("<th scope=\"row\">En</th><td class=\"num\">5</td><td class=\"num\">7</td><td class=\"num\">–</td><td>–</td>"),
+            s.contains("<th scope=\"row\">En</th><td class=\"num\" data-label=\"Baseline\">5</td><td class=\"num\" data-label=\"Record\">7</td><td class=\"num\" data-label=\"Change\">–</td><td data-label=\"Better\">–</td>"),
             "{s}"
         );
-        assert!(s.contains("<td class=\"num\">−2.0000</td><td class=\"num\">−3.5000</td><td class=\"num\">+75.00%</td>"), "{s}");
+        assert!(s.contains("<td class=\"num\" data-label=\"Baseline\">−2.0000</td><td class=\"num\" data-label=\"Record\">−3.5000</td><td class=\"num\" data-label=\"Change\">+75.00%</td>"), "{s}");
         assert!(
             s.contains("<p class=\"bar-value\">&lt; −3.6000</p>")
                 || s.contains("<p class=\"bar-value\">< −3.6000</p>"),
@@ -1740,7 +1754,8 @@ mod tests {
             "href=\"../g/s/c365181c62898e047ecbeb19f803bac3da8fe6d7.html\"><bdi>c365181</bdi>"
         ));
         assert!(
-            s.contains("<td><span>—</span></td>") || s.contains("<td>—</td>"),
+            s.contains("<td data-label=\"Model\"><span>—</span></td>")
+                || s.contains("<td data-label=\"Model\">—</td>"),
             "{s}"
         );
         assert!(
@@ -1906,11 +1921,13 @@ mod tests {
             "{a}"
         );
         assert!(
-            a.contains("<td>PR check</td>") && a.contains("<td>Decision on main</td>"),
+            a.contains("<td data-label=\"Stage\">PR check</td>")
+                && a.contains("<td data-label=\"Stage\">Decision on main</td>"),
             "{a}"
         );
         assert!(
-            a.contains("<bdi>verify failed</bdi>") && a.contains("<td class=\"num\">–</td>"),
+            a.contains("<bdi>verify failed</bdi>")
+                && a.contains("<td class=\"num\" data-label=\"Value\">–</td>"),
             "{a}"
         );
         // An unknown pair, a hostile login and stage: words, not markup; no data-by.
@@ -1920,7 +1937,8 @@ mod tests {
         );
         let a = att(&s);
         assert!(
-            a.contains("<tr data-status=\"plain\"><td>") && a.contains("Unrecognised"),
+            a.contains("<tr data-status=\"plain\"><td data-label=\"When\">")
+                && a.contains("Unrecognised"),
             "{a}"
         );
         assert!(

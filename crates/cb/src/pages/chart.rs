@@ -750,6 +750,49 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
 }
 
 /// The bar on a scale: baseline, each record, the bar. None if no baseline.
+/// The ruler's band beyond the bar (better to the right): a tinted `rect` and a 45° hatch
+/// drawn as one path, both clipped to `x0..x1` by `y0..y1`. Coloured by `style.css`.
+fn ruler_zone(x0: f64, x1: f64, y0: f64, y1: f64) -> Html {
+    let (w, h) = ((x1 - x0).max(0.0), y1 - y0);
+    let mut d = String::new();
+    // Each stroke runs up and to the right from (s, y1) to (s + h, y0), cut to the band.
+    let mut s = x0 - h;
+    while s < x1 && d.len() < 4096 {
+        let (a, b) = ((x0 - s).max(0.0), (x1 - s).min(h));
+        if b > a {
+            d.push_str(&format!(
+                "{}M{:.1} {:.1} L{:.1} {:.1}",
+                if d.is_empty() { "" } else { " " },
+                s + a,
+                y1 - a,
+                s + b,
+                y1 - b
+            ));
+        }
+        s += 5.0;
+    }
+    let mut g = el(
+        "rect",
+        &[
+            ("class", "ruler-zone"),
+            ("x", &format!("{x0:.1}")),
+            ("y", &format!("{y0:.1}")),
+            ("width", &format!("{w:.1}")),
+            ("height", &format!("{h:.1}")),
+            ("fill", "none"),
+        ],
+        Html::default(),
+    );
+    if !d.is_empty() {
+        g.push(el(
+            "path",
+            &[("class", "ruler-hatch"), ("d", &d), ("fill", "none")],
+            Html::default(),
+        ));
+    }
+    g
+}
+
 pub(crate) fn ruler(c: &Value) -> Option<Html> {
     let base = finite(&c["baseline"]["value"])?;
     let (w, h, l, r) = (360.0, 64.0, 16.0, 16.0);
@@ -800,6 +843,9 @@ pub(crate) fn ruler(c: &Value) -> Option<Html> {
     aria.push_str("; better to the right.");
 
     let mut body = el("title", &[], text(&aria));
+    if let Some(b) = bar.filter(|_| bar_text.is_some()) {
+        body.push(ruler_zone(x(b), w - r, axis - 8.0, axis + 8.0));
+    }
     body.push(el(
         "line",
         &[
@@ -1004,6 +1050,51 @@ mod tests {
 
     fn count(s: &str, pat: &str) -> usize {
         s.matches(pat).count()
+    }
+
+    /// The band beyond the bar starts at the bar's mark and ends at the axis's right end, on
+    /// either direction; its hatch stays inside it; a closed challenge has no bar and no band.
+    #[test]
+    fn the_ruler_hatches_the_band_beyond_the_bar() {
+        let num = |s: &str, pat: &str| -> f64 {
+            let i = s.find(pat).unwrap_or_else(|| panic!("{pat} in {s}")) + pat.len();
+            s[i..].split('"').next().unwrap().parse().unwrap()
+        };
+        for dir in ["maximise", "minimise"] {
+            let to_beat = if dir == "maximise" { 1.2 } else { 0.8 };
+            let mut c = ch(
+                dir,
+                json!(1.0),
+                json!(to_beat),
+                vec![base_entry(json!(1.0))],
+            );
+            let r = check(&c).pop().unwrap();
+            assert_eq!(count(&r, "class=\"ruler-zone\""), 1, "{r}");
+            let zone = &r[r.find("class=\"ruler-zone\"").unwrap()..];
+            let (x, w) = (num(zone, " x=\""), num(zone, " width=\""));
+            assert_eq!(x, num(&r, "class=\"ruler-bar\" x1=\""), "{dir}: {r}");
+            assert!((x + w - 344.0).abs() < 0.11, "{dir}: {r}");
+            let pat = "class=\"ruler-hatch\" d=\"";
+            let path = &r[r.find(pat).unwrap() + pat.len()..];
+            let path = path.split('"').next().unwrap();
+            let v: Vec<f64> = path
+                .split(['M', 'L', ' '])
+                .filter(|t| !t.is_empty())
+                .map(|t| t.parse().unwrap())
+                .collect();
+            assert!(v.len() >= 8 && v.len().is_multiple_of(2), "{path}");
+            for p in v.chunks(2) {
+                assert!((x - 0.11..=x + w + 0.11).contains(&p[0]), "{dir}: {path}");
+                assert!((21.9..=38.1).contains(&p[1]), "{dir}: {path}");
+            }
+            c["state"] = json!("closed");
+            let closed = ruler(&c).unwrap();
+            assert!(
+                !closed.as_str().contains("ruler-zone"),
+                "{}",
+                closed.as_str()
+            );
+        }
     }
 
     #[test]

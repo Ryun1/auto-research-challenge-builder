@@ -1102,6 +1102,154 @@ fn submission_page(
 mod tests {
     use super::*;
 
+    /// `--name: #rrggbb;` in the first block of `css` that starts with `block_start`, up to its
+    /// closing `}` (the token blocks hold no nested braces).
+    fn css_vars(css: &str, block_start: &str) -> std::collections::HashMap<String, String> {
+        let at = css.find(block_start).expect("the block") + block_start.len();
+        let body = &css[at..at + css[at..].find('}').expect("its end")];
+        body.split(';')
+            .filter_map(|decl| {
+                let (name, value) = decl.split_once(':')?;
+                let (name, value) = (name.trim(), value.trim());
+                (name.starts_with("--")
+                    && value.len() == 7
+                    && value.starts_with('#')
+                    && value[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| (name.to_string(), value.to_string()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn assets_stay_within_their_byte_budget() {
+        assert!(STYLE.len() <= 24 * 1024, "style.css {}", STYLE.len());
+        assert!(
+            LIB.len() + ENHANCE.len() <= 16 * 1024,
+            "lib+enhance {}",
+            LIB.len() + ENHANCE.len()
+        );
+        assert!(
+            RESEARCH.len() <= 34 * 1024,
+            "research.js {}",
+            RESEARCH.len()
+        );
+        assert!(
+            !STYLE.contains("box-shadow:")
+                || STYLE.matches("box-shadow: none").count()
+                    == STYLE.matches("box-shadow:").count()
+        );
+        assert!(
+            !STYLE.contains("http://") && !STYLE.contains("https://") && !STYLE.contains("@import")
+        );
+    }
+
+    #[test]
+    fn every_text_colour_pair_meets_contrast() {
+        for (scheme, vars) in [
+            ("light", css_vars(STYLE, ":root {")),
+            ("dark", css_vars(STYLE, ":root[data-theme=dark] {")),
+        ] {
+            for fg in ["--ink", "--muted", "--pass", "--fail", "--wait", "--accent"] {
+                for bg in ["--paper", "--surface"] {
+                    let r = super::config::contrast(&vars[fg], &vars[bg]).unwrap();
+                    assert!(r >= 4.5, "{scheme} {fg} on {bg}: {r:.2}");
+                }
+            }
+        }
+        // The system-dark block holds the same values as the explicit dark one.
+        let sys = css_vars(STYLE, ":root:not([data-theme=light]) {");
+        assert_eq!(sys, css_vars(STYLE, ":root[data-theme=dark] {"));
+        // The accents the page's own <style> sets by default are the style sheet's.
+        let (l, d) = config::DEFAULT_ACCENT;
+        assert!(css_vars(STYLE, ":root {")["--accent"].eq_ignore_ascii_case(l));
+        assert!(sys["--accent"].eq_ignore_ascii_case(d));
+    }
+
+    /// No unused rules: every class the style sheet names is written by the Rust pages or by a
+    /// script `cb` ships. `out-<class>` is built from `num::outcome`'s classes, `dN` by
+    /// research.js (`"dot d"`, `"key d"`).
+    #[test]
+    fn every_class_in_the_style_sheet_is_used() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut corpus = String::new();
+        for dir in ["src/pages", "assets/site"] {
+            for e in std::fs::read_dir(root.join(dir)).unwrap().flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "rs" || x == "js") {
+                    corpus.push_str(&std::fs::read_to_string(&p).unwrap());
+                }
+            }
+        }
+        corpus.push_str(&std::fs::read_to_string(root.join("src/pages.rs")).unwrap());
+        let word = |w: &str| {
+            corpus.match_indices(w).any(|(i, _)| {
+                let ok = |c: Option<char>| {
+                    !c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                };
+                ok(corpus[..i].chars().next_back()) && ok(corpus[i + w.len()..].chars().next())
+            })
+        };
+        // Selectors only: drop comments and declaration blocks.
+        let mut sel = String::new();
+        let (mut depth, mut rest) = (0usize, STYLE);
+        while let Some(c) = rest.chars().next() {
+            if rest.starts_with("/*") {
+                rest = &rest[rest.find("*/").unwrap() + 2..];
+                continue;
+            }
+            match c {
+                '{' => {
+                    // @media blocks hold rules; any other block holds declarations.
+                    let head = sel
+                        .rsplit(['}', ';'])
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if !head.starts_with("@media") {
+                        depth += 1;
+                    }
+                    sel.push(' ');
+                }
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    sel.push('}');
+                }
+                _ if depth == 0 => sel.push(c),
+                _ => {}
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+        let mut unused = Vec::new();
+        let b = sel.as_bytes();
+        for (i, _) in sel.match_indices('.') {
+            let name: String = sel[i + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            if name.is_empty() || !b[i + 1].is_ascii_alphabetic() {
+                continue;
+            }
+            let used = if let Some(k) = name.strip_prefix("out-") {
+                word(&format!("\"{k}\""))
+            } else if name.len() == 2
+                && name.starts_with('d')
+                && name.as_bytes()[1].is_ascii_digit()
+            {
+                corpus.contains("\"dot d\"") && corpus.contains("\"key d\"")
+            } else {
+                word(&name)
+            };
+            if !used && !unused.contains(&name) {
+                unused.push(name);
+            }
+        }
+        assert!(
+            unused.is_empty(),
+            "classes no page or script writes: {unused:?}"
+        );
+    }
+
     #[test]
     fn markdown_to_plain_text() {
         assert_eq!(

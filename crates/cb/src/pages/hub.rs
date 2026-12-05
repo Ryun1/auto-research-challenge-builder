@@ -312,9 +312,8 @@ fn page_label<'a>(slug: &str, page: &'a str) -> Option<&'a str> {
 
 /// The recent-activity table; empty when there is none.
 fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
-    let head = ["When", "Challenge", "Who", "Submission", "Outcome", "Value"]
-        .iter()
-        .map(|h| el("th", &[("scope", "col")], text(h)));
+    const HEAD: [&str; 6] = ["When", "Challenge", "Who", "Submission", "Outcome", "Value"];
+    let head = HEAD.iter().map(|h| el("th", &[("scope", "col")], text(h)));
     let body = rows.iter().map(|r| {
         let slug = str_of(&r["slug"]);
         let c = challenges
@@ -353,12 +352,18 @@ fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
         el(
             "tr",
             &[],
-            Html::concat(cells.into_iter().map(|h| el("td", &[], h))),
+            // `data-label`: the column's heading, shown when a phone stacks the rows.
+            Html::concat(
+                cells
+                    .into_iter()
+                    .zip(HEAD)
+                    .map(|(h, l)| el("td", &[("data-label", l)], h)),
+            ),
         )
     });
     let mut t = el("thead", &[], el("tr", &[], Html::concat(head)));
     t.push(el("tbody", &[], Html::concat(body)));
-    el("table", &[("class", "activity")], t)
+    el("table", &[("class", "activity stack")], t)
 }
 
 /// The hub's `<main>` content from `challenges.json`'s data.
@@ -523,7 +528,10 @@ mod tests {
         assert!(
             h.contains("<a href=\"aiken-lms/s/frank-w-batch.html\"><bdi>frank-w-batch</bdi></a>")
         );
-        assert!(h.contains("<td>1.3600</td>") && h.contains("<td>–</td>"));
+        assert!(
+            h.contains("<td data-label=\"Value\">1.3600</td>")
+                && h.contains("<td data-label=\"Value\">–</td>")
+        );
         assert!(h.contains("<p class=\"when\">Not open yet. Later</p>"));
         // The hostile fixture submission is text.
         assert!(!h.contains("<script>alert") && !h.contains("javascript:"));
@@ -628,7 +636,7 @@ mod tests {
         );
         assert!(!h.contains("javascript:"));
         // Activity: an unknown challenge and missing fields read as dashes; a commit page by 7 digits.
-        assert!(h.contains("<td>–</td><td><bdi>gone</bdi></td><td>–</td><td>–</td><td><span class=\"out out-plain\"><span aria-hidden=\"true\">?</span> Unrecognised</span></td><td>–</td>"));
+        assert!(h.contains("<td data-label=\"When\">–</td><td data-label=\"Challenge\"><bdi>gone</bdi></td><td data-label=\"Who\">–</td><td data-label=\"Submission\">–</td><td data-label=\"Outcome\"><span class=\"out out-plain\"><span aria-hidden=\"true\">?</span> Unrecognised</span></td><td data-label=\"Value\">–</td>"));
         assert!(h.contains("<a href=\"noholder/s/0123456789abcdef0123456789abcdef01234567.html\"><bdi>0123456</bdi></a>"));
         let sections = [
             "id=\"how\"",
