@@ -322,14 +322,15 @@ pub(crate) fn threat_model(dir: &Path) -> Value {
         .collect()
 }
 
-/// The n newest non-baseline attempts across challenges: {slug, at, by, submission?, stage, status, value}.
+/// The n newest non-baseline attempts across challenges: {slug, at, by, submission?, commit?, stage, status, value}.
 ///
 /// Newest by `at` read as a time (an offset converted to UTC, so `13:00+01:00` is before
 /// `12:30Z`); an `at` that is not a time sorts after every one that is, by its text; ties
 /// broken by results order (later first). Only challenges whose
 /// `attempts` is an array take part (a research challenge's is a count object). Every field
 /// is re-checked as it is copied: `by` and `at` as clipped text, `submission` through
-/// `submission_id`, `stage` and `status` as short words, `value` finite.
+/// `submission_id`, `commit` only when `is_commit`, `stage` and `status` as short words,
+/// `value` finite.
 pub(crate) fn activity(challenges: &[Value], n: usize) -> Vec<Value> {
     // ((at as a time, at as text), results index, row)
     let mut rows: Vec<((Option<i64>, String), usize, Value)> = Vec::new();
@@ -352,6 +353,9 @@ pub(crate) fn activity(challenges: &[Value], n: usize) -> Vec<Value> {
             });
             if let Some(id) = submission_id(&a["submission"]) {
                 row["submission"] = id.into();
+            }
+            if let Some(commit) = a["commit"].as_str().filter(|c| is_commit(c)) {
+                row["commit"] = commit.into();
             }
             if a["stage"] == "promotion"
                 && a["status"] == "promoted"
@@ -1176,6 +1180,22 @@ mod tests {
         assert!(act
             .iter()
             .all(|r| r.get("page").is_none() && r.get("summary").is_none()));
+        // A commit is copied only when it is a full lower-case object id.
+        let commit = "c".repeat(40);
+        let rows = |c: Value| {
+            let a = json!({"slug": "ip", "attempts": [
+                {"at": "2026-01-01", "stage": "pr", "status": "rejected", "commit": c}]});
+            activity(&[a], 1)
+        };
+        assert_eq!(rows(json!(commit))[0]["commit"], commit);
+        for bad in [
+            json!("C".repeat(40)),
+            json!("HEAD"),
+            json!("--output=x"),
+            json!(7),
+        ] {
+            assert!(rows(bad.clone())[0].get("commit").is_none(), "{bad}");
+        }
         assert_eq!(activity(&[], 15), Vec::<Value>::new());
         assert_eq!(act.len(), 4);
         assert_eq!(activity(&act, 1).len(), 0); // rows are not challenges

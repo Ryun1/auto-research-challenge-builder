@@ -120,9 +120,9 @@ plain = [
 diagram = """
         public key (root)
         ┌────────┴────────┐
-        o                 o
+        ●                 ●
      ┌──┴──┐           ┌──┴──┐
-     o     o    . . .  o     o
+     ●     ●    · · ·  ●     ●
 
    1,024 one-time keys (leaves)
    signature = 1 leaf + 10 hashes up"""
@@ -692,7 +692,8 @@ mod tests {
         assert!(ctx.warnings.is_empty(), "{:?}", ctx.warnings);
         assert_eq!(ctx.cost.as_ref().unwrap().baseline, 643118.0);
         assert_eq!(ctx.budget.len(), 3);
-        assert!(!ctx.diagram.is_empty() && ctx.rules.len() == 5 && ctx.plain.len() == 3);
+        assert!(ctx.diagram.contains('●') && ctx.diagram.contains('·'));
+        assert!(ctx.rules.len() == 5 && ctx.plain.len() == 3);
         assert_eq!(super::super::config::load(&repo).upcoming.len(), 2);
         let subs = root.join("aiken-lms/submissions");
         let mut landed: Vec<String> = std::fs::read_dir(&subs)

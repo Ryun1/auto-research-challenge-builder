@@ -81,9 +81,10 @@ The rules behind that tree:
   `<slug>/agent.md` when its slug is page-safe (it passes
   `challenge::is_slug`) and is not `assets`, `feeds` or `diffs`. Otherwise it
   stays in `challenges.json` with no page, and stderr says why.
-- **No submission pages.** A submission has no page of its own: the challenge
-  page lists its records and links each one's raw patch under `diffs/`, and a
-  research challenge's page draws each submission in a panel. Sites built
+- **No submission pages.** A submission has no page of its own. Its raw patch
+  stays at `diffs/<slug>/<key>.patch` (see "Diffs"), named by the `diff` of its
+  rows in `challenges.json`, and a research challenge's page draws each
+  submission in a panel. Sites built
   before `site_schema_version` 2 wrote `<slug>/s/<key>.html`; each build
   rewrites the challenge's directory whole, so those URLs now get `404.html`.
 - **Diffs.** `diffs/<slug>/<key>.patch`.
@@ -121,7 +122,9 @@ deletes `assets/app.js`, the script of the old single-page site.
 `challenges.json` holds `site_schema_version` (2), `generated_at`, `site` (the
 title, intro, accents and, only when `public_repo` is true, `repo`),
 `upcoming`, `activity` (the hub's 15 most recent attempts) and `challenges`.
-Changes to the feeds are additions only. Version 2 of `challenges.json` removed
+Changes to the feeds are additions only, and so, from version 2 on, are changes
+to `challenges.json`: a field is removed or changes meaning only with a new
+`site_schema_version`. Version 2 removed
 the `page` of each attempt, patch and activity row (no submission has a page),
 and added to each challenge:
 
@@ -172,7 +175,7 @@ Lengths are counted in characters.
 | `accent_dark` | `#rrggbb`, at least 4.5:1 against the dark paper `#161A21` and the dark surface `#1D222B`. | `#5cc3d1` |
 | `setup` | At most 4 lines, each not blank, at most 120 characters, no control characters, and no `#`, `<` or `>` (each line is pasted into a shell). | none |
 | `headline` | Not blank; at most 120 characters; no control, bidi or zero-width character. | the hub's default headline |
-| `wordmark` | Not blank; at most 4 lines of at most 60 columns, of printable ASCII, box drawing (U+2500–U+257F) and blocks (U+2580–U+259F). | the default wordmark |
+| `wordmark` | Not blank; at most 4 lines of at most 60 columns, of printable ASCII, `·` (U+00B7), `×` (U+00D7), arrows (U+2190–U+21FF), box drawing (U+2500–U+257F), blocks (U+2580–U+259F) and geometric shapes (U+25A0–U+25FF, such as `●`). | the default wordmark |
 | `join` | A relative path `scripts/<name>.sh`, the name of `a-z 0-9 _ -`. | none: the setup lines and `cb work` |
 | `[[upcoming]]` | At most 8 entries. | none |
 | `[[upcoming]]` `slug` | Required: lower-case letters, digits and `-`, 3 to 63 characters, starting with a letter or digit. | |
@@ -337,7 +340,7 @@ breaks): it would hide the fallback. A list item must not be blank.
 | `headline` | At most 120 characters. | `one_line` |
 | `params` | At most 60 characters, e.g. `RFC 8554 · SHA-256 · H10 · W4`. | none |
 | `plain` | 1 to 4 paragraphs, each at most 600 characters. | none |
-| `diagram` | At most 12 lines of at most 48 columns, of printable ASCII, box drawing (U+2500–U+257F) and blocks (U+2580–U+259F). | no diagram |
+| `diagram` | At most 12 lines of at most 48 columns, of printable ASCII, `·` (U+00B7), `×` (U+00D7), arrows (U+2190–U+21FF), box drawing (U+2500–U+257F), blocks (U+2580–U+259F) and geometric shapes (U+25A0–U+25FF, such as `●`). | no diagram |
 | `diagram_title` | At most 60 characters. | none |
 | `diagram_caption` | At most 200 characters. | none |
 | `rules` | At most 6 items, each at most 200 characters. | none |

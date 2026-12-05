@@ -366,7 +366,14 @@ fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
             Some(b) => untrusted(b),
             None => text("–"),
         };
-        let submission = match r["submission"].as_str() {
+        // A patch id as it is; in place, the commit by its first 7 digits.
+        let label = r["submission"].as_str().or_else(|| {
+            r["commit"]
+                .as_str()
+                .filter(|c| super::data::is_commit(c))
+                .map(|c| &c[..7])
+        });
+        let submission = match label {
             Some(l) => untrusted(l),
             None => text("–"),
         };
@@ -677,7 +684,8 @@ mod tests {
                  "status": "valid_claim_better", "value": 1e300},
                 {"slug": "gone", "at": "", "by": null, "stage": null, "status": null, "value": null},
                 {"slug": "noholder", "at": "t0", "by": "a", "stage": "pr", "status": "rejected",
-                 "value": null, "page": "noholder/s/0123456789abcdef0123456789abcdef01234567.html"},
+                 "value": null, "page": "noholder/s/0123456789abcdef0123456789abcdef01234567.html",
+                 "commit": "0123456789abcdef0123456789abcdef01234567"},
             ],
         });
         let h = render(&data, &cfg);
@@ -719,10 +727,11 @@ mod tests {
                 && h.contains("<p class=\"when\">Not open yet.</p>")
         );
         assert!(!h.contains("javascript:"));
-        // Activity: an unknown challenge and missing fields read as dashes; a row's page (no
-        // longer written) is never linked.
+        // Activity: an unknown challenge and missing fields read as dashes; an in-place row
+        // names its commit by 7 digits, and a row's page (no longer written) is never linked.
         assert!(h.contains("<td role=\"cell\" data-label=\"When\">–</td><td role=\"cell\" data-label=\"Challenge\"><bdi>gone</bdi></td><td role=\"cell\" data-label=\"Who\">–</td><td role=\"cell\" data-label=\"Submission\">–</td><td role=\"cell\" data-label=\"Outcome\"><span class=\"out out-plain\"><span aria-hidden=\"true\">?</span> Unrecognised</span></td><td role=\"cell\" data-label=\"Value\">–</td>"));
-        assert!(!h.contains("noholder/s/") && !h.contains("<bdi>0123456</bdi>"));
+        assert!(h.contains("<td role=\"cell\" data-label=\"Submission\"><bdi>0123456</bdi></td>"));
+        assert!(!h.contains("noholder/s/"));
         let sections = [
             "id=\"how\"",
             "id=\"open\"",

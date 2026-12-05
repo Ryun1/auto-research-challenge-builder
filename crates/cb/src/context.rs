@@ -61,7 +61,8 @@ pub struct Context {
     /// The problem in plain language: 1 to 4 paragraphs.
     #[serde(default)]
     pub plain: Vec<String>,
-    /// A text diagram: printable ASCII, box drawing and blocks.
+    /// A text diagram: printable ASCII, `·`, `×`, arrows, box drawing, blocks and geometric
+    /// shapes.
     #[serde(default)]
     pub diagram: String,
     #[serde(default)]
@@ -221,18 +222,27 @@ pub(crate) fn display_text(v: &str, max: usize, multiline: bool, required: bool)
     (n > max).then(|| format!("at most {max} characters"))
 }
 
+/// Whether `c` may be drawn in text art: printable ASCII, `·` (U+00B7), `×` (U+00D7), arrows
+/// (U+2190–U+21FF), box drawing (U+2500–U+257F), blocks (U+2580–U+259F) or geometric shapes
+/// (U+25A0–U+25FF). None of these is a control or bidi character.
+fn art_char(c: char) -> bool {
+    matches!(c,
+        ' '..='~'
+        | '\u{00B7}'
+        | '\u{00D7}'
+        | '\u{2190}'..='\u{21FF}'
+        | '\u{2500}'..='\u{25FF}')
+}
+
 /// Text art's problem, if any: blank, more than `lines` lines or `cols` columns, or a
-/// character other than printable ASCII, box drawing (U+2500–U+257F), blocks
-/// (U+2580–U+259F) and `\n`.
+/// character other than `\n` and those `art_char` allows.
 pub(crate) fn art(v: &str, lines: usize, cols: usize) -> Option<String> {
     if v.trim().is_empty() {
         return Some("must not be empty".into());
     }
-    if let Some(c) = v.chars().find(|&c| {
-        !(c == '\n' || (' '..='~').contains(&c) || ('\u{2500}'..='\u{259F}').contains(&c))
-    }) {
+    if let Some(c) = v.chars().find(|&c| !(c == '\n' || art_char(c))) {
         return Some(format!(
-            "U+{:04X} is not printable ASCII, box drawing or a block",
+            "U+{:04X} is not printable ASCII, ·, ×, an arrow, box drawing, a block or a geometric shape",
             c as u32
         ));
     }
@@ -701,6 +711,45 @@ group = "Valid signatures"
 cases = 16
 catches = "random positions in the key"
 "#;
+
+    /// Text art: printable ASCII, box drawing, blocks, `·`, `×`, arrows and geometric shapes;
+    /// nothing else, and never a bidi or control character.
+    #[test]
+    fn art_takes_symbols_and_shapes_but_no_controls() {
+        let ok = "  public key (root)\n  ┌──┴──┐\n  ●  · ·  ●\n  ◆ ▶ ▼ □ → ⇒ ↑ 2×3 █▀\n";
+        assert_eq!(art(ok, 12, 48), None);
+        let c = Context::parse(&format!(
+            "one_line = \"x\"\nstakes = \"y\"\ndiagram = \"\"\"\n{ok}\"\"\"\n"
+        ))
+        .unwrap()
+        .unwrap();
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert_eq!(c.diagram, ok);
+        for bad in [
+            "é",
+            "\u{202E}",
+            "\u{200B}",
+            "\t",
+            "\u{0}",
+            "\u{2600}",
+            "\u{2B24}",
+            "\u{00B8}",
+            "\u{00D7}\u{2066}",
+        ] {
+            assert!(art(&format!("a{bad}b"), 12, 48).is_some(), "{bad:?}");
+        }
+        for edge in [
+            "\u{00B7}", "\u{00D7}", "\u{2190}", "\u{21FF}", "\u{25A0}", "\u{25FF}",
+        ] {
+            assert_eq!(art(&format!("a{edge}b"), 12, 48), None, "{edge:?}");
+        }
+        for outside in ["\u{218F}", "\u{2200}", "\u{2600}"] {
+            assert!(
+                art(&format!("a{outside}b"), 12, 48).is_some(),
+                "{outside:?}"
+            );
+        }
+    }
 
     #[test]
     fn display_fields_parse_and_round_trip() {
