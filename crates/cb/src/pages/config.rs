@@ -31,6 +31,20 @@ const MAX_ONE_LINE: usize = 200;
 const MAX_WHEN: usize = 80;
 const MAX_LINK: usize = 200;
 const LINK_PREFIX: &str = "https://github.com/";
+const MAX_HEADLINE: usize = 120;
+const WORDMARK: (usize, usize) = (4, 60); // lines, columns
+
+/// `scripts/[a-z0-9_-]+\.sh`
+fn is_join(s: &str) -> bool {
+    s.strip_prefix("scripts/")
+        .and_then(|r| r.strip_suffix(".sh"))
+        .is_some_and(|n| {
+            !n.is_empty()
+                && n.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+                })
+        })
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SiteConfig {
@@ -47,6 +61,12 @@ pub(crate) struct SiteConfig {
     /// Commands a participant runs first, one per line.
     pub setup: Vec<String>,
     pub upcoming: Vec<Upcoming>,
+    /// The hub's headline, in place of the default.
+    pub headline: Option<String>,
+    /// Text art for the hub, in place of the default.
+    pub wordmark: Option<String>,
+    /// The join script, `scripts/[a-z0-9_-]+.sh`, relative to the repo root.
+    pub join: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -71,6 +91,9 @@ impl Default for SiteConfig {
             accent_dark: DEFAULT_ACCENT.1.to_ascii_lowercase(),
             setup: Vec::new(),
             upcoming: Vec::new(),
+            headline: None,
+            wordmark: None,
+            join: None,
         }
     }
 }
@@ -93,6 +116,9 @@ struct RawSite {
     accent: Option<String>,
     accent_dark: Option<String>,
     setup: Option<Vec<String>>,
+    headline: Option<String>,
+    wordmark: Option<String>,
+    join: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -290,6 +316,21 @@ pub(crate) fn parse(src: &str) -> Result<SiteConfig, Vec<String>> {
             ));
         }
     }
+    if let Some(h) = &s.headline {
+        if let Some(e) = crate::context::display_text(h, MAX_HEADLINE, false, true) {
+            p.push(format!("headline: {e}"));
+        }
+    }
+    if let Some(w) = &s.wordmark {
+        if let Some(e) = crate::context::art(w, WORDMARK.0, WORDMARK.1) {
+            p.push(format!("wordmark: {e}"));
+        }
+    }
+    if let Some(j) = &s.join {
+        if !is_join(j) {
+            p.push("join: a path scripts/<name>.sh, the name of a-z 0-9 _ -".into());
+        }
+    }
     if raw.upcoming.len() > MAX_UPCOMING {
         p.push(format!("upcoming: at most {MAX_UPCOMING} items"));
     }
@@ -335,6 +376,9 @@ pub(crate) fn parse(src: &str) -> Result<SiteConfig, Vec<String>> {
         accent_dark,
         setup,
         upcoming,
+        headline: s.headline,
+        wordmark: s.wordmark,
+        join: s.join,
     })
 }
 
@@ -406,6 +450,49 @@ mod tests {
         assert_eq!(load(&dir).title, "Auto-research challenges"); // warns, never fails
     }
 
+    #[test]
+    fn site_toml_headline_wordmark_join() {
+        let c = parse("[site]\ntitle = \"T\"\nheadline = \"Make it cheap.\"\nwordmark = \"\"\"\n█▀█ █▀█\n█▀▀ ▀▀█\n\"\"\"\njoin = \"scripts/join.sh\"\n").unwrap();
+        assert_eq!(c.headline.as_deref(), Some("Make it cheap."));
+        assert_eq!(c.wordmark.as_deref(), Some("█▀█ █▀█\n█▀▀ ▀▀█\n"));
+        assert_eq!(c.join.as_deref(), Some("scripts/join.sh"));
+        let d = parse("[site]\ntitle = \"T\"\n").unwrap();
+        assert_eq!((d.headline, d.wordmark, d.join), (None, None, None));
+        let five: String = (0..5).map(|_| "ab\n").collect();
+        for (extra, needle) in [
+            (format!("headline = \"{}\"", "x".repeat(121)), "headline"),
+            ("headline = \"a\u{202E}b\"".to_string(), "headline"),
+            (format!("wordmark = \"\"\"\n{five}\"\"\""), "wordmark"),
+            (format!("wordmark = \"{}\"", "x".repeat(61)), "wordmark"),
+            ("wordmark = \"a\tb\"".to_string(), "wordmark"),
+            ("wordmark = \"a…b\"".to_string(), "wordmark"),
+        ] {
+            let e = parse(&format!("[site]\ntitle = \"T\"\n{extra}\n"))
+                .unwrap_err()
+                .join("; ");
+            assert!(e.starts_with(needle), "{extra}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_join_path_outside_scripts_is_refused() {
+        for bad in [
+            "../x.sh",
+            "scripts/x",
+            "scripts/.sh",
+            "/scripts/x.sh",
+            "scripts/a/b.sh",
+            "scripts/X.sh",
+            "scripts/x.sh ",
+        ] {
+            let e = parse(&format!("[site]\ntitle = \"T\"\njoin = \"{bad}\"\n"))
+                .unwrap_err()
+                .join("; ");
+            assert!(e.starts_with("join:"), "{bad}: {e}");
+        }
+        assert!(parse("[site]\ntitle = \"T\"\njoin = \"scripts/join_pq-2.sh\"\n").is_ok());
+    }
+
     /// The builder's own `site.toml` is valid (`load` would only warn).
     #[test]
     fn the_builders_site_toml_parses() {
@@ -438,7 +525,8 @@ mod tests {
     }
 
     /// `docs/site.md` names every key of `site.toml` (`[site]`, `[[upcoming]]`) and of
-    /// `context.toml`'s `[[metrics]]`, backticked, as the parsers define them.
+    /// `context.toml`'s `[[metrics]]` and display fields, backticked, as the parsers define
+    /// them.
     #[test]
     fn docs_name_every_site_toml_key() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/site.md");
@@ -469,6 +557,58 @@ mod tests {
                 ),
             ),
         ];
+        // `context.toml`'s display fields: every key but those that predate them.
+        let before = [
+            "one_line",
+            "stakes",
+            "why_this_instance",
+            "cautions",
+            "sources",
+            "flow",
+            "calls",
+            "value_levers",
+            "metrics",
+        ];
+        let display: Vec<String> = accepted_fields::<crate::context::Context>(
+            "one_line = \"o\"\nstakes = \"s\"\nzz = 1\n",
+        )
+        .into_iter()
+        .filter(|k| !before.contains(&k.as_str()))
+        .collect();
+        assert!(display.len() >= 15, "{display:?}");
+        for name in &display {
+            if !doc.contains(&format!("`{name}`"))
+                && !doc.contains(&format!("`[{name}]`"))
+                && !doc.contains(&format!("`[[{name}]]`"))
+            {
+                missing.push(format!("context.toml {name}"));
+            }
+        }
+        let display_tables = [
+            (
+                "[cost]",
+                accepted_fields::<crate::context::Cost>("baseline = 1.0\nzz = 1\n"),
+            ),
+            (
+                "[[budget]]",
+                accepted_fields::<crate::context::Budget>("zz = 1\n"),
+            ),
+            (
+                "[scoring]",
+                accepted_fields::<crate::context::ScoringText>("zz = 1\n"),
+            ),
+            (
+                "[[checks]]",
+                accepted_fields::<crate::context::Check>("zz = 1\n"),
+            ),
+        ];
+        for (table, names) in &display_tables {
+            for name in names {
+                if !doc.contains(&format!("`{table}` `{name}`")) {
+                    missing.push(format!("{table} {name}"));
+                }
+            }
+        }
         assert!(
             doc.contains("`[[metrics]]`"),
             "docs/site.md does not name [[metrics]]"

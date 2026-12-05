@@ -154,6 +154,9 @@ Lengths are counted in characters.
 | `accent` | `#rrggbb` (either case; stored lower-case), at least 4.5:1 against the light paper `#F5F6F8` and the light surface `#FFFFFF`. | `#0f6b7a` |
 | `accent_dark` | `#rrggbb`, at least 4.5:1 against the dark paper `#161A21` and the dark surface `#1D222B`. | `#5cc3d1` |
 | `setup` | At most 4 lines, each not blank, at most 120 characters, no control characters, and no `#`, `<` or `>` (each line is pasted into a shell). | none |
+| `headline` | Not blank; at most 120 characters; no control, bidi or zero-width character. | the hub's default headline |
+| `wordmark` | At most 4 lines of at most 60 columns, of printable ASCII, box drawing (U+2500–U+257F) and blocks (U+2580–U+259F). | the default wordmark |
+| `join` | A relative path `scripts/<name>.sh`, the name of `a-z 0-9 _ -`. | none: the setup lines and `cb work` |
 | `[[upcoming]]` | At most 8 entries. | none |
 | `[[upcoming]]` `slug` | Required: lower-case letters, digits and `-`, 3 to 63 characters, starting with a letter or digit. | |
 | `[[upcoming]]` `title` | Required; not blank; at most 120 characters. | |
@@ -193,6 +196,13 @@ What each key does:
   sheet.
 - `setup`: commands a participant runs after forking and before `cb work`, one
   per line, in a patch-mode challenge's Enter commands (page and brief).
+- `headline`: the hub's headline, in place of the default.
+- `wordmark`: the text art in the footer of every page, in place of the
+  default. It is shown as text, hidden from screen readers.
+- `join`: the repository's join script. With it, a patch-mode challenge's
+  generated agent prompt and "By hand" commands run `<join> <slug>`; without
+  it, they use the `setup` lines and `cb work`. `cb` does not check that the
+  script exists.
 - `[[upcoming]]`: the hub's Upcoming section, each with "Not open yet." and
   its `when`. The title is linked to `link` when it has one. An entry whose slug
   is already a listed challenge is dropped, with
@@ -276,6 +286,60 @@ The `aiken-lms` fixture's table:
 `[[metrics]]` support was added refuses a `context.toml` that has the table, so
 preflight fails and that `cb`'s site drops the context section. Add the table
 only once the `cb` your workflows install has this support.
+
+## Display fields in `context.toml`
+
+These optional keys give the redesigned pages their copy. A challenge without
+them renders with the fallbacks in the table.
+
+Unlike the rest of `context.toml`, a display field that breaks its rule does
+not fail the file. It is left out, as if absent, and `cb feed` prints one line
+for it, `site: <slug>: <field…>: <problem>; <field> left out`. The rest of
+the context, the other display fields included, is kept. A table such as
+`[cost]` or `[[budget]]` is left out whole when any of its values breaks a
+rule. Preflight does not warn. An unknown key, in the file or in one of these
+tables, still fails the whole file, as described under `[[metrics]]`.
+
+Every string refuses control, bidi and zero-width characters (as `state.json`
+values do). Only `diagram` and `agent_prompt` may hold line breaks. Lengths are
+in characters. A list item must not be blank.
+
+| Key | Rule | Fallback |
+|---|---|---|
+| `name` | At most 60 characters. | the slug |
+| `title` | At most 120 characters. | the challenge's title as the pages show it today |
+| `headline` | At most 120 characters. | `one_line` |
+| `params` | At most 60 characters, e.g. `RFC 8554 · SHA-256 · H10 · W4`. | none |
+| `plain` | 1 to 4 paragraphs, each at most 600 characters. | none |
+| `diagram` | At most 12 lines of at most 48 columns, of printable ASCII, box drawing (U+2500–U+257F) and blocks (U+2580–U+259F). | no diagram |
+| `diagram_title` | At most 60 characters. | none |
+| `diagram_caption` | At most 200 characters. | none |
+| `rules` | At most 6 items, each at most 200 characters. | none |
+| `agent_prompt` | At most 2000 characters; line breaks allowed. | the generated prompt |
+| `judge_note` | At most 1500 characters. | none |
+| `[cost]` | Turns the score into a cost per check. | no cost shown |
+| `[cost]` `baseline` | Required: a finite number above 0, the baseline's cost per `per` in `unit`, as the README states it. | |
+| `[cost]` `unit` | Required; not blank; at most 40 characters. `lovelace` is shown as ada. | |
+| `[cost]` `per` | Required; not blank; at most 60 characters, e.g. `signature check`. | |
+| `[[budget]]` | At most 8 entries: the bars of "Room left in a transaction". | no budget card |
+| `[[budget]]` `key` | Required: a metric key, `[a-z][a-z0-9_]{0,39}`, not used twice. | |
+| `[[budget]]` `label` | Required; not blank; at most 60 characters. | |
+| `[[budget]]` `limit` | Required: a finite number above 0, in the metric's unit. | |
+| `[scoring]` | How the score is worked out. | none |
+| `[scoring]` `formula` | Required; not blank; at most 200 characters. | |
+| `[scoring]` `explain` | At most 12 paragraphs, each at most 1500 characters. | none |
+| `[[checks]]` | At most 8 entries: the test-group table. | none |
+| `[[checks]]` `group` | Required; not blank; at most 200 characters. | |
+| `[[checks]]` `cases` | Required: a whole number, 0 or more. | |
+| `[[checks]]` `catches` | At most 200 characters. | empty |
+
+The cost now is `baseline ÷` the record's score, since `fee_ratio` is the
+baseline fee over the candidate fee. Because `baseline` is above 0 and
+finite, it never shows as `inf` or `NaN`.
+
+**Warning.** As with `[[metrics]]`, a `cb` built before these keys were added
+refuses a `context.toml` that has any of them. Add them only once the `cb` your
+workflows install has this support.
 
 ## The pages
 

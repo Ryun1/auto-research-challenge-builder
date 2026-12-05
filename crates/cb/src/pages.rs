@@ -479,10 +479,15 @@ fn patch(
 
 /// The challenge's `context.toml`, if any. A broken one leaves the context
 /// off the page rather than the whole challenge (preflight and the tests fail
-/// on it before it gets here).
+/// on it before it gets here); a bad display field is left out with a warning.
 fn context(dir: &Path, slug: &str) -> Value {
     match crate::context::Context::load(dir) {
-        Ok(c) => json!(c),
+        Ok(c) => {
+            for w in c.iter().flat_map(|c| &c.warnings) {
+                eprintln!("site: {slug}: {w}");
+            }
+            json!(c)
+        }
         Err(e) => {
             eprintln!("site: {slug}: no context section: {e}");
             Value::Null
