@@ -348,6 +348,22 @@ pub enum Source<'a> {
     Submission(&'a Path),
     /// A directory that is the candidate tree itself.
     Tree(&'a Path),
+    /// Patch mode: the candidate tree of the landed `submissions/<id>.patch` (the id, the tree).
+    Landed(&'a str, &'a Path),
+}
+
+/// The git blob id of the landed `<root>/<slug>/submissions/<id>.patch`, as the gate records
+/// it in `patch_sha`. git runs in the submissions dir and names the file by its (validated)
+/// file name, so a relative `root` works whatever the working directory's repo is.
+pub(crate) fn patch_blob_id(root: &Path, slug: &str, id: &str) -> Result<String, String> {
+    if !patch::is_id(id) {
+        return Err(format!("submission id {:?} is not a valid id", esc(id)));
+    }
+    let subs = root.join(slug).join("submissions");
+    git_str(
+        &subs,
+        &["hash-object", "--no-filters", "--", &format!("{id}.patch")],
+    )
 }
 
 /// Materialises `<root>/<slug>/submissions/<id>.patch` (or a patch file at `path`) into a scratch dir.
@@ -415,6 +431,19 @@ pub fn record_tree(root: &Path, slug: &str) -> Result<Option<(String, PathBuf)>,
                 file.display()
             ));
         }
+        // The file must be the bytes that were measured when it was promoted.
+        let Some(promoted) = rec["patch_sha"].as_str() else {
+            return Err(format!(
+                "the current record {id} has no patch_sha: its patch file cannot be checked"
+            ));
+        };
+        let now = patch_blob_id(root, slug, id)?;
+        if now != promoted {
+            return Err(format!(
+                "the current record's patch {id} has changed since it was promoted: blob {now}, promoted {}",
+                esc(promoted)
+            ));
+        }
         return Ok(Some((id.into(), patched_tree(root, slug, &file)?)));
     }
     let Some(commit) = record_commit(root, slug)? else {
@@ -477,7 +506,17 @@ pub fn score(
                 .join(slug)
                 .join(editable),
         ),
-        Source::Tree(t) => Some(t.to_path_buf()),
+        Source::Tree(t) | Source::Landed(_, t) => Some(t.to_path_buf()),
+    };
+    // Patch mode: the claim says what it scored, so `record` can tie it to the attempt.
+    let submission = match source {
+        Source::Baseline => Some("baseline"),
+        Source::Landed(id, _) => Some(id),
+        _ => None,
+    };
+    let tree = match &fill {
+        Some(from) if patch_mode => Some(patch::tree_id(from)?),
+        _ => None,
     };
     if let Some(from) = fill {
         fill_editable(&ws, editable, &from)?;
@@ -497,6 +536,12 @@ pub fn score(
         .unwrap_or_default();
     let mut out = json!({"schema": RESULTS_SCHEMA, "slug": slug, "host": host(), "host_policy": preflight::host_policy(),
                          "sandboxed": sandbox, "expr": spec.objective.expr});
+    if patch_mode {
+        out["tree"] = tree.into();
+        if let Some(id) = submission {
+            out["submission"] = id.into();
+        }
+    }
     let setup = run_in(false, &env, &ws, &spec.commands.setup, 0);
     if !setup.ok {
         out["status"] = "infra_failed".into();
@@ -741,6 +786,57 @@ pub fn current_record(results: &[Value]) -> Option<&Value> {
         .find(|r| matches!(r["status"].as_str(), Some("promoted") | Some("baseline")))
 }
 
+/// Patch mode: ties the runs to the attempt, and the attempt to the landed patch's one verdict.
+/// A promotion or baseline run must name the submission it scored; a pr run must have scored
+/// the tree the gate built. A landed patch is decided once: a promotion for an id that already
+/// has a `promoted`, `valid_not_promoted` or `rejected` promotion entry is refused.
+fn check_patch_runs(
+    results: &[Value],
+    runs: &[Value],
+    a: &Attempt,
+    id: &str,
+) -> Result<(), String> {
+    match a.stage {
+        "pr" => {
+            let Some(want) = a.meta.and_then(|m| m["tree"].as_str()) else {
+                return Err("stage pr: the gate names no tree to check the run against".into());
+            };
+            if let Some(r) = runs.iter().find(|r| r["tree"].as_str() != Some(want)) {
+                return Err(format!(
+                    "a run scored tree {}, not the gate's tree {}",
+                    esc(&r["tree"].to_string()),
+                    esc(want)
+                ));
+            }
+        }
+        _ => {
+            if let Some(r) = runs.iter().find(|r| r["submission"].as_str() != Some(id)) {
+                return Err(format!(
+                    "a run scored submission {}, not {id}",
+                    esc(&r["submission"].to_string())
+                ));
+            }
+        }
+    }
+    if a.stage == "promotion" {
+        let decided = results.iter().find(|r| {
+            r["stage"] == "promotion"
+                && r["submission"] == id
+                && matches!(
+                    r["status"].as_str(),
+                    Some("promoted" | "valid_not_promoted" | "rejected")
+                )
+        });
+        if let Some(r) = decided {
+            return Err(format!(
+                "submission {id} is already decided ({}): a landed patch gets one verdict",
+                esc(r["status"].as_str().unwrap_or("?"))
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Decides and appends one attempt. `runs` are score outputs: two independent
 /// runs for promotion and baseline, one claim for a PR.
 pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Value, String> {
@@ -772,6 +868,9 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
     }
     if runs.iter().any(|r| r["slug"] != slug) {
         return Err("a run is for a different challenge".into());
+    }
+    if let Some(id) = submission {
+        check_patch_runs(&results, runs, a, id)?;
     }
     let statuses: Vec<&str> = runs
         .iter()
@@ -1082,11 +1181,15 @@ pub(crate) mod tests {
         assert_eq!(record(root, "toy", &b, &at).unwrap()["status"], "baseline");
     }
 
-    /// Appends a `promoted` entry for patch `id` to toy's results.jsonl.
+    /// Appends a `promoted` entry for patch `id` to toy's results.jsonl, with the file's
+    /// `patch_sha` when it exists.
     pub(crate) fn promote(root: &Path, id: &str) {
         use std::io::Write;
-        let entry = json!({"schema": RESULTS_SCHEMA, "slug": "toy", "stage": "promotion",
+        let mut entry = json!({"schema": RESULTS_SCHEMA, "slug": "toy", "stage": "promotion",
                            "status": "promoted", "submission": id, "commit": "c1", "value": 45.0});
+        if let Ok(sha) = patch_blob_id(root, "toy", id) {
+            entry["patch_sha"] = sha.into();
+        }
         std::fs::OpenOptions::new()
             .append(true)
             .open(results_path(root, "toy"))
@@ -1575,15 +1678,15 @@ pub(crate) mod tests {
         score(root, "toy", Source::Tree(&t), false, None).unwrap()
     }
 
-    /// Two scores of `tree`, each paired against the current record.
-    fn paired_runs_of(root: &Path, tree: &Path) -> Vec<Value> {
+    /// Two scores of `tree`, as submission `id`, each paired against the current record.
+    fn paired_runs_of(root: &Path, id: &str, tree: &Path) -> Vec<Value> {
         let (rec, rec_tree) = record_tree(root, "toy").unwrap().unwrap();
         (0..2)
             .map(|_| {
                 score(
                     root,
                     "toy",
-                    Source::Tree(tree),
+                    Source::Landed(id, tree),
                     false,
                     Some((&rec, &rec_tree)),
                 )
@@ -1600,15 +1703,15 @@ pub(crate) mod tests {
             &root.join(format!("toy/submissions/{id}.patch")),
         )
         .unwrap();
-        paired_runs_of(root, &t)
+        paired_runs_of(root, id, &t)
     }
 
-    /// Two paired scores of a tree whose answer is `n`.
-    fn paired_runs_for_answer(root: &Path, n: u32) -> Vec<Value> {
+    /// Two paired scores, as submission `id`, of a tree whose answer is `n`.
+    fn paired_runs_for_answer(root: &Path, id: &str, n: u32) -> Vec<Value> {
         let f = paths::scratch("answer-patch");
         std::fs::write(&f, P40.replace("+40", &format!("+{n}"))).unwrap();
         let t = patched_tree(root, "toy", &f).unwrap();
-        paired_runs_of(root, &t)
+        paired_runs_of(root, id, &t)
     }
 
     #[test]
@@ -1616,9 +1719,9 @@ pub(crate) mod tests {
         let dir = patch_repo();
         let root = dir.join("challenges");
         record_baseline(&root);
-        let meta = json!({"builds_on": "baseline", "summary": "lower", "harness": "h", "pr": 7, "by_id": 99,
-                          "patch_sha": "abc", "tree": "def", "extra": "dropped"});
         let claim = claim_for(&root, "alice-first");
+        let meta = json!({"builds_on": "baseline", "summary": "lower", "harness": "h", "pr": 7, "by_id": 99,
+                          "patch_sha": "abc", "tree": claim["tree"], "extra": "dropped"});
         let a = Attempt {
             stage: "pr",
             commit: "c1",
@@ -1663,7 +1766,14 @@ pub(crate) mod tests {
             record_identity(current_record(&read_results(&root, "toy").unwrap()).unwrap()),
             Some("alice-first")
         );
-        // the same runs are now stale: they were paired against "baseline"
+        // Runs of another patch paired against "baseline" are now stale.
+        let runs: Vec<Value> = runs
+            .into_iter()
+            .map(|mut r| {
+                r["submission"] = "bob-x".into();
+                r
+            })
+            .collect();
         let a2 = Attempt {
             submission: Some("bob-x"),
             ..a
@@ -1679,7 +1789,7 @@ pub(crate) mod tests {
         let dir = patch_repo();
         let root = dir.join("challenges");
         record_baseline(&root);
-        let runs = paired_runs_for_answer(&root, 10); // 5x better than the baseline's 50
+        let runs = paired_runs_for_answer(&root, "bob-big", 10); // 5x better than the baseline's 50
         let a = Attempt {
             stage: "promotion",
             commit: "c",
@@ -1795,6 +1905,126 @@ pub(crate) mod tests {
             record(&root, "toy", &runs, &a).unwrap()["model"],
             model.as_str()
         );
+    }
+
+    #[test]
+    fn record_tree_refuses_a_record_patch_changed_since_promotion() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        promote(&root, "alice-first"); // with the file's patch_sha
+        let (id, _) = record_tree(&root, "toy").unwrap().unwrap();
+        assert_eq!(id, "alice-first");
+        let promoted = patch_blob_id(&root, "toy", "alice-first").unwrap();
+        let file = root.join("toy/submissions/alice-first.patch");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("+45", "+41")).unwrap();
+        let now = patch_blob_id(&root, "toy", "alice-first").unwrap();
+        let e = record_tree(&root, "toy").unwrap_err();
+        assert!(
+            e.contains("alice-first") && e.contains(&promoted) && e.contains(&now),
+            "{e}"
+        );
+        // A promoted entry with no patch_sha fails closed.
+        std::fs::write(&file, text).unwrap();
+        use std::io::Write;
+        let entry = json!({"slug": "toy", "stage": "promotion", "status": "promoted",
+                           "submission": "alice-first", "value": 45.0});
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(results_path(&root, "toy"))
+            .and_then(|mut f| writeln!(f, "{entry}"))
+            .unwrap();
+        let e = record_tree(&root, "toy").unwrap_err();
+        assert!(e.contains("no patch_sha"), "{e}");
+    }
+
+    #[test]
+    fn record_ties_patch_runs_to_what_they_scored() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        // Baseline runs must say they scored the baseline.
+        let base = score(&root, "toy", Source::Baseline, false, None).unwrap();
+        assert_eq!(base["submission"], "baseline");
+        let at = |stage, submission, meta| Attempt {
+            stage,
+            commit: "c",
+            by: "alice",
+            model: "",
+            at: "t",
+            submission,
+            meta,
+        };
+        let mut other = base.clone();
+        other["submission"] = "alice-first".into();
+        let e = record(
+            &root,
+            "toy",
+            &[base.clone(), other],
+            &at("baseline", None, None),
+        )
+        .unwrap_err();
+        assert!(e.contains("not baseline"), "{e}");
+        record(
+            &root,
+            "toy",
+            &[base.clone(), base],
+            &at("baseline", None, None),
+        )
+        .unwrap();
+        // Promotion runs of alice-first recorded under bob-x are refused; under alice-first, accepted.
+        let runs = paired_runs(&root, "alice-first");
+        let e = record(&root, "toy", &runs, &at("promotion", Some("bob-x"), None)).unwrap_err();
+        assert!(e.contains("alice-first") && e.contains("not bob-x"), "{e}");
+        let e = record(
+            &root,
+            "toy",
+            &runs,
+            &at("promotion", Some("alice-first"), None),
+        )
+        .unwrap();
+        assert_eq!(e["status"], "promoted");
+        // A pr run must have scored the gate's tree.
+        let claim = claim_for(&root, "alice-first");
+        assert_eq!(claim["tree"].as_str().unwrap().len(), 40);
+        let gate = json!({"tree": "0".repeat(40)});
+        let e = record(
+            &root,
+            "toy",
+            std::slice::from_ref(&claim),
+            &at("pr", Some("alice-first"), Some(&gate)),
+        )
+        .unwrap_err();
+        assert!(e.contains("not the gate's tree"), "{e}");
+        let e = record(
+            &root,
+            "toy",
+            std::slice::from_ref(&claim),
+            &at("pr", Some("alice-first"), None),
+        )
+        .unwrap_err();
+        assert!(e.contains("names no tree"), "{e}");
+        let gate = json!({"tree": claim["tree"]});
+        record(
+            &root,
+            "toy",
+            &[claim],
+            &at("pr", Some("alice-first"), Some(&gate)),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn in_place_claims_carry_no_submission_or_tree() {
+        let dir = repo();
+        let root = dir.join("challenges");
+        for src in [Source::Baseline, Source::AsIs] {
+            let c = score(&root, "toy", src, false, None).unwrap();
+            assert!(
+                c.get("submission").is_none() && c.get("tree").is_none(),
+                "{c}"
+            );
+        }
     }
 
     #[test]

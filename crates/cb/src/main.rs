@@ -382,7 +382,13 @@ fn main() -> ExitCode {
             out,
             json,
         } => {
-            let g = pipeline::gate_as(&repo, "challenges", &base, &head, &out, actor.as_deref());
+            let mut g =
+                pipeline::gate_as(&repo, "challenges", &base, &head, &out, actor.as_deref());
+            let ci = std::env::var("GITHUB_ACTIONS").ok();
+            if let Some(e) = actor_required(g.mode.as_deref(), actor.as_deref(), ci.as_deref()) {
+                g.errors.push(e);
+                let _ = std::fs::remove_dir_all(&out);
+            }
             let text = serde_json::to_string_pretty(&g.json(&base, &head)).unwrap();
             std::fs::write(&json, text + "\n")
                 .map_err(|e| e.to_string())
@@ -431,7 +437,11 @@ fn main() -> ExitCode {
             };
             let scored = patched.and_then(|patched| {
                 let source = match (&patched, &submission, baseline) {
-                    (Some(t), _, _) => pipeline::Source::Tree(t),
+                    // --id: the claim names the landed submission it scored.
+                    (Some(t), _, _) => match &id {
+                        Some(i) => pipeline::Source::Landed(i, t),
+                        None => pipeline::Source::Tree(t),
+                    },
                     (None, Some(dir), _) => pipeline::Source::Submission(dir),
                     (None, None, true) => pipeline::Source::Baseline,
                     (None, None, false) => pipeline::Source::AsIs,
@@ -732,10 +742,19 @@ fn patch_attempt(
                     ))
                 }
             };
+            let by = f.by.ok_or("--by is required")?;
+            if !patch::id_belongs_to(&id, by) {
+                return Err(format!(
+                    "{}: submission id {id} does not belong to --by {} (it must start with `{}-`)",
+                    path.display(),
+                    pipeline::esc(by),
+                    pipeline::esc(&by.to_lowercase())
+                ));
+            }
             let d = &g["declaration"];
             Ok(PatchAttempt {
                 id: Some(id),
-                by: f.by.ok_or("--by is required")?.into(),
+                by: by.into(),
                 model: str_of(&d["model"]),
                 meta: Some(json!({"builds_on": d["builds_on"], "summary": d["summary"],
                                   "harness": d["harness"], "patch_sha": g["patch_sha"],
@@ -765,11 +784,8 @@ fn patch_attempt(
                 std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             let (header, _, _) = patch::split(&text)
                 .map_err(|e| format!("{}: {}", file.display(), pipeline::esc(&e.join("; "))))?;
-            // The gate's patch_sha: the blob id. git runs in the submissions dir, so the file
-            // is named by its (validated) file name, whatever form `root` takes.
-            let name = format!("{id}.patch");
-            let subs = root.join(slug).join("submissions");
-            let sha = pipeline::git_str(&subs, &["hash-object", "--no-filters", "--", &name])?;
+            // The gate's patch_sha: the blob id.
+            let sha = pipeline::patch_blob_id(root, slug, id)?;
             // The PR that landed these bytes, as recorded at stage pr.
             let results = pipeline::read_results(root, slug)?;
             let landed = results.iter().rev().find(|e| {
@@ -833,8 +849,14 @@ fn record_patch(
         meta: p.meta.as_ref(),
     };
     let entry = pipeline::record(root, slug, &runs, &a)?;
+    // `record` gives a landed patch one verdict; never name a promoted patch for removal.
+    let promoted = |id: &str| -> Result<bool, String> {
+        Ok(pipeline::read_results(root, slug)?.iter().any(|e| {
+            e["stage"] == "promotion" && e["status"] == "promoted" && e["submission"] == id
+        }))
+    };
     let remove = match (&p.id, stage, entry["status"].as_str()) {
-        (Some(id), "promotion", Some("rejected")) => Some(
+        (Some(id), "promotion", Some("rejected")) if !promoted(id)? => Some(
             root.join(slug)
                 .join("submissions")
                 .join(format!("{id}.patch"))
@@ -844,6 +866,19 @@ fn record_patch(
         _ => None,
     };
     Ok(serde_json::json!({"entry": entry, "remove": remove}))
+}
+
+/// `cb gate` under GitHub Actions (`github_actions` is `GITHUB_ACTIONS`): a patch-mode gate
+/// must name the PR author, or id ownership goes unchecked. Returns the refusal, if any.
+fn actor_required(
+    mode: Option<&str>,
+    actor: Option<&str>,
+    github_actions: Option<&str>,
+) -> Option<String> {
+    (mode == Some("patch") && actor.is_none() && github_actions == Some("true")).then(|| {
+        "a patch-mode gate under GitHub Actions needs --actor: pass --actor with the PR author's login"
+            .to_string()
+    })
 }
 
 fn fail(msg: &str) -> ExitCode {
@@ -1101,7 +1136,7 @@ mod tests {
         PatchFlags {
             gate,
             id,
-            by: Some("a"),
+            by: Some("alice"),
             pr: None,
             by_id: None,
         }
@@ -1111,7 +1146,7 @@ mod tests {
     fn with_baseline() -> (PathBuf, PathBuf) {
         let dir = patch_repo();
         let root = dir.join("challenges");
-        let v = json!({"slug": "toy", "status": "valid", "value": 50.0});
+        let v = json!({"slug": "toy", "status": "valid", "value": 50.0, "submission": "baseline"});
         let runs = claim_files(&[v.clone(), v]);
         let out = record_patch(
             &root,
@@ -1134,7 +1169,8 @@ mod tests {
         let model = format!("{}\n::warning::{}", "m".repeat(250), "n".repeat(250));
         g["declaration"]["model"] = model.as_str().into();
         let g = gate_file(g);
-        let runs = claim_files(&[json!({"slug": "toy", "status": "valid", "value": 45.0})]);
+        let runs =
+            claim_files(&[json!({"slug": "toy", "status": "valid", "value": 45.0, "tree": "def"})]);
         let out = record_patch(
             &root,
             "toy",
@@ -1172,7 +1208,8 @@ mod tests {
     #[test]
     fn a_rejected_promotion_names_the_patch_to_remove() {
         let (_dir, root) = with_baseline();
-        let rejected = json!({"slug": "toy", "status": "rejected", "reason": "verify failed"});
+        let rejected = json!({"slug": "toy", "status": "rejected", "reason": "verify failed",
+                              "submission": "alice-first"});
         let runs = claim_files(&[rejected.clone(), rejected]);
         let out = record_patch(
             &root,
@@ -1197,8 +1234,9 @@ mod tests {
             .as_str()
             .unwrap()
             .ends_with("/challenges/toy/submissions/alice-first.patch"));
-        // Not better: kept, nothing to remove.
-        let worse = json!({"slug": "toy", "status": "valid", "value": 60.0,
+        // Not better: kept, nothing to remove (a fresh results.jsonl: alice-first is decided).
+        let (_dir, root) = with_baseline();
+        let worse = json!({"slug": "toy", "status": "valid", "value": 60.0, "submission": "alice-first",
                            "paired": {"submission": "baseline", "value": 50.0, "ratio": 1.2}});
         let runs = claim_files(&[worse.clone(), worse]);
         let out = record_patch(
@@ -1214,6 +1252,98 @@ mod tests {
         .unwrap();
         assert_eq!(out["entry"]["status"], "valid_not_promoted");
         assert!(out["remove"].is_null());
+    }
+
+    /// Records a promotion of alice-first from two claims with `status`.
+    fn promote_alice(root: &Path, status: &str) -> Result<serde_json::Value, String> {
+        let c = json!({"slug": "toy", "status": status, "value": 45.0, "submission": "alice-first",
+                       "paired": {"submission": "baseline", "value": 50.0, "ratio": 0.9}});
+        let runs = claim_files(&[c.clone(), c]);
+        record_patch(
+            root,
+            "toy",
+            "promotion",
+            &runs,
+            &flags(None, Some("alice-first")),
+            "c",
+            "",
+            "t",
+        )
+    }
+
+    #[test]
+    fn a_landed_patch_gets_one_verdict() {
+        for first in ["valid", "rejected"] {
+            let (_dir, root) = with_baseline();
+            let out = promote_alice(&root, first).unwrap();
+            let want = if first == "valid" {
+                "promoted"
+            } else {
+                "rejected"
+            };
+            assert_eq!(out["entry"]["status"], want);
+            for again in ["valid", "rejected", "infra_failed"] {
+                let e = promote_alice(&root, again).unwrap_err();
+                assert!(e.contains("already decided") && e.contains(want), "{e}");
+            }
+        }
+        // An infra failure is not a verdict: the drain tries again.
+        let (_dir, root) = with_baseline();
+        assert_eq!(
+            promote_alice(&root, "infra_failed").unwrap()["entry"]["status"],
+            "infra_failed"
+        );
+        assert_eq!(
+            promote_alice(&root, "valid").unwrap()["entry"]["status"],
+            "promoted"
+        );
+    }
+
+    #[test]
+    fn a_pr_record_for_someone_elses_id_is_refused() {
+        let (_dir, root) = with_baseline();
+        let g = gate_file(good_gate()); // alice-first
+        let runs =
+            claim_files(&[json!({"slug": "toy", "status": "valid", "value": 45.0, "tree": "def"})]);
+        let f = PatchFlags {
+            gate: Some(&g),
+            id: None,
+            by: Some("bob"),
+            pr: None,
+            by_id: None,
+        };
+        let e = record_patch(&root, "toy", "pr", &runs, &f, "c", "", "t").unwrap_err();
+        assert!(e.contains("does not belong to --by bob"), "{e}");
+        // A login that is only a prefix of the id's owner without the dash is not the owner.
+        let f = PatchFlags {
+            by: Some("alic"),
+            ..f
+        };
+        assert!(record_patch(&root, "toy", "pr", &runs, &f, "c", "", "t").is_err());
+        let f = PatchFlags {
+            by: Some("Alice"),
+            ..f
+        };
+        assert!(record_patch(&root, "toy", "pr", &runs, &f, "c", "", "t").is_ok());
+    }
+
+    #[test]
+    fn a_patch_mode_gate_under_github_actions_needs_an_actor() {
+        let refused = actor_required(Some("patch"), None, Some("true")).unwrap();
+        assert!(refused.contains("--actor"), "{refused}");
+        for (mode, actor, ci) in [
+            (Some("patch"), Some("bob"), Some("true")),
+            (Some("patch"), None, None),
+            (Some("patch"), None, Some("false")),
+            (Some("inplace"), None, Some("true")),
+            (None, None, Some("true")),
+        ] {
+            assert_eq!(
+                actor_required(mode, actor, ci),
+                None,
+                "{mode:?} {actor:?} {ci:?}"
+            );
+        }
     }
 
     #[test]

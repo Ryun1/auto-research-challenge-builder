@@ -82,8 +82,11 @@ impl Flow {
         self.tmp.join(name)
     }
 
+    /// The child's environment. `GITHUB_ACTIONS` changes what `cb gate` requires, and CI runs
+    /// these tests with it set, so it is cleared here and set only where a test means it.
     fn env(&self, c: &mut Command) {
         c.current_dir(&self.repo)
+            .env_remove("GITHUB_ACTIONS")
             .env("TMPDIR", self.tmp.join("tmp"))
             .env("GIT_CONFIG_GLOBAL", self.tmp.join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -114,9 +117,15 @@ impl Flow {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_with(args, &[])
+    }
+
+    /// `run` with extra environment variables.
+    fn run_with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_cb"));
         c.args(args);
         self.env(&mut c);
+        c.envs(vars.iter().copied());
         c.output().unwrap()
     }
 
@@ -178,6 +187,16 @@ impl Flow {
     }
 
     fn gate(&self, head: &str, actor: Option<&str>, tag: &str) -> (bool, Value) {
+        self.gate_with(head, actor, tag, &[])
+    }
+
+    fn gate_with(
+        &self,
+        head: &str,
+        actor: Option<&str>,
+        tag: &str,
+        vars: &[(&str, &str)],
+    ) -> (bool, Value) {
         let json = self.p(&format!("gate-{tag}.json"));
         let sub = self.p(&format!("sub-{tag}"));
         let mut args = vec!["gate", "--base", "main", "--head", head];
@@ -185,7 +204,7 @@ impl Flow {
             args.extend(["--actor", a]);
         }
         args.extend(["--out", &sub, "--json", &json]);
-        let ok = self.run(&args).status.success();
+        let ok = self.run_with(&args, vars).status.success();
         (ok, self.file_json(Path::new(&json)))
     }
 
@@ -204,6 +223,8 @@ impl Flow {
             "--out",
             &score,
         ]);
+        // The claim names the tree it scored: the gate's.
+        assert_eq!(self.file_json(Path::new(&score))["tree"], g["tree"], "{g}");
         self.json(&[
             "record",
             "toy",
@@ -243,6 +264,7 @@ impl Flow {
         );
         for out in [&a, &b] {
             self.ok(&["score", "toy", "--id", id, "--against-record", "--out", out]);
+            assert_eq!(self.file_json(Path::new(out))["submission"], id);
         }
         self.json(&[
             "record",
@@ -296,6 +318,12 @@ fn patch_flow_from_work_to_record() {
     assert!(ok, "{g}");
     assert_eq!(g["ok"], true, "{g}");
     assert_eq!(g["submission"], "bob-forty", "{g}");
+    // Under GitHub Actions a gate without --actor is refused: ownership would go unchecked.
+    let (ok, g) = f.gate_with(&head, None, "ci-no-actor", &[("GITHUB_ACTIONS", "true")]);
+    assert!(!ok, "{g}");
+    assert_eq!(g["ok"], false, "{g}");
+    assert!(g["errors"].to_string().contains("--actor"), "{g}");
+    assert!(!f.out("sub-ci-no-actor").exists());
     let (ok, g) = f.gate(&head, Some("mallory"), "mallory");
     assert!(!ok, "{g}");
     assert_eq!(g["ok"], false, "{g}");
