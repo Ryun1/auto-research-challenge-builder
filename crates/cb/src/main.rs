@@ -11,6 +11,7 @@ mod pages;
 mod patch;
 mod patchgate;
 mod paths;
+mod pending;
 mod pipeline;
 mod policy;
 mod preflight;
@@ -176,6 +177,12 @@ enum Command {
         /// Patch mode: the PR author's numeric account id
         #[arg(long)]
         by_id: Option<u64>,
+    },
+    /// Patch mode: list landed patches with no verdict yet, in landing order (JSON)
+    Pending {
+        slug: String,
+        #[arg(long, default_value = "challenges")]
+        root: PathBuf,
     },
     /// Render a PR comment from gate/score/record JSON (untrusted text neutralised)
     Comment {
@@ -518,6 +525,12 @@ fn main() -> ExitCode {
                     Ok(())
                 })
         }
+        Command::Pending { slug, root } => pending::pending(&root, &slug).map(|p| {
+            println!(
+                "{}",
+                serde_json::json!({"pending": p.pending, "stuck": p.stuck})
+            )
+        }),
         Command::Comment { gate, score, entry } => {
             let load = |p: &PathBuf| pipeline::read_claim(p);
             let gate = load(&gate);
