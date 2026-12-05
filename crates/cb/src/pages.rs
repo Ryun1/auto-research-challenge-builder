@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 mod config;
+mod data;
 #[cfg(test)]
 pub(crate) mod fixture;
 
@@ -446,17 +447,23 @@ pub fn challenge(
         .map(|r| {
             let commit = str_of(&r["commit"]);
             let scored = matches!(str_of(&r["status"]), "promoted" | "valid_claim_better");
-            // In-place: the commit's change to the editable paths. Patch: the
-            // landed patch file, one per submission id.
+            // In-place: a scored commit's change to the editable paths. Patch:
+            // every attempt's patch, one per submission id: the landed file, or
+            // for a patch since deleted from the tree the blob its entry recorded.
             let diff = match spec.patch_mode() {
                 None => scored
                     .then(|| patch(repo, slug, spec.editable(), str_of(&r["stage"]), commit))
                     .flatten()
                     .map(|text| (format!("diffs/{slug}/{commit}.patch"), text)),
-                Some(_) => r["submission"]
-                    .as_str()
-                    .filter(|_| scored)
-                    .and_then(|id| landed_patch(&dir, id).map(|text| (format!("diffs/{slug}/{id}.patch"), text))),
+                Some(_) => (r["stage"] != "baseline")
+                    .then(|| r["submission"].as_str())
+                    .flatten()
+                    .filter(|id| *id != "baseline")
+                    .and_then(|id| {
+                        landed_patch(&dir, id)
+                            .or_else(|| data::blob_patch(repo, r["patch_sha"].as_str()?))
+                            .map(|text| (format!("diffs/{slug}/{id}.patch"), text))
+                    }),
             }
             .map(|(path, text)| {
                 if !patches.iter().any(|(p, _)| *p == path) {
@@ -464,15 +471,24 @@ pub fn challenge(
                 }
                 path
             });
-            with_fields(
+            let mut a = with_fields(
                 json!({"diff": diff,"at": str_of(&r["at"]), "stage": str_of(&r["stage"]), "status": str_of(&r["status"]),
                        "value": r["value"].as_f64(), "record_before": r["record_before"].as_f64(),
                        "by": str_of(&r["by"]), "model": text_of(&r["model"]), "commit": str_of(&r["commit"]),
                        "reason": public_reason(str_of(&r["reason"]))}),
                 &submission_fields(r),
-            )
+            );
+            a["runs"] = data::public_runs(r);
+            a["page"] = json!(data::attempt_page(slug, spec.patch_mode().is_some(), &a));
+            a
         })
         .collect();
+    // Patch mode: each submission's verdict, value and lineage.
+    let patch_items = spec.patch_mode().map(|_| {
+        let landed = |id: &str| landed_patch(&dir, id).is_some();
+        let record_id = current_record(&results).and_then(|r| r["submission"].as_str());
+        data::patches(slug, &attempts, &landed, record_id)
+    });
     let mut entry = json!({
         "slug": slug,
         "title": title,
@@ -487,7 +503,14 @@ pub fn challenge(
         "editable": spec.editable(),
         "max_bytes": spec.max_tree_bytes(),
         "baseline": base_value.map(|v| json!({"value": v, "at": str_of(&baseline.unwrap()["at"])})),
-        "record": record.map(|r| json!({"value": r["value"].as_f64(), "by": str_of(&r["by"]), "at": str_of(&r["at"])})),
+        "record": record.map(|r| {
+            let mut rec = json!({"value": r["value"].as_f64(), "by": str_of(&r["by"]), "at": str_of(&r["at"])});
+            // Patch mode: the holder's submission id, so pages can link it.
+            if let Some(id) = r["submission"].as_str().filter(|id| crate::patch::is_id(id) && *id != "baseline") {
+                rec["submission"] = id.into();
+            }
+            rec
+        }),
         "to_beat": to_beat,
         "board": board,
         "attempts": attempts,
@@ -499,6 +522,9 @@ pub fn challenge(
     });
     if let Some(p) = spec.patch_mode() {
         entry["max_patch_bytes"] = json!(p.max_patch_bytes);
+    }
+    if let Some(items) = patch_items {
+        entry["patches"] = Value::Array(items);
     }
     Ok(entry)
 }
