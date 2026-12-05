@@ -50,12 +50,16 @@ fn str_of(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 
-/// A submission's key: its id (patch mode), else its commit.
-fn key_of(a: &Value) -> &str {
-    match str_of(&a["submission"]) {
-        "" => str_of(&a["commit"]),
-        s => s,
-    }
+/// Patch mode: claims and decisions share a submission id, so claims can be drawn. In place
+/// they cannot be paired (the PR's head commit is not the merge commit), so only decisions
+/// on main are.
+fn is_patch(c: &Value) -> bool {
+    c["submission_mode"] == "patch"
+}
+
+/// `value_text` with U+2212 for minus, as the page prints numbers.
+fn vt(c: &Value, v: Option<f64>) -> String {
+    num::minus(&num::value_text(c, v))
 }
 
 /// How a point names its submitter: the id, a commit's first 7 digits, else the login.
@@ -76,7 +80,7 @@ fn point_title(c: &Value, word: &str, v: Option<f64>, a: &Value) -> String {
     let mut s = word.to_string();
     if v.is_some() {
         s.push_str(": ");
-        s.push_str(&num::value_text(c, v));
+        s.push_str(&vt(c, v));
     }
     for part in [who(a), &num::utc(str_of(&a["at"]))] {
         if !part.trim().is_empty() {
@@ -96,13 +100,15 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
     let mut records: Vec<Pt> = Vec::new();
     let mut tries: Vec<(&str, Pt)> = Vec::new();
     let mut fails = Vec::new();
+    let patch = is_patch(c);
+    // Patch mode: a claim and its decision share the submission id.
     let promoted: Vec<&str> = attempts
         .iter()
         .filter(|a| a["status"] == "promoted")
-        .map(key_of)
+        .map(|a| str_of(&a["submission"]))
         .filter(|k| !k.is_empty())
         .collect();
-    // Attempts are newest first: the first scored entry of a key is its newest.
+    // Attempts are newest first: the first scored entry of an id is its newest.
     for a in attempts {
         let status = str_of(&a["status"]);
         let stage = str_of(&a["stage"]);
@@ -119,11 +125,10 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
                     });
                 }
             }
-            "valid_claim_better" | "valid_not_promoted" => {
-                let key = key_of(a);
+            "valid_claim_better" | "valid_not_promoted" if patch => {
+                let key = str_of(&a["submission"]);
                 let Some(v) = v else { continue };
-                if promoted.contains(&key)
-                    || (!key.is_empty() && tries.iter().any(|(k, _)| *k == key))
+                if key.is_empty() || promoted.contains(&key) || tries.iter().any(|(k, _)| *k == key)
                 {
                     continue;
                 }
@@ -131,7 +136,7 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
                 let later = attempts
                     .iter()
                     .take_while(|b| !std::ptr::eq(*b, a))
-                    .find(|b| !key.is_empty() && key_of(b) == key && b["stage"] == "promotion");
+                    .find(|b| b["submission"] == key && b["stage"] == "promotion");
                 let word =
                     later.map_or(word, |b| num::outcome("promotion", str_of(&b["status"])).1);
                 tries.push((
@@ -143,7 +148,8 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
                     },
                 ));
             }
-            "rejected" if stage != "promotion" => {
+            // Patch mode: failed PR checks; in place: rejections on main.
+            "rejected" if (stage == "promotion") != patch => {
                 fails.push((t, point_title(c, word, None, a)));
             }
             _ => {}
@@ -168,10 +174,10 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
     let base_title = match base_entry {
         Some(a) => format!(
             "Baseline: {}, {}",
-            num::value_text(c, Some(base)),
+            vt(c, Some(base)),
             num::utc(str_of(&a["at"]))
         ),
-        None => format!("Baseline: {}", num::value_text(c, Some(base))),
+        None => format!("Baseline: {}", vt(c, Some(base))),
     };
     records.push(Pt {
         t: base_t,
@@ -303,35 +309,51 @@ impl Scale {
     }
 }
 
-/// A coordinate: clamped into `0..=max` and printed with one decimal.
+/// A coordinate: clamped into `0..=max` and printed with one decimal. The scales keep every
+/// coordinate inside; the clamp is a last guard, and tests count when it had to act.
 fn coord(v: f64, max: f64) -> String {
-    let v = if v.is_finite() {
+    let c = if v.is_finite() {
         v.clamp(0.0, max)
     } else {
         0.0
     };
-    format!("{:.1}", (v * 10.0).round() / 10.0)
+    #[cfg(test)]
+    if c != v {
+        CLAMPED.with(|n| n.set(n.get() + 1));
+    }
+    format!("{:.1}", (c * 10.0).round() / 10.0)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Coordinates `coord` had to change, on this thread.
+    static CLAMPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The plain words the chart and its note say: baseline, record, the bar, how many records.
 pub(crate) fn summary(c: &Value) -> Option<String> {
     let base = finite(&c["baseline"]["value"])?;
+    // The records the chart draws: a value and a time it can place.
     let records = c["attempts"].as_array().map_or(0, |a| {
         a.iter()
-            .filter(|a| a["status"] == "promoted" && finite(&a["value"]).is_some())
+            .filter(|a| {
+                a["status"] == "promoted"
+                    && finite(&a["value"]).is_some()
+                    && num::epoch(str_of(&a["at"])).is_some()
+            })
             .count()
     });
-    let mut s = format!("Baseline {}", num::value_text(c, Some(base)));
+    let mut s = format!("Baseline {}", vt(c, Some(base)));
     let closed = c["state"] == "closed";
     if num::record_is_baseline(c) {
         s.push_str("; no record yet");
     } else if let Some(r) = finite(&c["record"]["value"]) {
         let word = if closed { "final record" } else { "record" };
-        s.push_str(&format!("; {word} {}", num::value_text(c, Some(r))));
+        s.push_str(&format!("; {word} {}", vt(c, Some(r))));
     }
     if !closed {
         if let Some(t) = num::target_text(c) {
-            s.push_str(&format!("; to set a record: {t}"));
+            s.push_str(&format!("; to set a record: {}", num::minus(&t)));
         }
     }
     let better = if c["direction"] == "maximise" {
@@ -344,7 +366,12 @@ pub(crate) fn summary(c: &Value) -> Option<String> {
     } else {
         format!("{records} records")
     };
-    s.push_str(&format!(". {n} since the baseline; {better} is better."));
+    s.push_str(&format!(
+        ". {n} since the baseline; {better} is better, drawn up."
+    ));
+    if !is_patch(c) {
+        s.push_str(" PR checks are not shown: only decisions on main.");
+    }
     Some(s)
 }
 
@@ -358,7 +385,7 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     };
     let bottom = h - 62.0; // the plot's floor; dates, then the failure band, below it
     let maxi = c["direction"] == "maximise";
-    let speedup = num::value_text(c, Some(1.0)).ends_with('×');
+    let speedup = vt(c, Some(1.0)).ends_with('×');
 
     let mut vals: Vec<f64> = s.records.iter().chain(&s.tries).map(|p| p.v).collect();
     vals.extend(s.to_beat.filter(|_| c["state"] != "closed"));
@@ -382,6 +409,18 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     let (cx, cy) = (|v: f64| coord(v, w), |v: f64| coord(v, h));
 
     let mut body = el("title", &[], text(&label));
+    // Better is up for both directions (a minimised metric's axis is inverted).
+    body.push(el(
+        "text",
+        &[
+            ("class", "better"),
+            ("x", &coord(l, w)),
+            ("y", &coord(top - 4.0, h)),
+            ("text-anchor", "start"),
+            ("fill", "currentColor"),
+        ],
+        text("better ↑"),
+    ));
     // y grid and labels
     let mut grid = Html::default();
     let mut labels = Html::default();
@@ -400,7 +439,7 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
             ],
             Html::default(),
         ));
-        let t = ys.label(v) + if speedup { "×" } else { "" };
+        let t = num::minus(&ys.label(v)) + if speedup { "×" } else { "" };
         labels.push(el(
             "text",
             &[
@@ -506,7 +545,7 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
             ],
             Html::default(),
         );
-        if let Some(tt) = num::target_text(c) {
+        if let Some(tt) = num::target_text(c).map(|t| num::minus(&t)) {
             g.push(el(
                 "text",
                 &[
@@ -577,10 +616,7 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
                 ("text-anchor", "start"),
                 ("fill", "currentColor"),
             ],
-            text(&format!(
-                "Baseline {}",
-                num::value_text(c, Some(first_pt.v))
-            )),
+            text(&format!("Baseline {}", vt(c, Some(first_pt.v)))),
         ));
     }
     let end_word = if only_base {
@@ -599,7 +635,7 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
             ("text-anchor", "end"),
             ("fill", "currentColor"),
         ],
-        text(&format!("{end_word} {}", num::value_text(c, Some(last)))),
+        text(&format!("{end_word} {}", vt(c, Some(last)))),
     ));
 
     // points
@@ -660,7 +696,11 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
                 ("stroke", "none"),
                 ("fill", "currentColor"),
             ],
-            text("failed checks"),
+            text(if is_patch(c) {
+                "failed checks"
+            } else {
+                "rejected on main"
+            }),
         ));
         body.push(el(
             "g",
@@ -728,15 +768,14 @@ pub(crate) fn ruler(c: &Value) -> Option<Html> {
         }
     };
 
-    let mut aria = format!("Baseline {}", num::value_text(c, Some(base)));
+    let mut aria = format!("Baseline {}", vt(c, Some(base)));
     if !records.is_empty() {
-        let list: Vec<String> = records
-            .iter()
-            .map(|v| num::value_text(c, Some(*v)))
-            .collect();
+        let list: Vec<String> = records.iter().map(|v| vt(c, Some(*v))).collect();
         aria.push_str(&format!("; records {}", list.join(", ")));
     }
-    let bar_text = bar.and_then(|_| num::target_text(c));
+    let bar_text = bar
+        .and_then(|_| num::target_text(c))
+        .map(|t| num::minus(&t));
     if let Some(t) = &bar_text {
         aria.push_str(&format!("; bar {t}"));
     }
@@ -769,7 +808,7 @@ pub(crate) fn ruler(c: &Value) -> Option<Html> {
         el(
             "title",
             &[],
-            text(&format!("Baseline {}", num::value_text(c, Some(base)))),
+            text(&format!("Baseline {}", vt(c, Some(base)))),
         ),
     ));
     body.push(el(
@@ -780,7 +819,7 @@ pub(crate) fn ruler(c: &Value) -> Option<Html> {
             ("text-anchor", anchor(bx)),
             ("fill", "currentColor"),
         ],
-        text(&format!("Baseline {}", num::value_text(c, Some(base)))),
+        text(&format!("Baseline {}", vt(c, Some(base)))),
     ));
     for v in &records {
         body.push(el(
@@ -792,11 +831,7 @@ pub(crate) fn ruler(c: &Value) -> Option<Html> {
                 ("r", "3.5"),
                 ("fill", "currentColor"),
             ],
-            el(
-                "title",
-                &[],
-                text(&format!("Record {}", num::value_text(c, Some(*v)))),
-            ),
+            el("title", &[], text(&format!("Record {}", vt(c, Some(*v))))),
         ));
     }
     if let (Some(b), Some(t)) = (bar, &bar_text) {
@@ -858,6 +893,7 @@ mod tests {
         let mut attempts = attempts;
         attempts.reverse(); // the JSON lists them newest first
         json!({"state": "open", "direction": direction, "metric": "m", "min_improvement_bips": 100,
+               "submission_mode": "patch",
                "baseline": {"value": base, "at": "2026-12-01T00:00:00Z"}, "to_beat": to_beat,
                "record": null, "attempts": attempts})
     }
@@ -922,6 +958,7 @@ mod tests {
     fn check(c: &Value) -> Vec<String> {
         let mut out = Vec::new();
         let _ = crate::pages::html::dropped_attrs();
+        CLAMPED.with(|n| n.set(0));
         for svg in [
             record_chart(c, AT, ChartSize::Wide),
             record_chart(c, AT, ChartSize::Narrow),
@@ -942,6 +979,8 @@ mod tests {
             out.push(svg);
         }
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
+        // The scales alone keep every coordinate inside: the clamp never had to act.
+        assert_eq!(CLAMPED.with(|n| n.get()), 0, "a coordinate was clamped");
         out
     }
 
@@ -1059,6 +1098,104 @@ mod tests {
         // the step: one H…V pair per record, then a run to the end
         let d = &w[w.find(" d=\"").unwrap()..];
         assert_eq!(count(&d[..d.find("\" ").unwrap()], "V"), 1);
+    }
+
+    /// In place, a claim and its promotion cannot be paired: only decisions on main are drawn.
+    #[test]
+    fn in_place_draws_only_decisions_on_main() {
+        let commit = |n: u8| format!("{n:x}{}", "a".repeat(39));
+        let row = |at: &str, stage: &str, status: &str, v: Value, n: u8| json!({"at": at, "stage": stage, "status": status, "value": v, "by": "u", "commit": commit(n)});
+        let mut c = ch(
+            "maximise",
+            json!(1.0),
+            json!(1.3),
+            vec![
+                row(
+                    "2026-12-01T00:00:00Z",
+                    "baseline",
+                    "baseline",
+                    json!(1.0),
+                    1,
+                ),
+                row(
+                    "2026-12-02T00:00:00Z",
+                    "pr",
+                    "valid_claim_better",
+                    json!(1.21),
+                    2,
+                ),
+                row(
+                    "2026-12-02T01:00:00Z",
+                    "promotion",
+                    "promoted",
+                    json!(1.2),
+                    3,
+                ),
+                row(
+                    "2026-12-03T00:00:00Z",
+                    "pr",
+                    "valid_not_promoted",
+                    json!(1.1),
+                    4,
+                ),
+                row("2026-12-03T01:00:00Z", "pr", "rejected", Value::Null, 5),
+                row(
+                    "2026-12-04T00:00:00Z",
+                    "promotion",
+                    "rejected",
+                    Value::Null,
+                    6,
+                ),
+            ],
+        );
+        c["submission_mode"] = json!("inplace");
+        let s = check(&c);
+        let w = &s[0];
+        assert_eq!(count(w, "pt pt-try"), 0, "{w}");
+        assert_eq!(count(w, "pt pt-rec"), 1);
+        assert!(w.contains("rejected on main") && !w.contains("failed checks"));
+        assert!(
+            w.contains("Rejected on main, 6aaaaaa, 2026-12-04 00:00 UTC"),
+            "{w}"
+        );
+        assert!(!w.contains("5aaaaaa"), "a failed PR check is not drawn");
+        assert!(summary(&c)
+            .unwrap()
+            .ends_with("PR checks are not shown: only decisions on main."));
+        // patch mode: a hollow dot only for an id that was never promoted
+        let p = ch(
+            "maximise",
+            json!(1.0),
+            json!(1.3),
+            vec![
+                base_entry(json!(1.0)),
+                att(
+                    "2026-12-02T00:00:00Z",
+                    "pr",
+                    "valid_claim_better",
+                    json!(1.21),
+                    "a",
+                ),
+                att(
+                    "2026-12-02T01:00:00Z",
+                    "promotion",
+                    "promoted",
+                    json!(1.2),
+                    "a",
+                ),
+                att(
+                    "2026-12-03T00:00:00Z",
+                    "pr",
+                    "valid_claim_better",
+                    json!(1.25),
+                    "b",
+                ),
+            ],
+        );
+        let s = check(&p);
+        assert_eq!(count(&s[0], "pt pt-try"), 1);
+        assert!(s[0].contains("Claims a record: 1.2500, b,") && !s[0].contains("1.2100"));
+        assert!(!summary(&p).unwrap().contains("PR checks"));
     }
 
     #[test]

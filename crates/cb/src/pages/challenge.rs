@@ -108,21 +108,30 @@ fn submission_link(c: &Value, row: &Value) -> Html {
 }
 
 /// The attempt that set the standing record (newest first): the record's submission, else
-/// the promoted entry at the record's time.
+/// (in place) the promoted entry at the record's time, which must be a non-empty string.
 fn record_entry(c: &Value) -> Option<&Value> {
     if num::record_is_baseline(c) {
         return None;
     }
     let rec = &c["record"];
     let id = str_of(&rec["submission"]);
+    let at = str_of(&rec["at"]);
+    if id.is_empty() && at.is_empty() {
+        return None;
+    }
     arr(&c["attempts"]).iter().find(|a| {
         a["status"] == "promoted"
             && if id.is_empty() {
-                a["at"] == rec["at"]
+                a["at"] == at
             } else {
                 a["submission"] == id
             }
     })
+}
+
+/// `value_text` with U+2212 for minus, as the page prints numbers.
+fn vt(c: &Value, v: Option<f64>) -> String {
+    num::minus(&num::value_text(c, v))
 }
 
 /// `1% past the record` from `min_improvement_bips`; `any improvement` when 0.
@@ -154,22 +163,26 @@ fn bar_section(c: &Value) -> Html {
             &[("class", "bar-lead")],
             text("The bar is set by the first run on main."),
         )),
+        "closed" if on_baseline => body.push(el(
+            "p",
+            &[("class", "bar-lead")],
+            text(&format!(
+                "Closed. No record was set; the baseline was {}.",
+                vt(c, base)
+            )),
+        )),
         "closed" => {
             body.push(el(
                 "p",
                 &[("class", "bar-lead")],
                 text("Closed. Final record"),
             ));
-            body.push(el(
-                "p",
-                &[("class", "bar-value")],
-                text(&num::value_text(c, rec_value)),
-            ));
+            body.push(el("p", &[("class", "bar-value")], text(&vt(c, rec_value))));
         }
         _ => {
             body.push(el("p", &[("class", "bar-lead")], text("To set a record")));
             if let Some(t) = num::target_text(c) {
-                body.push(el("p", &[("class", "bar-value")], text(&t)));
+                body.push(el("p", &[("class", "bar-value")], text(&num::minus(&t))));
             }
         }
     }
@@ -185,10 +198,10 @@ fn bar_section(c: &Value) -> Html {
 
     let mut facts = Html::default();
     if on_baseline {
-        facts.push(dl_row("Baseline", text(&num::value_text(c, base))));
+        facts.push(dl_row("Baseline", text(&vt(c, base))));
         facts.push(dl_row("Since", time_html(str_of(&c["baseline"]["at"]))));
     } else {
-        facts.push(dl_row("Record", text(&num::value_text(c, rec_value))));
+        facts.push(dl_row("Record", text(&vt(c, rec_value))));
         let entry = record_entry(c);
         let login = str_of(&c["record"]["by"]);
         if !login.trim().is_empty() {
@@ -258,7 +271,7 @@ fn board_section(c: &Value) -> Option<Html> {
             .map_or("–".to_string(), |n| n.to_string());
         let gain = v.map_or("–".to_string(), |v| num::gain_text(c, v, base));
         let mut tr = td(text(&rank));
-        tr.push(el("td", &[("class", "num")], text(&num::value_text(c, v))));
+        tr.push(el("td", &[("class", "num")], text(&vt(c, v))));
         tr.push(el("td", &[("class", "num")], text(&gain)));
         tr.push(td(opt_text(&r["solver"])));
         tr.push(td(submission_link(c, r)));
@@ -295,9 +308,13 @@ enum Measure {
 }
 
 impl Measure {
-    fn html(&self) -> Html {
+    /// `own`: the challenge, when this is the challenge's own metric (printed as the bar is).
+    fn html(&self, own: Option<&Value>) -> Html {
         match self {
-            Measure::Num(v) => text(&num::measure_text(*v)),
+            Measure::Num(v) => text(&match own {
+                Some(c) => vt(c, Some(*v)),
+                None => num::measure_text(*v),
+            }),
             Measure::Bool(w) => text(w),
             Measure::Text(s) => untrusted(s),
         }
@@ -351,7 +368,8 @@ fn baseline_entry(c: &Value) -> Option<&Value> {
 /// run-1 metrics in a collapsed table. None when no run carries metrics.
 fn measured_section(c: &Value) -> Option<Html> {
     let base = baseline_entry(c);
-    let rec = record_entry(c).or(base);
+    // No record yet: the Record column is a dash.
+    let rec = record_entry(c);
     let any = [base, rec]
         .iter()
         .flatten()
@@ -369,13 +387,15 @@ fn measured_section(c: &Value) -> Option<Html> {
                 .unwrap_or(key);
             let (b, r) = (measure(base, key), measure(rec, key));
             let better = str_of(&m["better"]);
-            let change = match (&b, &r) {
-                (Some(Measure::Num(b)), Some(Measure::Num(r))) => {
-                    num::change_text(*r, *b, better != "lower")
+            // A metric where neither direction is better carries no sign.
+            let change = match (&b, &r, better) {
+                (Some(Measure::Num(b)), Some(Measure::Num(r)), "higher" | "lower") => {
+                    num::change_text(*r, *b, better == "higher")
                 }
                 _ => "–".into(),
             };
-            let cell = |m: &Option<Measure>| m.as_ref().map_or(text("–"), Measure::html);
+            let own = (key == str_of(&c["metric"])).then_some(c);
+            let cell = |m: &Option<Measure>| m.as_ref().map_or(text("–"), |m| m.html(own));
             let unit = str_of(&m["unit"]);
             let mut name = untrusted_plain(label);
             if !unit.trim().is_empty() {
@@ -424,8 +444,13 @@ fn measured_section(c: &Value) -> Option<Html> {
     Some(section("measured", "Measured", el("details", &[], details)))
 }
 
-/// The `<main>` of a challenge's page.
-pub(crate) fn challenge_page(c: &Value, data: &Value, _cfg: &SiteConfig) -> Html {
+/// The `<main>` of a challenge's page; the progress chart's time axis ends at `generated_at`.
+pub(crate) fn challenge_page(
+    c: &Value,
+    _data: &Value,
+    _cfg: &SiteConfig,
+    generated_at: &str,
+) -> Html {
     let title = c["title"]
         .as_str()
         .filter(|t| !t.trim().is_empty())
@@ -435,7 +460,6 @@ pub(crate) fn challenge_page(c: &Value, data: &Value, _cfg: &SiteConfig) -> Html
         main.push(el("p", &[("class", "summary")], untrusted_plain(s)));
     }
     main.push(bar_section(c));
-    let generated_at = str_of(&data["generated_at"]);
     for part in [
         progress_section(c, generated_at),
         board_section(c),
@@ -546,7 +570,7 @@ mod tests {
         let m = &p[at("id=\"measured\"")..];
         assert!(m.contains("3\u{202F}383\u{202F}000\u{202F}000"), "{m}");
         assert!(
-            m.contains("<td class=\"num\">−9.72%</td>") || m.contains("+9.72%"),
+            m.contains("<td class=\"num\">1852</td><td class=\"num\">1672</td><td class=\"num\">+9.72%</td>"),
             "{m}"
         );
         assert!(!p.contains("<script>alert") && !p.contains("javascript:"));
@@ -566,7 +590,7 @@ mod tests {
 
     fn render(c: &Value) -> String {
         let _ = crate::pages::html::dropped_attrs();
-        let h = challenge_page(c, &json!({"generated_at": "2026-12-05T00:00:00Z"}), &cfg());
+        let h = challenge_page(c, &json!({}), &cfg(), "2026-12-05T00:00:00Z");
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
         let s = h.as_str().to_string();
         for bad in ["NaN", "undefined", ">null<", "inf<", "Infinity"] {
@@ -575,24 +599,82 @@ mod tests {
         s
     }
 
-    /// The producer's shape when nobody has beaten the baseline: `record` filled from it.
+    /// A challenge nobody has beaten: the producer writes `record: null` until a promotion;
+    /// a record object marked `status: "baseline"` reads the same.
     #[test]
     fn only_a_baseline_is_not_a_held_record() {
         let base = json!({"at": "2026-12-01T10:00:00Z", "stage": "baseline", "status": "baseline", "by": "maint",
                           "submission": "baseline", "commit": "", "value": 1.0,
-                          "runs": [{"metrics": {"fee_ratio": 1.0, "fits_tx": true}}]});
-        let c = json!({"slug": "x", "title": "X", "state": "open", "direction": "maximise", "metric": "fee_ratio",
-                       "min_improvement_bips": 100, "baseline": {"value": 1.0, "at": "2026-12-01T10:00:00Z"},
-                       "record": {"value": 1.0, "by": "maint", "at": "2026-12-01T10:00:00Z", "status": "baseline"},
-                       "to_beat": 1.01, "board": [], "attempts": [base], "patches": []});
+                          "runs": [{"metrics": {"fee_ratio": 1.0, "fits_tx": true, "bytes": 1852}}]});
+        let metrics = json!([
+            {"key": "fee_ratio", "label": "Fee ratio", "better": "higher", "unit": ""},
+            {"key": "fits_tx", "label": "Fits", "better": "", "unit": ""},
+            {"key": "bytes", "label": "Size", "better": "lower", "unit": "bytes"}]);
+        for record in [
+            Value::Null,
+            json!({"value": 1.0, "by": "maint", "at": "2026-12-01T10:00:00Z", "status": "baseline"}),
+        ] {
+            let c = json!({"slug": "x", "title": "X", "state": "open", "direction": "maximise", "metric": "fee_ratio",
+                           "submission_mode": "patch", "min_improvement_bips": 100,
+                           "baseline": {"value": 1.0, "at": "2026-12-01T10:00:00Z"},
+                           "record": record, "to_beat": 1.01, "board": [], "attempts": [base.clone()], "patches": [],
+                           "context": {"metrics": metrics.clone()}});
+            let s = render(&c);
+            assert!(s.contains("<p class=\"bar-value\">≥ 1.0100</p>"), "{s}");
+            assert!(s.contains("<dt>Baseline</dt>") && !s.contains("<dt>Record</dt>"));
+            assert!(s.contains("No record yet: the baseline is the bar."));
+            assert!(!s.contains("Held by") && !s.contains("maint"), "{s}");
+            assert!(s.contains("No records yet.") && s.contains("no record yet"));
+            // measured: the record column is a dash, so is every change; the own metric
+            // prints as the bar does
+            assert!(
+                s.contains("<th scope=\"row\">Fee ratio</th><td class=\"num\">1.0000</td><td class=\"num\">–</td><td class=\"num\">–</td>"),
+                "{s}"
+            );
+            assert!(s.contains("<td class=\"num\">1852</td><td class=\"num\">–</td>"));
+            assert!(!s.contains("±0.00%"));
+            // closed with no record
+            let mut closed = c.clone();
+            closed["state"] = json!("closed");
+            let s = render(&closed);
+            assert!(
+                s.contains(
+                    "<p class=\"bar-lead\">Closed. No record was set; the baseline was 1.0000.</p>"
+                ) && !s.contains("bar-value")
+                    && !s.contains("Final record"),
+                "{s}"
+            );
+        }
+    }
+
+    /// A metric whose author says neither direction is better shows no change; a negative
+    /// number prints with U+2212.
+    #[test]
+    fn neutral_metrics_carry_no_sign() {
+        let run = |v: f64, n: f64| json!([{"metrics": {"m": v, "n": n}}]);
+        let c = json!({"slug": "x", "title": "X", "state": "open", "direction": "minimise", "metric": "m",
+            "submission_mode": "patch", "min_improvement_bips": 0,
+            "baseline": {"value": -2.0, "at": "2026-12-01T10:00:00Z"},
+            "record": {"value": -3.5, "by": "a", "at": "2026-12-02T10:00:00Z", "submission": "a-x", "status": "promoted"},
+            "to_beat": -3.6, "board": [],
+            "attempts": [
+                {"at": "2026-12-02T10:00:00Z", "stage": "promotion", "status": "promoted", "by": "a", "submission": "a-x",
+                 "value": -3.5, "runs": run(-3.5, 7.0)},
+                {"at": "2026-12-01T10:00:00Z", "stage": "baseline", "status": "baseline", "value": -2.0, "runs": run(-2.0, 5.0)}],
+            "context": {"metrics": [{"key": "m", "label": "Em", "better": "lower", "unit": ""},
+                                    {"key": "n", "label": "En", "better": "", "unit": ""}]}});
         let s = render(&c);
-        assert!(s.contains("<p class=\"bar-value\">≥ 1.0100</p>"), "{s}");
-        assert!(s.contains("<dt>Baseline</dt>") && !s.contains("<dt>Record</dt>"));
-        assert!(s.contains("No record yet: the baseline is the bar."));
-        assert!(!s.contains("Held by") && !s.contains("maint"), "{s}");
-        assert!(s.contains("No records yet.") && s.contains("no record yet"));
-        // measured: baseline in both columns, no change
-        assert!(s.contains("All measured values") && s.contains(">yes<"));
+        assert!(
+            s.contains("<th scope=\"row\">En</th><td class=\"num\">5</td><td class=\"num\">7</td><td class=\"num\">–</td><td>–</td>"),
+            "{s}"
+        );
+        assert!(s.contains("<td class=\"num\">−2.0000</td><td class=\"num\">−3.5000</td><td class=\"num\">+75.00%</td>"), "{s}");
+        assert!(
+            s.contains("<p class=\"bar-value\">&lt; −3.6000</p>")
+                || s.contains("<p class=\"bar-value\">< −3.6000</p>"),
+            "{s}"
+        );
+        assert!(!s.contains(">-"), "an ASCII minus: {s}");
     }
 
     #[test]

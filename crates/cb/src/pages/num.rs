@@ -238,19 +238,19 @@ pub(crate) fn change_text(v: f64, base: f64, higher_better: bool) -> String {
 }
 
 /// A measured value (`runs[].metrics`): whole numbers as they are (`1852`), fractions at up to
-/// 4 decimals (5 significant digits below 1) with trailing zeros dropped, U+202F between
-/// thousands from 1e6 (`3 383 000 000`), scientific below 1e-9 and from 1e15; `–` when not
-/// finite.
+/// 4 decimals (5 significant digits below 1) with trailing zeros dropped, U+2212 for minus,
+/// U+202F between thousands from 1e6 (`3 383 000 000`), scientific below 1e-9 and from
+/// 1e15; `–` when not finite.
 pub(crate) fn measure_text(v: f64) -> String {
     if !v.is_finite() {
         return "–".into();
     }
     let a = v.abs();
     if a != 0.0 && !(SCI_LOW..SCI_HIGH).contains(&a) {
-        return format!("{v:.3e}");
+        return minus(&format!("{v:.3e}"));
     }
     if a >= 1e6 {
-        return grouped(v).replace(',', "\u{202F}");
+        return minus(&grouped(v).replace(',', "\u{202F}"));
     }
     // At least 4 decimals; below 1, enough for 5 significant digits.
     let d = if a > 0.0 && a < 1.0 {
@@ -258,7 +258,13 @@ pub(crate) fn measure_text(v: f64) -> String {
     } else {
         4
     };
-    render(v, Layout::Sig(d))
+    minus(&render(v, Layout::Sig(d)))
+}
+
+/// A printed number with U+2212 for each ASCII minus, as the pages print negatives
+/// (`-12.5000` → `−12.5000`, `1.000e-12` → `1.000e−12`).
+pub(crate) fn minus(s: &str) -> String {
+    s.replace('-', "\u{2212}")
 }
 
 /// Seconds since 1970-01-01T00:00:00Z of an ISO time [`utc`] understands (in UTC, years
@@ -591,11 +597,12 @@ mod tests {
             (0.000123456, "0.00012346"),
             (999_999.0, "999999"),
             (3_383_000_000.0, "3\u{202F}383\u{202F}000\u{202F}000"),
-            (-2_500_000.4, "-2\u{202F}500\u{202F}000"),
+            (-2_500_000.4, "\u{2212}2\u{202F}500\u{202F}000"),
+            (-0.25, "\u{2212}0.25"),
             (0.0, "0"),
             (-0.0, "0"),
             (1e15, "1.000e15"),
-            (1e-12, "1.000e-12"),
+            (1e-12, "1.000e\u{2212}12"),
             (f64::NAN, "–"),
             (f64::INFINITY, "–"),
         ] {

@@ -1004,7 +1004,7 @@ fn challenge_page(c: &Value, data: &Value, cfg: &config::SiteConfig, generated_a
         }
         main.push(el("div", &[("id", "app")], Html::default()));
     } else {
-        main = challenge::challenge_page(c, data, cfg);
+        main = challenge::challenge_page(c, data, cfg, generated_at);
         let items = submission_pages(c).into_iter().map(|(page, key)| {
             let href = Href::internal(&page, 1);
             el("li", &[], a(href.as_ref(), untrusted(key_label(&key))))
