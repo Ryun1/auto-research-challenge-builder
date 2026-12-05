@@ -32,6 +32,7 @@ use crate::pipeline::{current_record, read_results};
 use serde_json::{json, Value};
 use std::path::Path;
 
+mod art;
 mod brief;
 mod challenge;
 mod chart;
@@ -1563,7 +1564,13 @@ mod tests {
         // Classes a page carries without a rule of their own: script hooks (a script finds
         // the element by them) and names that say what an element is where the look comes
         // from its other class or its element. Each must still be written and still unstyled.
-        const NAMES: [&str; 17] = [
+        const NAMES: [&str; 22] = [
+            // art.rs: written, and styled by the new style sheet from the next change on
+            "term",
+            "cursor",
+            "shield",
+            "rim",
+            "shieldtext",
             // enhance.js: the theme button, <html>, the open-PR list
             "theme",
             "js",
