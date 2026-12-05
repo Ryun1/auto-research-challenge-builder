@@ -111,6 +111,10 @@ pub enum Fault {
     /// `eval::evaluate_cases` was given more than `eval::MAX_CASES` cases
     /// (`n` of them): the caller's error. Numbers only: safe to publish.
     TooManyCases { n: usize, max: usize },
+    /// The guarded twin run (Ruling K16) did something other than return a
+    /// value or fail at a guard: it panicked, ran out of its budget, failed
+    /// elsewhere, or a guard term did not parse. Fixed text only.
+    Guard(String),
 }
 
 /// Hex text → bytes. Accepts [0-9a-fA-F] and ASCII space, \t, \n, \r anywhere; refuses a UTF-8 BOM ("bom"), any other byte ("hex", detail names the byte offset and the byte as 0xNN), an odd digit count ("hex") and no digits ("empty").
@@ -204,6 +208,7 @@ fn fault_refusal(fault: &Fault) -> Refusal {
         Fault::Spawn(_) => "the judge could not start its decoding thread",
         Fault::Panicked(_) => "the judge's decoder panicked",
         Fault::TooManyCases { .. } => "the judge was given too many cases",
+        Fault::Guard(_) => "the judge's guarded twin run failed",
     };
     Refusal::new(
         "judge-fault",

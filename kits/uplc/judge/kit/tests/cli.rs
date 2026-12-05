@@ -503,6 +503,37 @@ fn evaluator_errors_are_fixed_text_through_the_binary() {
     );
 }
 
+#[test] // Ruling K16: eval reports the guarded verdict
+fn eval_reports_node_rejects_for_a_slice_the_node_would_reject() {
+    let d = Dir::new("node-rejects");
+    let cases = d.file(
+        "c.json",
+        json!({"cases": [{"id": "s", "args": []}]}).to_string(),
+    );
+    let mut outcomes = Vec::new();
+    for start in ["9223372036854775807", "9223372036854775808"] {
+        let src = d.file(
+            &format!("s{start}.uplc"),
+            format!(
+                "(program 1.1.0 [[[(builtin sliceByteString) (con integer {start})] \
+                 (con integer 1)] (con bytestring #0000)])"
+            ),
+        );
+        let flat = d.path(&format!("s{start}.flat.hex"));
+        assert_eq!(judge(&["import", &src, "--out", &flat]).0, 0);
+        let (code, v) = judge(&["eval", "--program", &flat, "--cases", &cases]);
+        assert_eq!(code, 0, "{v}");
+        outcomes.push(v["cases"][0].clone());
+    }
+    assert_eq!(outcomes[0]["result"], json!({"bytes": ""}));
+    assert_eq!(outcomes[1]["result"]["code"], "node-rejects");
+    // The cost is the unguarded run's: the same at both starts.
+    assert_eq!(
+        (&outcomes[0]["cpu"], &outcomes[0]["mem"]),
+        (&outcomes[1]["cpu"], &outcomes[1]["mem"])
+    );
+}
+
 /// [(lam x [x x]) (lam x [x x])]: loops until the cap stops it.
 const OMEGA: &str = "(program 1.1.0 [(lam x [x x]) (lam x [x x])])";
 
