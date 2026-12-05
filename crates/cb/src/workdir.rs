@@ -123,7 +123,19 @@ pub struct PatchArgs<'a> {
 /// `cb patch`: writes `challenges/<slug>/submissions/<id>.patch` from the work tree
 /// (default `<repo top>/work/<slug>`), never over an existing file. The written file is
 /// checked with `materialise`, and deleted again if that refuses it.
+/// The CLI calls [`write_patch_listed`]; this is the brief's interface, used by tests.
+#[allow(dead_code)]
 pub fn write_patch(root: &Path, slug: &str, a: &PatchArgs) -> Result<PathBuf, String> {
+    write_patch_listed(root, slug, a).map(|(out, _)| out)
+}
+
+/// [`write_patch`], also returning what went into the patch: one `added|modified|deleted
+/// <path>` line per file, in patch order, paths escaped for display.
+pub fn write_patch_listed(
+    root: &Path,
+    slug: &str,
+    a: &PatchArgs,
+) -> Result<(PathBuf, Vec<String>), String> {
     if !patch::is_id(a.id) {
         return Err(format!(
             "--id `{}` is not a submission id (`[a-z0-9][a-z0-9-]{{2,62}}`)",
@@ -143,9 +155,16 @@ pub fn write_patch(root: &Path, slug: &str, a: &PatchArgs) -> Result<PathBuf, St
         Some(w) => std::path::absolute(w).map_err(|e| format!("{}: {e}", w.display()))?,
         None => c.work_dir(slug),
     };
-    let builds_on = match a.builds_on {
-        Some(b) => b.to_string(),
-        None => {
+    let builds_on = match (a.builds_on, a.work) {
+        (Some(b), _) => b.to_string(),
+        (None, Some(w)) => {
+            return Err(format!(
+                "--work {} needs --builds-on (`baseline` or the id that tree started from): \
+                 work/{slug}.from describes the default work tree, not this one",
+                w.display()
+            ))
+        }
+        (None, None) => {
             let origin = c.origin_file(slug);
             std::fs::read_to_string(&origin)
                 .map_err(|e| {
@@ -213,15 +232,30 @@ pub fn write_patch(root: &Path, slug: &str, a: &PatchArgs) -> Result<PathBuf, St
     let check = paths::scratch(&format!("patch-check-{slug}"));
     let result = patch::materialise(&c.dir, &c.spec, text.as_bytes(), &check);
     let _ = std::fs::remove_dir_all(&check);
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&out);
-        return Err(format!(
-            "{} was refused, so it was deleted: {}",
-            out.display(),
-            e.join("; ")
-        ));
-    }
-    Ok(out)
+    let p = match result {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = std::fs::remove_file(&out);
+            return Err(format!(
+                "{} was refused, so it was deleted: {}",
+                out.display(),
+                e.join("; ")
+            ));
+        }
+    };
+    let listed = p
+        .files
+        .iter()
+        .map(|f| {
+            let what = match f.kind {
+                patch::Kind::Add => "added",
+                patch::Kind::Modify => "modified",
+                patch::Kind::Delete => "deleted",
+            };
+            format!("{what} {}", esc(&f.path))
+        })
+        .collect();
+    Ok((out, listed))
 }
 
 #[cfg(test)]
@@ -450,7 +484,8 @@ mod tests {
         )
         .unwrap_err()
         .contains("--id"));
-        // No work/<slug>.from and no --builds-on.
+        // --work needs --builds-on, even when work/<slug>.from exists.
+        work(&root, "toy", Some("alice-first"), false).unwrap();
         let elsewhere = paths::scratch("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::write(elsewhere.join("answer"), "20\n").unwrap();
@@ -460,9 +495,11 @@ mod tests {
             work: Some(&elsewhere),
             ..none()
         };
-        assert!(write_patch(&root, "toy", &a)
-            .unwrap_err()
-            .contains("--builds-on"));
+        let e = write_patch(&root, "toy", &a).unwrap_err();
+        assert!(
+            e.starts_with(&format!("--work {} needs --builds-on", elsewhere.display())),
+            "{e}"
+        );
         let a = PatchArgs {
             builds_on: Some("../x"),
             ..a
@@ -516,5 +553,26 @@ mod tests {
         .unwrap_err()
         .contains("answer"));
         assert!(!root.join("toy/submissions/bob-big.patch").exists());
+    }
+
+    #[test]
+    fn patch_lists_what_it_carries() {
+        let dir = patch_repo_with_src();
+        let root = dir.join("challenges");
+        let w = work(&root, "toy", None, false).unwrap();
+        std::fs::write(w.join("answer"), "40\n").unwrap();
+        std::fs::write(w.join("src/a.ak.orig"), "backup\n").unwrap();
+        std::fs::remove_file(w.join("src/a.ak")).unwrap();
+        let a = PatchArgs {
+            id: "bob-list",
+            summary: "s",
+            ..none()
+        };
+        let (f, listed) = write_patch_listed(&root, "toy", &a).unwrap();
+        assert!(f.ends_with("submissions/bob-list.patch"));
+        assert_eq!(
+            listed,
+            ["modified answer", "deleted src/a.ak", "added src/a.ak.orig"]
+        );
     }
 }

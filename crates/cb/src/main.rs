@@ -590,7 +590,7 @@ fn main() -> ExitCode {
             harness,
             notes,
             work,
-        } => workdir::write_patch(
+        } => workdir::write_patch_listed(
             &root,
             &slug,
             &workdir::PatchArgs {
@@ -603,7 +603,13 @@ fn main() -> ExitCode {
                 work: work.as_deref(),
             },
         )
-        .map(|f| println!("{}", f.display())),
+        .map(|(f, listed)| {
+            eprintln!("The patch carries:");
+            for line in listed {
+                eprintln!("  {line}");
+            }
+            println!("{}", f.display());
+        }),
         Command::Comment { gate, score, entry } => {
             let load = |p: &PathBuf| pipeline::read_claim(p);
             let gate = load(&gate);

@@ -683,7 +683,17 @@ pub(crate) fn tree_files(dir: &Path, what: &str) -> Result<Vec<(String, u64)>, S
 /// Run without a shell, in the C locale (so `\ No newline at end of file` is not
 /// translated), with CI credentials removed from the environment.
 fn unified(old: &Path, new: &Path, labels: [&str; 2]) -> Result<String, String> {
-    let mut c = std::process::Command::new("diff");
+    unified_with("diff", old, new, labels)
+}
+
+/// [`unified`] with the program to run as a parameter, so tests can name one that is missing.
+fn unified_with(
+    program: &str,
+    old: &Path,
+    new: &Path,
+    labels: [&str; 2],
+) -> Result<String, String> {
+    let mut c = std::process::Command::new(program);
     c.args(["-u", "-a", "-L", labels[0], "-L", labels[1], "--"])
         .arg(old)
         .arg(new)
@@ -693,7 +703,9 @@ fn unified(old: &Path, new: &Path, labels: [&str; 2]) -> Result<String, String> 
             c.env_remove(k);
         }
     }
-    let out = c.output().map_err(|e| format!("diff: {e}"))?;
+    let out = c
+        .output()
+        .map_err(|e| format!("could not run `{program}` (is it installed and on PATH?): {e}"))?;
     match out.status.code() {
         Some(1) => {}
         Some(0) => return Err(format!("diff found no difference for `{}`", labels[1])),
@@ -754,6 +766,18 @@ pub fn write(
         ));
     }
 
+    let bad_names: Vec<String> = changed
+        .iter()
+        .filter(|(p, _)| !crate::paths::is_canonical(p))
+        .map(|(p, _)| format!("`{}`", crate::pipeline::esc(p)))
+        .collect();
+    if !bad_names.is_empty() {
+        return Err(format!(
+            "these changed files have names a patch cannot carry (only `[A-Za-z0-9._-/]`): {}",
+            bad_names.join(", ")
+        ));
+    }
+
     let roots: Vec<&str> = editable.iter().map(String::as_str).collect();
     let outside: Vec<String> = changed
         .iter()
@@ -773,12 +797,6 @@ pub fn write(
     let mut diff = String::new();
     for (p, kind) in changed {
         let shown = crate::pipeline::esc(p);
-        if !crate::paths::is_canonical(p) {
-            errors.push(format!(
-                "`{shown}`: a patch path must be `[A-Za-z0-9._-/]` only"
-            ));
-            continue;
-        }
         let sides = [(kind != Kind::Add, base), (kind != Kind::Delete, work)];
         let mut bad = false;
         for (_, dir) in sides.iter().filter(|(present, _)| *present) {
@@ -1749,7 +1767,7 @@ min_improvement_bips = 100
             &[("answer", b"1\n")],
             &[("answer", b"1\n"), ("src/a b", b"x\n")]
         )
-        .contains("src/a b"));
+        .contains("names a patch cannot carry (only `[A-Za-z0-9._-/]`): `src/a b`"));
         // Outside editable: every such file is listed, unchanged ones are fine.
         let msg = e(
             &[("answer", b"1\n"), ("keep", b"k\n"), ("gone", b"g\n")],
@@ -1782,5 +1800,29 @@ min_improvement_bips = 100
         assert!(write(&hdr(), "", &base, &w, &ed(&["answer", "src/"]))
             .unwrap_err()
             .contains("fifo"));
+    }
+
+    #[test]
+    fn unified_handles_every_diff_exit_status() {
+        let t = tree(&[("a", b"1\n"), ("b", b"2\n"), ("same", b"1\n")]);
+        let labels = ["a/x", "b/x"];
+        // 1: they differ.
+        let d = unified(&t.join("a"), &t.join("b"), labels).unwrap();
+        assert_eq!(d, "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-1\n+2\n");
+        // 0: identical files are an error, not an empty section.
+        let e = unified(&t.join("a"), &t.join("same"), labels).unwrap_err();
+        assert_eq!(e, "diff found no difference for `b/x`");
+        // 2: trouble, with diff's stderr.
+        let e = unified(&t.join("a"), &t.join("missing"), labels).unwrap_err();
+        assert!(
+            e.starts_with("diff failed for `b/x`: ") && e.contains("missing"),
+            "{e}"
+        );
+        // diff cannot be started at all.
+        let e = unified_with("cb-no-such-diff", &t.join("a"), &t.join("b"), labels).unwrap_err();
+        assert!(
+            e.starts_with("could not run `cb-no-such-diff` (is it installed and on PATH?): "),
+            "{e}"
+        );
     }
 }
