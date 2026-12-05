@@ -229,8 +229,10 @@ enum Command {
     /// Patch mode: patch work/<slug>/, score it, commit only the patch, push and open the PR
     Submit {
         slug: String,
-        #[arg(long, default_value = "challenges")]
-        root: PathBuf,
+        /// The challenges directory [default: `challenges` at the checkout's top level, from
+        /// any directory in it]. A relative path given here is relative to the current one
+        #[arg(long)]
+        root: Option<PathBuf>,
         /// One line, up to 120 characters
         #[arg(long)]
         summary: String,
@@ -623,7 +625,10 @@ fn main() -> ExitCode {
             force,
         } => workdir::work(&root, &slug, from.as_deref(), force).map(|w| {
             println!("{}", w.display());
-            eprintln!("Edit the files there, then run `cb patch`. Keep work/ out of git (add it to .gitignore).");
+            eprintln!(
+                "Edit the files there, then run `cb score {slug}`; when it is good, \
+                 `cb submit {slug} --summary \"…\"`. Keep work/ out of git (add it to .gitignore)."
+            );
         }),
         Command::Patch {
             slug,
@@ -666,6 +671,7 @@ fn main() -> ExitCode {
         } => pipeline::git_str(Path::new("."), &["rev-parse", "--show-toplevel"])
             .map_err(|_| "cb submit runs inside a git checkout of the challenges repo".to_string())
             .and_then(|repo| {
+                let root = root.unwrap_or_else(|| Path::new(&repo).join("challenges"));
                 submit::submit(
                     Path::new(&repo),
                     &root,

@@ -140,6 +140,14 @@ pub fn submit(repo: &Path, root: &Path, slug: &str, a: &SubmitArgs) -> Result<()
     // edits carry over.
     let switched = id != branch;
     if switched {
+        // An existing local branch is the user's to continue, never to replace: refuse before
+        // anything is deleted or switched.
+        let local = format!("refs/heads/{id}");
+        if git(&repo, &["rev-parse", "--verify", "--quiet", &local]).is_ok() {
+            return Err(format!(
+                "branch {id} already exists: `git switch {id}` to continue it, or pick another --id"
+            ));
+        }
         fetch()?;
         // The old branch's own patch, if uncommitted (left by --no-pr or a refusal), is
         // untracked and would follow to the new branch, where `cb patch` would count it as

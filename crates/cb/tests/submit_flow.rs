@@ -158,9 +158,15 @@ impl Flow {
     }
 
     fn run_with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
+        self.run_in(&self.repo, args, vars)
+    }
+
+    /// Runs cb from `dir` (a directory of the clone).
+    fn run_in(&self, dir: &std::path::Path, args: &[&str], vars: &[(&str, &str)]) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_cb"));
         c.args(args);
         self.env(&mut c);
+        c.current_dir(dir);
         c.envs(vars.iter().copied());
         c.output().unwrap()
     }
@@ -311,6 +317,57 @@ fn submit_new_id_after_no_pr_with_the_same_edit() {
         f.git(&["show", "--name-status", "--format=", "HEAD"]),
         "A\tchallenges/toy/submissions/alice-y.patch"
     );
+}
+
+/// The default `--root challenges` is the top level's, wherever in the clone `cb submit` runs;
+/// an explicit relative `--root` is relative to the current directory.
+#[test]
+fn submit_from_a_subdirectory() {
+    let _serial = serial();
+    let f = Flow::new();
+    f.edit("42\n");
+    let sub = f.repo.join("challenges/toy");
+    let o = f.run_in(&sub, &["submit", "toy", "--summary", "s", "--no-pr"], &[]);
+    assert!(
+        o.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(f.repo.join(PATCH_X).is_file());
+    std::fs::remove_file(f.repo.join(PATCH_X)).unwrap();
+    // An explicit relative --root: from challenges/toy, `..` is challenges/.
+    let o = f.run_in(
+        &sub,
+        &["submit", "toy", "--root", "..", "--summary", "s", "--no-pr"],
+        &[],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(f.repo.join(PATCH_X).is_file());
+    // ...and the same --root from the top level names a directory that is not there.
+    std::fs::remove_file(f.repo.join(PATCH_X)).unwrap();
+    let err = f.refused(&["submit", "toy", "--root", "..", "--summary", "s", "--no-pr"]);
+    assert!(err.contains("is not inside"), "{err}");
+}
+
+/// A new id whose branch already exists locally is refused before anything is deleted or
+/// switched: the old branch's uncommitted patch stays.
+#[test]
+fn submit_refuses_a_new_id_whose_branch_exists() {
+    let _serial = serial();
+    let f = Flow::new();
+    f.edit("42\n");
+    f.ok(&["submit", "toy", "--summary", "s", "--no-pr"]);
+    assert!(f.repo.join(PATCH_X).is_file());
+    f.git(&["branch", "alice-y", "upstream/main"]);
+    let err = f.refused(&["submit", "toy", "--summary", "s", "--id", "alice-y"]);
+    assert!(
+        err.contains("branch alice-y already exists: `git switch alice-y` to continue it, or pick another --id"),
+        "{err}"
+    );
+    assert!(f.repo.join(PATCH_X).is_file());
+    assert_eq!(f.git(&["branch", "--show-current"]), "alice-x");
+    assert_eq!(f.gh_log().matches("pr create").count(), 0);
 }
 
 #[test]

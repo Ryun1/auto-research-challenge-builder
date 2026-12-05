@@ -422,7 +422,17 @@ fn patch_leaves_nothing_in_tmpdir() {
 fn score_without_flags_scores_the_work_tree() {
     let _serial = serial();
     let f = Flow::new();
-    f.ok(&["work", "toy"]);
+    // `cb work` points at the flow: edit, `cb score`, then `cb submit`.
+    let o = f.run(&["work", "toy"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    assert!(
+        err.contains(
+            "Edit the files there, then run `cb score toy`; when it is good, \
+             `cb submit toy --summary \"…\"`."
+        ) && !err.contains("cb patch"),
+        "{err}"
+    );
     std::fs::write(f.repo.join("work/toy/answer"), "42").unwrap(); // the edit make_patch makes
     let o = f.run(&["score", "toy", "--out", &f.p("work.json")]);
     let err = String::from_utf8_lossy(&o.stderr);

@@ -157,8 +157,10 @@ says to run `cb work <slug>` first.
 cb submit <slug> --summary "..." [--model M] [--harness H] [--id <login>-<name>] [--no-pr] [--root challenges]
 ```
 
-From the edits in `work/<slug>/` to an open PR, run from inside the clone.
-Each step prints `✓ <step>`; the steps, in order:
+From the edits in `work/<slug>/` to an open PR, run from anywhere inside the
+clone: without `--root` it uses `challenges/` at the clone's top level (`git
+rev-parse --show-toplevel`); a relative `--root` is relative to the current
+directory, as in every other `cb` command. Each step prints `✓ <step>`; the steps, in order:
 
 1. **Branch and id.** It refuses on `main` or `master`. The id is `--id`, or
    else the current branch. It must be a valid id and start with your GitHub
@@ -171,7 +173,9 @@ Each step prints `✓ <step>`; the steps, in order:
    fork --clone` sets), otherwise `origin`, fetched with `git fetch <remote>
    main` when needed.
 4. **A new attempt.** When `--id` differs from the current branch, it runs
-   `git switch -c <id> <remote>/main`. `work/` carries over. First it deletes
+   `git switch -c <id> <remote>/main`. `work/` carries over. If a local branch
+   `<id>` already exists it refuses before anything else (`git switch <id>` to
+   continue it, or pick another `--id`). Then it deletes
    the old branch's own `submissions/<branch>.patch` if that is uncommitted
    (left by `--no-pr` or a refusal): it would follow as an untracked file and
    refuse the same tree as a duplicate.
