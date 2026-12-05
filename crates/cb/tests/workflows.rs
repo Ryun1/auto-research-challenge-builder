@@ -166,27 +166,67 @@ fn submission_never_saves_a_cache() {
     assert!(!s.contains("save: true") && !s.contains("save: 'true'"));
 }
 
-/// Every workflow but CI (which builds everything) and Release (which builds release
-/// binaries from source) gets cb from the cb action; only Site asks it to save.
+/// The text of one job: from its `  <id>:` line to the next job's (or the end).
+fn job_text(yml: &str, id: &str) -> String {
+    let ids = job_ids(yml);
+    let start = yml.find(&format!("\n  {id}:\n")).unwrap_or_else(|| panic!("no job {id}"));
+    let next = ids
+        .iter()
+        .skip_while(|j| j.as_str() != id)
+        .nth(1)
+        .and_then(|n| yml[start + 1..].find(&format!("\n  {n}:\n")).map(|i| start + 1 + i));
+    yml[start..next.unwrap_or(yml.len())].to_string()
+}
+
+/// Jobs without secrets get cb from the cb action. A job with an `environment:` (a deploy
+/// key) never runs a cached binary: it builds cb from source, as Release does. The one
+/// saver, Site, always builds fresh (the action skips its restore when saving).
 #[test]
-fn cb_is_built_through_the_cb_action_except_in_ci_and_release() {
-    for f in [
-        "site.yml",
-        "comment.yml",
-        "submission.yml",
-        "accept.yml",
-        "promote.yml",
-        "preflight.yml",
+fn only_jobs_without_secrets_run_a_cached_cb() {
+    for (f, job) in [
+        ("submission.yml", "gate"),
+        ("submission.yml", "score"),
+        ("accept.yml", "detect"),
+        ("accept.yml", "run"),
+        ("promote.yml", "detect"),
+        ("promote.yml", "run"),
+        ("preflight.yml", "preflight"),
     ] {
-        let y = read(f);
-        assert!(!y.contains("cargo build --locked --release"), "{f} still builds cb itself");
-        assert!(y.contains("uses: ./.github/actions/cb"), "{f} does not use the cb action");
+        let t = job_text(&read(f), job);
+        assert!(!t.contains("cargo build --locked --release"), "{f}/{job} still builds cb itself");
+        assert!(t.contains("uses: ./.github/actions/cb"), "{f}/{job} does not use the cb action");
+        assert!(!t.contains("save: 'true'"), "{f}/{job} must not save");
     }
+    for (f, job) in [
+        ("comment.yml", "comment"),
+        ("accept.yml", "record"),
+        ("promote.yml", "record"),
+    ] {
+        let t = job_text(&read(f), job);
+        assert!(t.contains("environment: results"), "{f}/{job}");
+        assert!(!t.contains("./.github/actions/cb"), "{f}/{job} holds the deploy key: build cb from source");
+        assert!(t.contains("cargo build --locked --release"), "{f}/{job}");
+    }
+    let site = job_text(&read("site.yml"), "publish");
+    assert!(site.contains("uses: ./.github/actions/cb") && site.contains("save: 'true'"));
     assert!(!read("release.yml").contains("./.github/actions/cb"), "releases build from source");
-    let savers: Vec<&str> = ["comment.yml", "accept.yml", "promote.yml", "preflight.yml"]
-        .into_iter()
-        .filter(|f| read(f).contains("save: 'true'"))
-        .collect();
-    assert!(savers.is_empty(), "{savers:?}");
-    assert!(read("site.yml").contains("save: 'true'"));
+    let action = std::fs::read_to_string(workflows().join("../actions/cb/action.yml")).unwrap();
+    assert!(action.contains("if: inputs.save != 'true'\n      uses: actions/cache/restore@"),
+        "a saving run must not restore: it builds fresh");
+}
+
+/// CI restores its cargo caches everywhere but saves them only from pushes to main, and
+/// only on a miss: a PR's run (its own code) never writes a cache main's runs read.
+#[test]
+fn ci_saves_its_build_caches_only_on_pushes_to_main() {
+    let ci = read("ci.yml");
+    let pin = "@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
+    assert_eq!(ci.matches(&format!("uses: actions/cache/restore{pin}")).count(), 2);
+    assert_eq!(ci.matches(&format!("uses: actions/cache/save{pin}")).count(), 2);
+    assert_eq!(
+        ci.matches("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.")
+            .count(),
+        2
+    );
+    assert!(ci.contains("CARGO_INCREMENTAL: '0'"));
 }

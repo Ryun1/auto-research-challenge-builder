@@ -3,6 +3,9 @@
 # restore-keys. A miss installs the toolchain and builds. Jobs that compile submissions
 # install the toolchain themselves.
 #
+# Jobs holding a deploy key (an `environment:`) never use this action: they build cb from
+# source, so a poisoned cache entry could never act with the key.
+#
 # Saving is guarded here, not by callers: only a trusted run on main writes the cache.
 # A pull_request_target run (Submission) also has refs/heads/main as its ref and runs
 # submission code in its score job, so the event is checked too.
@@ -10,7 +13,7 @@ name: cb
 description: Restore the cb binary from the cache, or build it
 inputs:
   save:
-    description: "'true' to save the binary on a miss (trusted runs on main only; see the guard)"
+    description: "'true': skip the restore, build fresh and save (trusted runs on main only; see the guard)"
     required: false
     default: "false"
 outputs:
@@ -25,7 +28,9 @@ runs:
       run: echo "key=cb-bin-$RUNNER_OS-$RUNNER_ARCH-$HASH" >> "$GITHUB_OUTPUT"
       env:
         HASH: ${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'crates/**', 'kits/**') }}
+    # A saving run never restores: what it saves is always a fresh build.
     - id: restore
+      if: inputs.save != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: target/release/cb

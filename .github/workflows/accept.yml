@@ -158,7 +158,8 @@ jobs:
         with:
           pattern: measure-*
           path: measures
-      - uses: ./.github/actions/cb
+      - run: rustup toolchain install
+      - run: cargo build --locked --release # holds the deploy key: never a cached binary
       - name: Decide, record, remove if rejected
         run: |
           # A run job that failed or timed out left no measure.json: record infra_failed.

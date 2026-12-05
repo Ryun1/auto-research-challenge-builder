@@ -149,7 +149,8 @@ jobs:
         with:
           pattern: score-*
           path: scores
-      - uses: ./.github/actions/cb
+      - run: rustup toolchain install
+      - run: cargo build --locked --release # holds the deploy key: never a cached binary
       - name: Decide, record, revert if not promoted
         run: |
           ./target/release/cb record "$SLUG" --stage "$STAGE" --run scores/score-1/score.json --run scores/score-2/score.json \
