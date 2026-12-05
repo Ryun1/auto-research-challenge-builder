@@ -46,7 +46,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: rustup toolchain install
-      - run: cargo build --locked --release
+      - run: cargo build --locked --release # decides on main: never a cached binary
       - id: d
         run: |
           if [ "$EVENT" = workflow_dispatch ]; then
@@ -117,8 +117,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install
-      - run: cargo build --locked --release
+      - run: rustup toolchain install # cb measure builds the submission
+      - run: cargo build --locked --release # decides on main: never a cached binary
       # An infra_failed run is measured once more from scratch: the
       # infrastructure failing once shouldn't reject a submission (as Promote).
       # Only infra_failed is retried; a rejection or a second infra_failed stands.
@@ -160,7 +160,7 @@ jobs:
           pattern: measure-*
           path: measures
       - run: rustup toolchain install
-      - run: cargo build --locked --release
+      - run: cargo build --locked --release # holds the deploy key: never a cached binary
       - name: Decide, record, remove if rejected
         run: |
           # A run job that failed or timed out left no measure.json: record infra_failed.

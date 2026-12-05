@@ -63,7 +63,7 @@ jobs:
           github-token: ${{ github.token }}
           path: artifacts/score
       - run: rustup toolchain install
-      - run: cargo build --locked --release
+      - run: cargo build --locked --release # holds the deploy key: never a cached binary
       - name: Record the PR attempt and render the comment
         run: |
           # A head branch can have a second PR into another branch: the attempt
