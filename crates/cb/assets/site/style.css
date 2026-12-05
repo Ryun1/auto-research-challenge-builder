@@ -432,8 +432,6 @@ div.dl { white-space: pre; min-width: max-content; padding: 0 var(--s2) 0 calc(v
   h1 { font-size: var(--t3); }
   main > h1 + p, .summary, .intro { font-size: var(--t0); }
   main, .site-footer { padding-inline: var(--s2); }
-  .site-header { flex-wrap: wrap; padding-inline: var(--s2); gap: 8px 16px; }
-  .top { order: 3; flex: 1 1 100%; flex-wrap: wrap; gap: 8px 22px; }
   main > section { margin-top: var(--s4); padding-top: var(--s3); }
   .chart-wide { display: none; }
   .chart-narrow { display: block; }
@@ -454,8 +452,10 @@ div.dl { white-space: pre; min-width: max-content; padding: 0 var(--s2) 0 calc(v
   .stack td.num { font-size: var(--t0); }
 }
 
-/* Phone (720 px or less): the open menu is a full-width list in the header, scrolling */
+/* Phone (720 px or less): the nav wraps onto its own row and the open menu is a full-width list in the header, scrolling */
 @media (max-width: 720px) {
+  .site-header { flex-wrap: wrap; padding-inline: var(--s2); gap: 8px 16px; }
+  .top { order: 3; flex: 1 1 100%; flex-wrap: wrap; gap: 8px 22px; }
   .menu[open] { flex: 1 1 100%; }
   details.menu[open] .menupanel { position: static; width: auto; margin-top: 10px; max-height: calc(100vh - 8rem); overflow-y: auto; }
 }

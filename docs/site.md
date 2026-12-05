@@ -391,8 +391,9 @@ out), then each upcoming challenge of
 `site.toml` that is not also listed (`div.mi.soon`, greyed out: its title and
 when it opens, or its one line when that is empty), then "All challenges →"
 to the hub. There is no breadcrumb: the menu and the brand take you anywhere a
-trail would. On a screen 720 px wide or less the open menu is a
-full-width list in the header that scrolls when it is taller than the window.
+trail would. On a screen 720 px wide or less the nav wraps onto its own row
+and the open menu is a full-width list in the header that scrolls when it is
+taller than the window.
 
 **Footer.** `site.toml`'s `wordmark` as text art (`pre.footart`,
 `aria-hidden`: the header's brand already names the site), or without one the
