@@ -60,7 +60,7 @@ pub fn from_json(v: &serde_json::Value) -> Result<PlutusData, String> {
     let (key, value) = match (entries.next(), entries.next()) {
         (Some(e), None) => e,
         _ => {
-            let keys: Vec<&str> = obj.keys().map(|k| key_shown(k)).collect();
+            let keys: Vec<String> = obj.keys().map(|k| key_shown(k)).collect();
             return Err(format!("{shape}; got keys {keys:?}"));
         }
     };
@@ -91,15 +91,9 @@ pub fn from_json(v: &serde_json::Value) -> Result<PlutusData, String> {
     Ok(d)
 }
 
-/// A key as it may appear in a message: printable, at most 40 characters.
-fn key_shown(k: &str) -> &str {
-    if k.chars().any(char::is_control) {
-        return "<key with control characters>";
-    }
-    match k.char_indices().nth(40) {
-        Some((i, _)) => &k[..i],
-        None => k,
-    }
+/// A key as it may appear in a message: published text, at most 40 characters.
+fn key_shown(k: &str) -> String {
+    crate::text::published(k, 40)
 }
 
 fn parse_int(text: &str) -> Result<PlutusData, String> {
@@ -129,7 +123,7 @@ fn from_cbor(raw: &[u8]) -> Result<PlutusData, String> {
         let data: PlutusData = d.decode().map_err(|e| {
             format!(
                 "\"cbor\" is not Plutus Data: {}",
-                crate::eval::shown(&e.to_string())
+                crate::text::published(&e.to_string(), 200)
             )
         })?;
         if d.position() != raw.len() {
@@ -153,7 +147,7 @@ fn from_cbor(raw: &[u8]) -> Result<PlutusData, String> {
 
 /// Walks the CBOR tokens without recursion and refuses nesting deeper than
 /// `PORTABLE_DATA_DEPTH` before anything recursive sees the bytes.
-fn cbor_depth(raw: &[u8]) -> Result<(), String> {
+pub(crate) fn cbor_depth(raw: &[u8]) -> Result<(), String> {
     use pallas_codec::minicbor::data::Token;
     use pallas_codec::minicbor::Decoder;
 
@@ -184,7 +178,7 @@ fn cbor_depth(raw: &[u8]) -> Result<(), String> {
     let bad = |e: &dyn std::fmt::Display| {
         format!(
             "\"cbor\" is not well-formed CBOR: {}",
-            crate::eval::shown(&e.to_string())
+            crate::text::published(&e.to_string(), 200)
         )
     };
     let mut open: Vec<Open> = Vec::new();

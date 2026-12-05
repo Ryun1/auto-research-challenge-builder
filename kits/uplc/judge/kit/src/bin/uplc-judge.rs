@@ -2,6 +2,12 @@
 //! JSON object on stdout, in every outcome. Exit codes: 0 done; 1 the program
 //! was refused; 2 a usage, I/O or judge-side error, printed as
 //! `{"ok": false, "error": "…"}`.
+//!
+//! In `eval`'s summary, `cpu_mean`, `mem_mean` and `fee_mean_lovelace` (and
+//! each case's `fee_lovelace`) are floats for display. Anything that ranks or
+//! takes a ratio works from the exact integers instead: each case's `cpu` and
+//! `mem`, and `cpu_max` / `mem_max`; exact fees are `Costs::fee_e7` of those.
+//! Results larger than 4,096 bytes are digests (`uplc_kit::eval::MAX_RESULT_BYTES`).
 
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -25,9 +31,12 @@ const MAX_PROGRAM_FILE: u64 = 1 << 20;
 const MAX_CASES_FILE: u64 = 64 << 20;
 /// The largest file `import` reads.
 const MAX_IMPORT_FILE: u64 = 16 << 20;
-/// A textual program nesting deeper than this cannot fit 16,384 bytes of
-/// flat (each term is at least 4 bits); refused before the recursive parser.
-const MAX_TEXT_NESTING: usize = 40_000;
+/// The most opening brackets a textual program may hold, counted anywhere in
+/// the file; an upper bound on the parser's recursion depth. The parser takes
+/// about 3.3 KB of stack per level in a debug build (300,000 levels overflow
+/// its 1 GiB thread), and a program under the 16,384-byte flat cap holds far
+/// fewer brackets.
+const MAX_TEXT_NESTING: usize = 150_000;
 /// The stack of the thread that parses and encodes a textual program.
 const TEXT_STACK_BYTES: usize = 1 << 30;
 /// Hex line width of the files `import` writes.
@@ -36,7 +45,20 @@ const LINE: usize = 80;
 /// An exit code and the one JSON object to print.
 type Out = (u8, Value);
 
+/// The most panic lines one process writes to stderr.
+const MAX_PANIC_LINES: usize = 20;
+
 fn main() -> ExitCode {
+    // A panic's message can quote a submission: stderr gets only where it was.
+    static PANICS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    panic::set_hook(Box::new(|info| {
+        if PANICS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < MAX_PANIC_LINES {
+            match info.location() {
+                Some(l) => eprintln!("uplc-judge: panic at {}:{}", l.file(), l.line()),
+                None => eprintln!("uplc-judge: panic"),
+            }
+        }
+    }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (code, out) = match panic::catch_unwind(AssertUnwindSafe(|| run(&args))) {
         Ok(out) => out,
@@ -205,6 +227,11 @@ fn parse_cases(bytes: &[u8]) -> Result<Vec<Case>, String> {
             .get("id")
             .and_then(Value::as_str)
             .ok_or_else(|| format!("case {i}: \"id\" must be a string"))?;
+        if !valid_id(id) {
+            return Err(format!(
+                "case {i}: an id is 1 to 64 characters from A-Z a-z 0-9 . _ -"
+            ));
+        }
         if !seen.insert(id) {
             return Err(format!("case {i}: the id is used twice"));
         }
@@ -223,6 +250,14 @@ fn parse_cases(bytes: &[u8]) -> Result<Vec<Case>, String> {
         });
     }
     Ok(out)
+}
+
+/// `[A-Za-z0-9._-]{1,64}`: ids are copied into published JSON.
+fn valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// The mean of `n` values summing to `sum`, as the nearest f64 to the exact quotient's
@@ -423,22 +458,8 @@ fn write_checked(out: &str, text: &str, c: &Costs) -> Out {
 fn refusal(code: &'static str, detail: impl Into<String>) -> Refusal {
     Refusal {
         code,
-        detail: printable(&detail.into()),
+        detail: uplc_kit::text::published(&detail.into(), 200),
     }
-}
-
-/// Control characters to spaces, at most 200 characters.
-fn printable(s: &str) -> String {
-    let mut out: String = s
-        .chars()
-        .take(200)
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    if s.chars().nth(200).is_some() {
-        out.pop();
-        out.push('…');
-    }
-    out
 }
 
 /// The bare flat bytes an import input holds.
@@ -491,30 +512,12 @@ fn unwrap_cbor(mut bytes: Vec<u8>) -> Result<Vec<u8>, Refusal> {
     Ok(bytes)
 }
 
-/// The deepest nesting of `(` and `[` outside string literals.
+/// An upper bound on the nesting of a textual program: every `(` and `[` in
+/// the file counts, wherever it is (strings and comments included), so no
+/// syntax the parser knows can hide brackets from it. Over-counting only
+/// refuses odd text.
 fn text_nesting(text: &str) -> usize {
-    let (mut depth, mut max, mut in_string, mut escaped) = (0usize, 0usize, false, false);
-    for ch in text.chars() {
-        if in_string {
-            match (escaped, ch) {
-                (true, _) => escaped = false,
-                (false, '\\') => escaped = true,
-                (false, '"') => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '(' | '[' => {
-                depth += 1;
-                max = max.max(depth);
-            }
-            ')' | ']' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    max
+    text.bytes().filter(|b| matches!(b, b'(' | b'[')).count()
 }
 
 /// Parses textual UPLC and encodes it as flat, on a big stack: the parser,
@@ -524,7 +527,10 @@ fn text_to_flat(text: &str) -> Result<Vec<u8>, Out> {
     if depth > MAX_TEXT_NESTING {
         let r = refusal(
             "too-large",
-            format!("the program nests {depth} terms deep; no program under the size cap does"),
+            format!(
+                "the program has {depth} opening brackets; no program under the size cap \
+                 nests that deep"
+            ),
         );
         return Err(refused(&r, None));
     }

@@ -85,18 +85,9 @@ impl Refusal {
     }
 }
 
-/// `s` with control characters replaced by spaces, cut to `DETAIL_CHARS`.
+/// `s` as published text (`text::published`), cut to `DETAIL_CHARS`.
 fn printable(s: &str) -> String {
-    let mut out: String = s
-        .chars()
-        .take(DETAIL_CHARS)
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    if s.chars().nth(DETAIL_CHARS).is_some() {
-        out.pop();
-        out.push('…');
-    }
-    out
+    crate::text::published(s, DETAIL_CHARS)
 }
 
 /// A program that passed every check. Holds bytes, not a tree: cheap to clone, Send, safe to drop anywhere.

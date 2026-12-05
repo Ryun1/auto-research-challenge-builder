@@ -195,15 +195,41 @@ fn import_handles_double_wrapping_and_refuses_what_verify_refuses() {
         assert!(!Path::new(&fresh).exists(), "{name}");
     }
 
-    // Deep text nesting is refused before the recursive parser sees it.
-    let deep = format!(
-        "(program 1.1.0 {}(con integer 1){})",
-        "(delay ".repeat(100_000),
-        ")".repeat(100_000)
-    );
-    let input = d.file("deep.uplc", deep);
-    let (code, v) = judge(&["import", &input, "--out", &fresh]);
-    assert_eq!((code, v["refusal"].as_str()), (1, Some("too-large")), "{v}");
+    // Deep text nesting is refused before the recursive parser sees it, even
+    // when a comment or a string would hide brackets from a scan that knew
+    // the syntax (review fix 3). Every bracket counts.
+    let n = 150_001;
+    for (name, text) in [
+        (
+            "deep.uplc",
+            format!(
+                "(program 1.1.0 {}(con integer 1){})",
+                "(delay ".repeat(n),
+                ")".repeat(n)
+            ),
+        ),
+        (
+            "comment.uplc",
+            format!(
+                "(program 1.1.0 -- \"\n{}(con integer 1){}\n-- \"\n)",
+                "(delay ".repeat(n),
+                ")".repeat(n)
+            ),
+        ),
+        (
+            "string.uplc",
+            format!("(program 1.1.0 (con string \"{}\"))", "(".repeat(n)),
+        ),
+    ] {
+        let input = d.file(name, text);
+        let (code, v) = judge(&["import", &input, "--out", &fresh]);
+        assert_eq!(
+            (code, v["refusal"].as_str()),
+            (1, Some("too-large")),
+            "{name}: {v}"
+        );
+        assert!(!Path::new(&fresh).exists());
+    }
 
     // Never overwrites its own input, by name or through a link.
     let src = d.file("self.flat.hex", BASE);
@@ -404,4 +430,59 @@ fn eval_stops_an_infinite_loop_at_the_cap() {
     assert_eq!(v["summary"]["errors"], 1);
     assert_eq!(v["summary"]["fits_tx"], false);
     assert!(started.elapsed().as_secs() < 60);
+}
+
+#[test] // Review fix 1: large results are digests, and the output stays small
+fn large_results_are_digests_and_the_output_stays_small() {
+    let d = Dir::new("big");
+    let dbl = "(lam x [[(builtin appendByteString) x] x])";
+    let big = format!(
+        "(program 1.1.0 {}(con bytestring #00){})",
+        format!("[{dbl} ").repeat(20),
+        "]".repeat(20)
+    );
+    let src = d.file("big.uplc", big);
+    let flat = d.path("big.flat.hex");
+    assert_eq!(judge(&["import", &src, "--out", &flat]).0, 0);
+    let ids: Vec<Value> = (0..64)
+        .map(|i| json!({"id": format!("c{i}"), "args": []}))
+        .collect();
+    let cases = d.file("c.json", json!({ "cases": ids }).to_string());
+    let out = Command::new(env!("CARGO_BIN_EXE_uplc-judge"))
+        .args(["eval", "--program", &flat, "--cases", &cases])
+        .output()
+        .unwrap();
+    assert!(out.stdout.len() < 64 * 1024, "{} bytes", out.stdout.len());
+    let (code, v) = judge(&["eval", "--program", &flat, "--cases", &cases]);
+    assert_eq!(code, 0, "{v}");
+    let r = &v["cases"][63]["result"]["digest"];
+    assert_eq!(r["kind"], "bytes");
+    assert_eq!(r["len"], 1 << 20);
+    assert_eq!(r["sha256"].as_str().unwrap().len(), 64);
+}
+
+#[test] // Review fix 2: fixed error text, the same budget in every build
+fn evaluator_errors_are_fixed_text_through_the_binary() {
+    let d = Dir::new("errors");
+    let src = d.file(
+        "idx.uplc",
+        "(program 1.1.0 [[(builtin indexByteString) (con bytestring #)] (con integer 0)])",
+    );
+    let flat = d.path("idx.flat.hex");
+    assert_eq!(judge(&["import", &src, "--out", &flat]).0, 0);
+    let cases = d.file(
+        "c.json",
+        json!({"cases": [{"id": "e", "args": []}]}).to_string(),
+    );
+    let (code, v) = judge(&["eval", "--program", &flat, "--cases", &cases]);
+    assert_eq!(code, 0, "{v}");
+    let c = &v["cases"][0];
+    assert_eq!(
+        c["result"],
+        json!({"error": "bytestring-out-of-bounds: an index outside the bytestring", "budget_exceeded": false})
+    );
+    assert_eq!(
+        (c["cpu"].clone(), c["mem"].clone()),
+        (json!(13_269), json!(104))
+    );
 }

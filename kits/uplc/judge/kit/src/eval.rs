@@ -7,16 +7,31 @@
 //! exists outside [`with_programs`]: [`evaluate_cases`] makes one call, which
 //! re-decodes the [`Checked`] bytes on a guarded big-stack thread, and runs
 //! every case there. Each applied term and each result term is dropped there
-//! too; only plain owned data (an [`Evaluation`]) comes back. Results are
-//! bounded before they leave: a `Data` result nested deeper than
-//! [`PORTABLE_DATA_DEPTH`] comes back as `Outcome::Other`, so it can be cloned,
-//! compared, encoded and dropped on any thread.
+//! too; only plain owned data (an [`Evaluation`]) comes back.
+//!
+//! Every result is bounded before it leaves the closure:
+//! - a bytestring longer than [`MAX_RESULT_BYTES`] (4,096) bytes, an integer
+//!   whose magnitude needs more than 4,096 bytes, or Data whose CBOR is longer
+//!   than 4,096 bytes becomes [`Outcome::Digest`]: the length and SHA-256 of
+//!   the bytes the full form would print (the bytestring, the integer's
+//!   decimal text, the Data's CBOR). Equal values give equal digests, and a
+//!   value at or under the bound is never a digest;
+//! - Data nested deeper than [`PORTABLE_DATA_DEPTH`] CBOR containers (counted
+//!   on its CBOR, as `data::from_json` counts an argument) becomes
+//!   `Outcome::Other`, so a Data outcome can be cloned, compared, encoded and
+//!   dropped on any thread, and fed back as an argument;
+//! - any other result is rendered in at most 200 characters, and an error is
+//!   a fixed message chosen by the error's kind: the evaluator's own error
+//!   text, which formats whole values and can quote the program's constants,
+//!   is never built.
 
 use crate::costs::{Costs, ExUnits};
 use crate::data::PORTABLE_DATA_DEPTH;
 use crate::program::{with_programs, Checked, Fault};
+use crate::text::published;
 use num_bigint::BigInt;
 use pallas_primitives::conway::Language;
+use sha2::{Digest as _, Sha256};
 use std::panic::{self, AssertUnwindSafe};
 use uplc::ast::{Constant, DeBruijn, NamedDeBruijn, Program, Term};
 use uplc::machine::cost_model::ExBudget;
@@ -25,6 +40,9 @@ use uplc::PlutusData;
 
 /// Error messages and term renderings are public: at most this many characters.
 const SHOWN_CHARS: usize = 200;
+/// The largest result returned in full: a longer bytestring, an integer whose
+/// magnitude needs more bytes, or Data with a longer CBOR becomes a digest.
+pub const MAX_RESULT_BYTES: usize = 4096;
 
 /// What an evaluation produced.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,14 +51,23 @@ pub enum Outcome {
     Bool(bool),
     Unit,
     Bytes(Vec<u8>),
-    /// A Data result, nested at most `PORTABLE_DATA_DEPTH` containers deep.
+    /// A Data result, nested at most `PORTABLE_DATA_DEPTH` containers deep,
+    /// with CBOR of at most `MAX_RESULT_BYTES`.
     Data(PlutusData),
-    /// Any other result, rendered (at most 200 characters, no control
-    /// characters). Derived from the submitted program: untrusted text.
+    /// A result too large to return: `kind` is "bytes", "int" or "data";
+    /// `len` and `sha256` are of the bytestring, the integer's decimal text,
+    /// or the Data's CBOR.
+    Digest {
+        kind: &'static str,
+        len: u64,
+        sha256: [u8; 32],
+    },
+    /// Any other result, rendered (at most 200 printable ASCII characters).
+    /// Derived from the submitted program: untrusted text.
     Other(String),
-    /// The evaluation failed. `message` is the first line of the evaluator's
-    /// error (at most 200 characters, no control characters). It can quote
-    /// the program's own constants: untrusted text.
+    /// The evaluation failed. `message` is fixed text chosen by the kind of
+    /// error ("<code>: <text>", sometimes with a small number); it carries
+    /// nothing from the program.
     Error {
         message: String,
         budget_exceeded: bool,
@@ -81,8 +108,8 @@ pub fn apply_wrapped(
 /// are decoded once, and every term is built, run and dropped on that thread.
 ///
 /// One `Evaluation` per case, in order. An evaluator panic in a case is that
-/// case's `Outcome::Error { message: "evaluator panicked: …", budget_exceeded:
-/// false }`, charged the whole `cap` (what it spent is unknown); the other
+/// case's `Outcome::Error { message: "evaluator-panic: the evaluator panicked",
+/// budget_exceeded: false }`, charged the whole `cap` (what it spent is unknown); the other
 /// cases still run. `Err` is a judge-side `Fault` only.
 pub fn evaluate_cases(
     program: &Checked,
@@ -110,12 +137,10 @@ pub fn evaluate_cases(
                     };
                     run(applied, protocol, &params, cap)
                 }));
-                one.unwrap_or_else(|payload| Evaluation {
+                // The panic's own text can quote the program: it is not kept.
+                one.unwrap_or_else(|_| Evaluation {
                     outcome: Outcome::Error {
-                        message: shown(&format!(
-                            "evaluator panicked: {}",
-                            panic_message(payload.as_ref())
-                        )),
+                        message: "evaluator-panic: the evaluator panicked".into(),
                         budget_exceeded: false,
                     },
                     used: cap,
@@ -136,16 +161,6 @@ pub fn evaluate(
     Ok(all.remove(0))
 }
 
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        s.to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "a panic without a message".to_string()
-    }
-}
-
 /// The evaluation itself. Runs on the guarded thread; every term is dropped here.
 fn run(p: Program<DeBruijn>, protocol: u16, params: &[i64], cap: ExUnits) -> Evaluation {
     let budget = ExBudget {
@@ -158,7 +173,7 @@ fn run(p: Program<DeBruijn>, protocol: u16, params: &[i64], cap: ExUnits) -> Eva
     let outcome = match &r.result {
         Ok(t) => outcome_of(t),
         Err(e) => Outcome::Error {
-            message: first_line(&e.to_string()),
+            message: error_message(e),
             budget_exceeded: matches!(e, MachineError::OutOfExError(_)),
         },
     };
@@ -174,24 +189,155 @@ fn run(p: Program<DeBruijn>, protocol: u16, params: &[i64], cap: ExUnits) -> Eva
 fn outcome_of(t: &Term<NamedDeBruijn>) -> Outcome {
     match t {
         Term::Constant(c) => match c.as_ref() {
-            Constant::Integer(i) => Outcome::Int(i.clone()),
+            Constant::Integer(i) => int_outcome(i),
             Constant::Bool(b) => Outcome::Bool(*b),
             Constant::Unit => Outcome::Unit,
+            Constant::ByteString(b) if b.len() > MAX_RESULT_BYTES => digest("bytes", b),
             Constant::ByteString(b) => Outcome::Bytes(b.clone()),
-            Constant::Data(d) if data_depth_over(d, PORTABLE_DATA_DEPTH) => {
-                Outcome::Other(format!(
-                "(con data …): nested more than {PORTABLE_DATA_DEPTH} containers deep, not shown"
-            ))
-            }
-            Constant::Data(d) => Outcome::Data(d.clone()),
+            Constant::Data(d) => data_outcome(d),
             _ => Outcome::Other(render(t)),
         },
         Term::Error => Outcome::Error {
-            message: "the program evaluated to (error)".into(),
+            message: "error-term: the program evaluated (error)".into(),
             budget_exceeded: false,
         },
         _ => Outcome::Other(render(t)),
     }
+}
+
+fn digest(kind: &'static str, bytes: &[u8]) -> Outcome {
+    Outcome::Digest {
+        kind,
+        len: bytes.len() as u64,
+        sha256: Sha256::digest(bytes).into(),
+    }
+}
+
+fn int_outcome(i: &BigInt) -> Outcome {
+    if i.magnitude().bits() > (MAX_RESULT_BYTES as u64) * 8 {
+        digest("int", i.to_string().as_bytes())
+    } else {
+        Outcome::Int(i.clone())
+    }
+}
+
+/// Hashes everything written to it and keeps the first `keep` bytes.
+struct Tee {
+    hasher: Sha256,
+    len: u64,
+    kept: Vec<u8>,
+    keep: usize,
+}
+
+impl pallas_codec::minicbor::encode::Write for Tee {
+    type Error = std::convert::Infallible;
+    fn write_all(&mut self, buf: &[u8]) -> Result<(), Self::Error> {
+        self.hasher.update(buf);
+        self.len += buf.len() as u64;
+        let room = self.keep.saturating_sub(self.kept.len());
+        self.kept.extend_from_slice(&buf[..room.min(buf.len())]);
+        Ok(())
+    }
+}
+
+/// A Data result: encoded once, streamed through SHA-256, never held in full
+/// if it is over the bound.
+fn data_outcome(d: &PlutusData) -> Outcome {
+    let mut tee = Tee {
+        hasher: Sha256::new(),
+        len: 0,
+        kept: Vec::new(),
+        keep: MAX_RESULT_BYTES + 1,
+    };
+    if pallas_codec::minicbor::Encoder::new(&mut tee)
+        .encode(d)
+        .is_err()
+    {
+        return Outcome::Other("(con data ...): could not be encoded".into());
+    }
+    if tee.len > MAX_RESULT_BYTES as u64 {
+        return Outcome::Digest {
+            kind: "data",
+            len: tee.len,
+            sha256: tee.hasher.finalize().into(),
+        };
+    }
+    if crate::data::cbor_depth(&tee.kept).is_err() {
+        return Outcome::Other(format!(
+            "(con data ...): nested more than {PORTABLE_DATA_DEPTH} containers deep, not shown"
+        ));
+    }
+    Outcome::Data(d.clone())
+}
+
+/// Fixed text for an evaluator error, by kind. Never formats the error or
+/// anything it carries (the crate's `Display` formats whole values and
+/// bytestrings); a kind this list does not know is "evaluation-error".
+fn error_message(e: &MachineError) -> String {
+    use MachineError as E;
+    let fixed = match e {
+        E::OutOfExError(_) => "out-of-budget: execution went over the budget",
+        E::InvalidStepKind(n) => return format!("invalid-step-kind: step kind {n}"),
+        E::OpenTermEvaluated(_) => "open-term: a free variable was evaluated",
+        E::EvaluationFailure => "error-term: the program evaluated (error)",
+        E::NonPolymorphicInstantiation(_) => "force-non-delay: forced a value that is not delayed",
+        E::NonFunctionalApplication(..) => {
+            "apply-non-function: applied an argument to a non-function"
+        }
+        E::NonConstrScrutinized(_) => "case-non-constr: case on a value that is not a constr",
+        E::MissingCaseBranch(..) => "missing-case-branch: no case branch for the constr's tag",
+        E::TypeMismatch(..) | E::ListTypeMismatch(_) | E::PairTypeMismatch(_) => {
+            "type-mismatch: a builtin got an argument of the wrong type"
+        }
+        E::EmptyList(_) => "empty-list: a list builtin got an empty list",
+        E::UnexpectedBuiltinTermArgument(_) => {
+            "builtin-term-argument: a builtin got a term where it expected a value"
+        }
+        E::BuiltinTermArgumentExpected(_) => {
+            "builtin-force-expected: a builtin was forced where it expected an argument"
+        }
+        E::NotAConstant(_) => "not-a-constant: a builtin got an argument that is not a constant",
+        E::MachineNeverReachedDone => "never-done: the machine never reached a final state",
+        E::IntegerToByteStringNegativeSize(_)
+        | E::IntegerToByteStringNegativeInput(_)
+        | E::IntegerToByteStringSizeTooBig(..)
+        | E::IntegerToByteStringSizeTooSmall(..) => {
+            "integer-to-bytestring: integerToByteString got an argument out of range"
+        }
+        E::ReplicateByteNegativeSize(_) | E::ReplicateByteSizeTooBig(..) => {
+            "replicate-byte: replicateByte got a size out of range"
+        }
+        E::Utf8(_) => "utf8: decodeUtf8 got bytes that are not UTF-8",
+        E::ByteStringOutOfBounds(..) => "bytestring-out-of-bounds: an index outside the bytestring",
+        E::ByteStringConsNotAByte(_) => {
+            "cons-not-a-byte: consByteString got a value outside 0..255"
+        }
+        E::DivideByZero(..) => "divide-by-zero: division by zero",
+        E::ExpModIntegerNoInverse(..) => "expmod-no-inverse: expModInteger found no inverse",
+        E::UnexpectedEd25519PublicKeyLength(n) => {
+            return format!("ed25519-key-length: a public key of {n} bytes")
+        }
+        E::UnexpectedEd25519SignatureLength(n) => {
+            return format!("ed25519-signature-length: a signature of {n} bytes")
+        }
+        E::DeserialisationError(..) => "data-shape: an unData builtin got another kind of Data",
+        E::OverflowError => "overflow: a builtin overflowed",
+        E::ValueBuiltin(_) => "value-builtin: a Value builtin failed",
+        E::BuiltinNotAvailable(_) => "builtin-not-available: the builtin is not available",
+        E::ValueConstantNotAvailable => "value-not-available: Value constants are not available",
+        E::OutsideNaturalBounds(_) => "outside-natural-bounds: an integer outside the bounds",
+        E::OutsideByteBounds(_) => "outside-byte-bounds: an integer outside 0..255",
+        E::ReadBitOutOfBounds => "read-bit-out-of-bounds: readBit index out of range",
+        E::WriteBitsOutOfBounds => "write-bits-out-of-bounds: writeBits index out of range",
+        E::EmptyByteArray => "empty-bytestring: a builtin got an empty bytestring",
+        E::Blst(_) => "bls: a BLS12-381 builtin failed",
+        E::HashToCurveDstTooBig => "hash-to-curve-dst: the domain separation tag is too long",
+        E::MsmScalarOutOfBounds => "msm-scalar: a multi-scalar multiplication scalar out of range",
+        E::Secp256k1(_) => "secp256k1: a secp256k1 builtin failed",
+        #[allow(unreachable_patterns)]
+        _ => "evaluation-error: evaluation failed",
+    };
+    fixed.to_string()
 }
 
 /// The start of `t` as `to_pretty` writes it on one line, at most
@@ -213,6 +359,7 @@ fn render(t: &Term<NamedDeBruijn>) -> String {
         if out.len() > limit {
             break;
         }
+        // (Item::Text pieces are fixed text or short names and numbers.)
         let t = match item {
             Item::Text(s) => {
                 out.push_str(&s);
@@ -261,26 +408,58 @@ fn render(t: &Term<NamedDeBruijn>) -> String {
         }
         todo.extend(parts.into_iter().rev());
     }
-    shown(&out)
+    published(&out, SHOWN_CHARS)
 }
 
-/// One constant as `(con …)`; a constant holding Data nested deeper than
-/// `PORTABLE_DATA_DEPTH` is not rendered (its rendering is quadratic too).
+/// One constant as `(con …)`, through the crate's printer only when it is
+/// small: at most `MAX_RESULT_BYTES` of payload and, for Data, at most
+/// `PORTABLE_DATA_DEPTH` deep (the printer indents each level, so its output
+/// grows with depth squared).
 fn render_constant(c: &Constant) -> String {
+    let mut size = 0usize;
     let mut todo = vec![c];
     while let Some(c) = todo.pop() {
-        match c {
-            Constant::Data(d) if data_depth_over(d, PORTABLE_DATA_DEPTH) => {
-                return format!(
-                "(con data …): nested more than {PORTABLE_DATA_DEPTH} containers deep, not shown"
-            )
+        size = size.saturating_add(match c {
+            Constant::Integer(i) => (i.bits() / 8 + 1) as usize,
+            Constant::ByteString(b) => b.len(),
+            Constant::String(s) => s.len(),
+            Constant::Data(d) if data_depth_over(d, PORTABLE_DATA_DEPTH) => usize::MAX,
+            Constant::Data(d) => data_size(d, MAX_RESULT_BYTES),
+            Constant::ProtoList(_, items) => {
+                todo.extend(items.iter().map(|i| i.as_ref()));
+                items.len()
             }
-            Constant::ProtoList(_, items) => todo.extend(items.iter().map(|i| i.as_ref())),
-            Constant::ProtoPair(_, _, a, b) => todo.extend([a.as_ref(), b.as_ref()]),
-            _ => {}
+            Constant::ProtoPair(_, _, a, b) => {
+                todo.extend([a.as_ref(), b.as_ref()]);
+                1
+            }
+            _ => 1,
+        });
+        if size > MAX_RESULT_BYTES {
+            return "(con ...): too large to show".into();
         }
     }
     format!("(con {})", c.to_pretty())
+}
+
+/// A rough size of `d` (nodes plus payload bytes), counted up to just past `max`.
+fn data_size(d: &PlutusData, max: usize) -> usize {
+    let mut size = 0usize;
+    let mut todo = vec![d];
+    while let Some(d) = todo.pop() {
+        size += 1;
+        match d {
+            PlutusData::Constr(c) => todo.extend(c.fields.iter()),
+            PlutusData::Map(pairs) => todo.extend(pairs.iter().flat_map(|(k, v)| [k, v])),
+            PlutusData::Array(items) => todo.extend(items.iter()),
+            PlutusData::BoundedBytes(b) => size += b.len(),
+            PlutusData::BigInt(_) => size += 8,
+        }
+        if size > max {
+            break;
+        }
+    }
+    size
 }
 
 /// Whether `d` nests more than `max` CBOR containers deep.
@@ -310,39 +489,9 @@ fn data_depth_over(d: &PlutusData, max: usize) -> bool {
     false
 }
 
-/// The first line of `s`, made printable and short.
-fn first_line(s: &str) -> String {
-    shown(s.lines().next().unwrap_or(""))
-}
-
-/// `s` with control characters replaced by spaces and runs of whitespace
-/// collapsed, cut to `SHOWN_CHARS` characters (the last one "…" if cut).
-pub(crate) fn shown(s: &str) -> String {
-    let mut out = String::new();
-    let mut count = 0usize;
-    let mut space = false;
-    for c in s.chars() {
-        let c = if c.is_control() || c.is_whitespace() {
-            ' '
-        } else {
-            c
-        };
-        if c == ' ' && (space || count == 0) {
-            continue;
-        }
-        space = c == ' ';
-        if count == SHOWN_CHARS {
-            out.pop();
-            out.push('…');
-            return out.trim_end().to_string();
-        }
-        out.push(c);
-        count += 1;
-    }
-    out.trim_end().to_string()
-}
-
-/// {"int": "5"} | {"bool": true} | {"unit": true} | {"bytes": hex} | {"cbor": hex} | {"term": <first 200 chars of the result as to_pretty writes it, on one line>} | {"error": <first line, ≤ 200 chars>, "budget_exceeded": bool}
+/// {"int": "5"} | {"bool": true} | {"unit": true} | {"bytes": hex} | {"cbor": hex}
+/// | {"digest": {"kind": "bytes"|"int"|"data", "len": n, "sha256": hex}}
+/// | {"term": <≤ 200 printable ASCII chars>} | {"error": <fixed text>, "budget_exceeded": bool}
 pub fn outcome_json(o: &Outcome) -> serde_json::Value {
     use serde_json::json;
     match o {
@@ -351,6 +500,9 @@ pub fn outcome_json(o: &Outcome) -> serde_json::Value {
         Outcome::Unit => json!({ "unit": true }),
         Outcome::Bytes(b) => json!({ "bytes": hex::encode(b) }),
         Outcome::Data(d) => json!({ "cbor": crate::data::to_cbor_hex(d) }),
+        Outcome::Digest { kind, len, sha256 } => {
+            json!({ "digest": { "kind": kind, "len": len, "sha256": hex::encode(sha256) } })
+        }
         Outcome::Other(s) => json!({ "term": s }),
         Outcome::Error {
             message,
@@ -370,6 +522,11 @@ mod tests {
     const FAST: &str = "01010022337006eb4008dd680081";
     const PARTIAL: &str = "01010022375a0041";
     const CONSTANT: &str = "01010022480001";
+    /// What indexByteString on an empty bytestring spends (measured in release).
+    const EMPTY_INDEX_USED: ExUnits = ExUnits {
+        cpu: 13_269,
+        mem: 104,
+    };
 
     fn script(hex_prog: &str) -> Checked {
         crate::program::read_program(hex_prog.as_bytes(), &mainnet().unwrap()).unwrap()
@@ -615,8 +772,8 @@ mod tests {
         let Outcome::Other(shown) = eval_text(&long) else {
             panic!("not Other")
         };
-        assert_eq!(shown.chars().count(), 200);
-        assert!(shown.ends_with('…') && !shown.chars().any(char::is_control));
+        assert_eq!(shown.len(), 200);
+        assert!(shown.ends_with("...") && shown.bytes().all(|b| (0x20..0x7f).contains(&b)));
 
         use serde_json::json;
         assert_eq!(outcome_json(&Outcome::Int(5.into())), json!({"int": "5"}));
@@ -636,11 +793,182 @@ mod tests {
         );
     }
 
-    #[test]
-    fn shown_text_is_short_and_printable() {
-        assert_eq!(shown("a\u{1b}[31m\n\tb"), "a [31m b");
-        assert_eq!(shown(&"é".repeat(300)).chars().count(), 200);
-        assert_eq!(first_line("over budget\n  Mem 1"), "over budget");
+    /// Evaluates textual UPLC with no arguments.
+    fn eval_src(src: &str) -> Evaluation {
+        let c = mainnet().unwrap();
+        let p = uplc::parser::program(src).unwrap().to_debruijn().unwrap();
+        let s = script(&hex::encode(p.to_flat().unwrap()));
+        evaluate(&s, &[], &c, c.eval_cap()).unwrap()
+    }
+
+    /// A term that builds 2^k copies of the byte `byte` by doubling.
+    fn doubled(k: usize, byte: &str) -> String {
+        let d = "(lam x [[(builtin appendByteString) x] x])";
+        format!(
+            "{}(con bytestring #{byte}){}",
+            format!("[{d} ").repeat(k),
+            "]".repeat(k)
+        )
+    }
+
+    #[test] // Review fix 1: results are bounded
+    fn large_results_come_back_as_digests() {
+        use sha2::{Digest, Sha256};
+        let prog = |t: &str| format!("(program 1.1.0 {t})");
+        // 2^20 bytes.
+        let e = eval_src(&prog(&doubled(20, "00")));
+        let Outcome::Digest { kind, len, sha256 } = e.outcome.clone() else {
+            panic!("{:?}", e.outcome)
+        };
+        assert_eq!((kind, len), ("bytes", 1 << 20));
+        assert_eq!(sha256, <[u8; 32]>::from(Sha256::digest(vec![0u8; 1 << 20])));
+        let j = outcome_json(&e.outcome);
+        assert_eq!(j["digest"]["kind"], "bytes");
+        assert_eq!(j["digest"]["len"], 1 << 20);
+        assert_eq!(j["digest"]["sha256"].as_str().unwrap().len(), 64);
+        // 4,096 bytes are returned in full; 4,097 are a digest.
+        let e = eval_src(&prog(&doubled(12, "00")));
+        assert_eq!(e.outcome, Outcome::Bytes(vec![0; 4096]));
+        let e = eval_src(&prog(&format!(
+            "[[(builtin appendByteString) {}] (con bytestring #00)]",
+            doubled(12, "00")
+        )));
+        assert!(matches!(
+            e.outcome,
+            Outcome::Digest {
+                kind: "bytes",
+                len: 4097,
+                ..
+            }
+        ));
+        // The same big value compares equal; one byte different does not.
+        let a = eval_src(&prog(&doubled(13, "00"))).outcome;
+        let b = eval_src(&prog(&format!(
+            "[(lam y {}) (con unit ())]",
+            doubled(13, "00")
+        )))
+        .outcome;
+        // The first byte 01 instead of 00, the same length.
+        let one_byte_off = eval_src(&prog(&format!(
+            "[[(builtin appendByteString) (con bytestring #01)] \
+             [[[(builtin sliceByteString) (con integer 1)] (con integer 8191)] {}]]",
+            doubled(13, "00")
+        )))
+        .outcome;
+        assert!(matches!(a, Outcome::Digest { len: 8192, .. }));
+        assert_eq!(a, b);
+        assert!(matches!(one_byte_off, Outcome::Digest { len: 8192, .. }));
+        assert_ne!(a, one_byte_off);
+
+        // Integers: a magnitude of 4,096 bytes is returned; one bit more is a digest.
+        let two = num_bigint::BigInt::from(2u8);
+        let at = two.pow(32_767u32);
+        let e = eval_src(&prog(&format!("(con integer {at})")));
+        assert_eq!(e.outcome, Outcome::Int(at.clone()));
+        let over = two.pow(32_768u32);
+        let e = eval_src(&prog(&format!("(con integer -{over})")));
+        let text = format!("-{over}");
+        assert_eq!(
+            e.outcome,
+            Outcome::Digest {
+                kind: "int",
+                len: text.len() as u64,
+                sha256: Sha256::digest(text.as_bytes()).into()
+            }
+        );
+        // Data: CBOR over 4,096 bytes is a digest of the CBOR.
+        let e = eval_src(&prog(&format!("(con data (B #{}))", "ab".repeat(5000))));
+        let cbor = hex::decode(data::to_cbor_hex(&data::bytes(&[0xab; 5000]))).unwrap();
+        assert_eq!(
+            e.outcome,
+            Outcome::Digest {
+                kind: "data",
+                len: cbor.len() as u64,
+                sha256: Sha256::digest(&cbor).into()
+            }
+        );
+        let e = eval_src(&prog(&format!("(con data (B #{}))", "ab".repeat(3000))));
+        assert!(e.outcome == Outcome::Data(data::bytes(&[0xab; 3000])));
+    }
+
+    #[test] // Review fix 1(c): the two depth counters agree
+    fn a_data_result_at_the_depth_limit_round_trips_as_an_argument() {
+        let nested = |n: usize| {
+            format!(
+                "(program 1.1.0 (con data ({}I 0{})))",
+                "List [".repeat(n),
+                "]".repeat(n)
+            )
+        };
+        let Outcome::Data(d) = eval_src(&nested(PORTABLE_DATA_DEPTH)).outcome else {
+            panic!("not Data at the limit")
+        };
+        let back = data::from_json(&serde_json::json!({ "cbor": data::to_cbor_hex(&d) }));
+        assert_eq!(back.unwrap(), d);
+        let o = eval_src(&nested(PORTABLE_DATA_DEPTH + 1)).outcome;
+        assert!(
+            matches!(&o, Outcome::Other(s) if s.contains("not shown")),
+            "{o:?}"
+        );
+        // A bignum's tag counts as a level, in both directions.
+        let big = num_bigint::BigInt::from(2u8).pow(100u32);
+        let with_big = |n: usize| {
+            format!(
+                "(program 1.1.0 (con data ({}I {big}{})))",
+                "List [".repeat(n),
+                "]".repeat(n)
+            )
+        };
+        let Outcome::Data(d) = eval_src(&with_big(PORTABLE_DATA_DEPTH - 1)).outcome else {
+            panic!("not Data")
+        };
+        assert!(data::from_json(&serde_json::json!({ "cbor": data::to_cbor_hex(&d) })).is_ok());
+        assert!(matches!(
+            eval_src(&with_big(PORTABLE_DATA_DEPTH)).outcome,
+            Outcome::Other(_)
+        ));
+    }
+
+    #[test] // Review fix 2: no evaluator error text is ever built
+    fn error_messages_are_fixed_text() {
+        // Applying an integer to an 8 MiB bytestring: the crate's Display
+        // would format the whole bytestring.
+        let e = eval_src(&format!(
+            "(program 1.1.0 [(con integer 0) {}])",
+            doubled(23, "41")
+        ));
+        assert_eq!(
+            e.outcome,
+            Outcome::Error {
+                message: "apply-non-function: applied an argument to a non-function".into(),
+                budget_exceeded: false
+            }
+        );
+        // A string constant in the program never reaches the message.
+        let e = eval_src(
+            "(program 1.1.0 [(builtin unIData) [(builtin bData) [(builtin encodeUtf8) (con string \"<b>MARKER\")]]])",
+        );
+        let Outcome::Error { message, .. } = &e.outcome else {
+            panic!("{:?}", e.outcome)
+        };
+        assert_eq!(
+            message,
+            "data-shape: an unData builtin got another kind of Data"
+        );
+        // indexByteString on an empty bytestring: the crate's Display
+        // underflows (a panic in debug builds only). The outcome and the
+        // budget are the same in every build profile.
+        let e = eval_src(
+            "(program 1.1.0 [[(builtin indexByteString) (con bytestring #)] (con integer 0)])",
+        );
+        assert_eq!(
+            e.outcome,
+            Outcome::Error {
+                message: "bytestring-out-of-bounds: an index outside the bytestring".into(),
+                budget_exceeded: false
+            }
+        );
+        assert_eq!(e.used, EMPTY_INDEX_USED);
     }
 
     #[test]
@@ -742,12 +1070,25 @@ mod tests {
             e.outcome
         );
         assert!(e.used.mem <= c.eval_cap().mem, "{:?}", e.used);
-        // Deep Data comes back as Other, never as a deep value.
+        // Deep Data never comes back as a deep value: a large one is a
+        // digest, a small deep one is Other.
         let wrap = "[[(builtin constrData) (con integer 0)] [[(force (builtin mkCons)) acc] (con (list data) [])]]";
         // (Building Data n deep costs the evaluator O(n²) time, as it clones
         // the value at each step, so this stays at 2,000.)
         let e = evaluate(
             &build_loop(wrap, "(con data (I 0))", 2_000),
+            &[],
+            &c,
+            c.eval_cap(),
+        )
+        .unwrap();
+        assert!(
+            matches!(&e.outcome, Outcome::Digest { kind: "data", .. }),
+            "{:?}",
+            e.outcome
+        );
+        let e = evaluate(
+            &build_loop(wrap, "(con data (I 0))", 300),
             &[],
             &c,
             c.eval_cap(),

@@ -8,3 +8,4 @@ pub mod costs;
 pub mod data;
 pub mod eval;
 pub mod program;
+pub mod text;
