@@ -738,11 +738,11 @@ const META_KEYS: [&str; 7] = [
 /// Longest meta string an entry records, in characters.
 const MAX_META_CHARS: usize = 200;
 
-/// Untrusted header text as an entry records it: control characters dropped, then cut to
-/// `MAX_META_CHARS`.
+/// Untrusted header text as an entry records it: invisible characters (`patch::is_invisible`)
+/// dropped, then cut to `MAX_META_CHARS`.
 fn header_text(s: &str) -> String {
     s.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !patch::is_invisible(*c))
         .take(MAX_META_CHARS)
         .collect()
 }
@@ -1067,7 +1067,9 @@ pub fn comment(gate: &Value, claim: Option<&Value>, entry: Option<&Value>) -> St
     let patch = gate["mode"] == "patch";
     if patch {
         let id = md(gate["submission"].as_str().unwrap_or("?"));
-        match gate["declaration"]["summary"].as_str().map(md) {
+        // `md` is shared with in-place comments; invisible characters are dropped first.
+        let summary = gate["declaration"]["summary"].as_str();
+        match summary.map(|s| md(&patch::strip_invisible(s))) {
             Some(summary) if !summary.trim().is_empty() => {
                 out += &format!("Submission: `{id}` — {}\n\n", summary.trim())
             }
@@ -1576,6 +1578,22 @@ pub(crate) mod tests {
         assert!(!c.contains("<script>") && !c.contains("@everyone"));
         assert!(c.contains("landed on main and scored twice"));
         assert!(!c.contains("On merge"));
+    }
+
+    #[test]
+    fn the_submission_line_carries_no_invisible_characters() {
+        let all: String = crate::patch::tests::INVISIBLE.iter().collect();
+        let gate = json!({"ok": true, "mode": "patch", "slug": "toy", "submission": "bob-lower",
+                          "declaration": {"summary": format!("lower{all}er")}});
+        let c = comment(&gate, None, None);
+        let line = c.lines().find(|l| l.starts_with("Submission:")).unwrap();
+        assert_eq!(line, "Submission: `bob-lower` — lowerer");
+    }
+
+    #[test]
+    fn header_text_drops_every_invisible_character() {
+        let all: String = crate::patch::tests::INVISIBLE.iter().collect();
+        assert_eq!(header_text(&format!("a{all}b")), "ab");
     }
 
     #[test]

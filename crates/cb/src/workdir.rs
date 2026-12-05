@@ -329,6 +329,26 @@ mod tests {
     }
 
     #[test]
+    fn patch_refuses_an_invisible_character_in_the_summary() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let w = work(&root, "toy", None, false).unwrap();
+        std::fs::write(w.join("answer"), "30\n").unwrap();
+        let e = write_patch(
+            &root,
+            "toy",
+            &PatchArgs {
+                id: "bob-thirty",
+                summary: "thirty\u{2066}",
+                ..none()
+            },
+        )
+        .unwrap_err();
+        assert!(e.contains("U+2066"), "{e}");
+        assert!(!root.join("toy/submissions/bob-thirty.patch").exists());
+    }
+
+    #[test]
     fn work_from_a_landed_patch_sets_builds_on() {
         let dir = patch_repo();
         let root = dir.join("challenges");

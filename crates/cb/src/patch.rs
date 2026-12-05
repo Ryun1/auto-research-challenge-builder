@@ -62,6 +62,29 @@ pub fn is_id(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
+/// True for a character that is invisible or reorders text: a control character (category
+/// Cc), a bidi or zero-width format character, or a line or paragraph separator. Header values
+/// may not contain one; text shown from an entry written by other means has them dropped.
+pub fn is_invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{2028}'
+                | '\u{2029}'
+        )
+}
+
+/// `s` without the characters `is_invisible` matches.
+pub fn strip_invisible(s: &str) -> String {
+    s.chars().filter(|c| !is_invisible(*c)).collect()
+}
+
 /// True if `id` starts with the lower-cased login followed by '-'.
 pub fn id_belongs_to(id: &str, login: &str) -> bool {
     id.strip_prefix(login.to_lowercase().as_str())
@@ -133,8 +156,12 @@ pub fn split(text: &str) -> Result<(Header, String, &str), Vec<String>> {
         let len = value.chars().count();
         if len == 0 || len > max {
             errors.push(format!("`{key}` must be 1-{max} characters, got {len}"));
-        } else if value.chars().any(char::is_control) {
-            errors.push(format!("`{key}` contains a control character"));
+        } else if let Some(c) = value.chars().find(|c| is_invisible(*c)) {
+            // The code point, never the character itself.
+            errors.push(format!(
+                "`{key}` contains an invisible or control character, U+{:04X}",
+                c as u32
+            ));
         } else if key == "Builds-on" && value != "baseline" && !is_id(value) {
             errors.push("`Builds-on` must be `baseline` or a submission id".to_string());
         } else {
@@ -1190,6 +1217,45 @@ pub(crate) mod tests {
             "Summary: lower the answer\n"
         ))
         .contains("blank line"));
+    }
+
+    /// Every character `is_invisible` must cover.
+    pub(crate) const INVISIBLE: [char; 30] = [
+        '\u{0}', '\u{7}', '\u{1b}', '\u{7f}', '\u{9f}', '\u{061C}', '\u{180E}', '\u{200B}',
+        '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}',
+        '\u{202D}', '\u{202E}', '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}',
+        '\u{2065}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{FEFF}', '\u{2028}',
+        '\u{2029}',
+    ];
+
+    #[test]
+    fn the_invisible_predicate_covers_controls_bidi_and_zero_width() {
+        for c in INVISIBLE {
+            assert!(is_invisible(c), "U+{:04X}", c as u32);
+        }
+        for c in [
+            'a', ' ', 'é', '\u{200A}', '\u{2070}', '\u{2027}', '\u{FEFE}', '—',
+        ] {
+            assert!(!is_invisible(c), "U+{:04X}", c as u32);
+        }
+        let s: String = INVISIBLE.iter().collect();
+        assert_eq!(strip_invisible(&format!("a{s}b")), "ab");
+    }
+
+    #[test]
+    fn a_header_value_with_an_invisible_character_is_refused_by_code_point() {
+        let e = split(&OK.replace("lower the answer", "lower \u{202E}rewsna eht"))
+            .unwrap_err()
+            .join("; ");
+        assert!(e.contains("`Summary`") && e.contains("U+202E"), "{e}");
+        assert!(!e.contains('\u{202E}'), "{e}");
+        for c in INVISIBLE.iter().filter(|c| !c.is_whitespace()) {
+            let e = split(&OK.replace("m1", &format!("m{c}1")))
+                .unwrap_err()
+                .join("; ");
+            assert!(e.contains(&format!("U+{:04X}", *c as u32)), "{e}");
+            assert!(!e.contains(*c), "{e}");
+        }
     }
 
     #[test]

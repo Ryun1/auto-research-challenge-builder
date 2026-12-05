@@ -21,6 +21,19 @@ fn str_of(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 
+/// Patch mode: adds to a board `row` the submission id and, when the entry has them, its
+/// summary, Builds-on and PR, text cleaned as the site cleans it.
+fn submission_fields(entry: &Value, row: &mut Value) {
+    for k in ["submission", "summary", "builds_on"] {
+        if let Some(s) = entry[k].as_str() {
+            row[k] = crate::patch::strip_invisible(s).into();
+        }
+    }
+    if entry["pr"].is_number() {
+        row["pr"] = entry["pr"].clone();
+    }
+}
+
 /// The feed for one challenge. `url` is where this feed is published.
 pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Value, String> {
     if crate::challenge::challenge_type(&root.join(slug))? == "research" {
@@ -58,8 +71,12 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
             let v = r["value"].as_f64();
             let delta = v.zip(baseline).map(|(v, b)| v - b);
             let pct = delta.zip(baseline).filter(|(_, b)| *b != 0.0).map(|(d, b)| (d / b * 10_000.0).round() / 100.0);
-            json!({"rank": i + 1, "solver": str_of(&r["by"]), "model": str_of(&r["model"]), "value": v,
-                   "delta": delta, "delta_pct": pct, "at": str_of(&r["at"]), "commit": str_of(&r["commit"])})
+            let mut row = json!({"rank": i + 1, "solver": str_of(&r["by"]), "model": str_of(&r["model"]), "value": v,
+                   "delta": delta, "delta_pct": pct, "at": str_of(&r["at"]), "commit": str_of(&r["commit"])});
+            if spec.patch_mode().is_some() {
+                submission_fields(r, &mut row);
+            }
+            row
         })
         .collect();
     let record = current_record(&results).map(|r| {
@@ -344,6 +361,69 @@ mod tests {
         assert_eq!(fresh["state"], "pending");
         assert!(fresh["feed"].is_null() && fresh["baseline"].is_null());
         assert!(!out.join("feeds/fresh.json").exists());
+    }
+
+    #[test]
+    fn patch_mode_feed_rows_identify_the_submission() {
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let root = dir.join("challenges");
+        let f = feed(&root, "toy", "https://x/feeds/toy.json", "t").unwrap();
+        let row = &f["board"][0];
+        assert_eq!(row["submission"], "alice-first");
+        assert_eq!(row["summary"], "lower");
+        assert_eq!(row["builds_on"], "baseline");
+        assert_eq!(row["pr"], 7);
+        // Written by other means, with invisible characters and no PR: cleaned, and left out.
+        use std::io::Write;
+        let entry = json!({"stage": "promotion", "status": "promoted", "submission": "bob-\u{202E}x",
+                           "value": 30.0, "summary": "a\u{2028}b\u{061C}c"});
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(root.join("toy/results.jsonl"))
+            .and_then(|mut f| writeln!(f, "{entry}"))
+            .unwrap();
+        let f = feed(&root, "toy", "https://x/feeds/toy.json", "t").unwrap();
+        let row = &f["board"][0];
+        assert_eq!(row["submission"], "bob-x");
+        assert_eq!(row["summary"], "abc");
+        assert!(
+            row.get("pr").is_none() && row.get("builds_on").is_none(),
+            "{row}"
+        );
+    }
+
+    #[test]
+    fn in_place_feed_rows_carry_no_submission_fields() {
+        let dir = crate::pipeline::tests::repo();
+        let root = dir.join("challenges");
+        crate::pipeline::tests::record_baseline(&root);
+        std::fs::write(root.join("toy/candidate/answer"), "60\n").unwrap();
+        let run = || score(&root, "toy", Source::AsIs, false, None).unwrap();
+        let a = Attempt {
+            stage: "promotion",
+            commit: "c1",
+            by: "alice",
+            model: "m",
+            at: "t",
+            submission: None,
+            meta: None,
+        };
+        record(&root, "toy", &[run(), run()], &a).unwrap();
+        let f = feed(&root, "toy", "https://x/feeds/toy.json", "t").unwrap();
+        let keys: Vec<&String> = f["board"][0].as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            [
+                "at",
+                "commit",
+                "delta",
+                "delta_pct",
+                "model",
+                "rank",
+                "solver",
+                "value"
+            ]
+        );
     }
 
     #[test]

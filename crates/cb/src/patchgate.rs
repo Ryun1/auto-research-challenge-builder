@@ -789,6 +789,31 @@ min_improvement_bips = 0
     }
 
     #[test]
+    fn gate_refuses_an_invisible_character_in_a_header_value() {
+        let dir = patch_repo();
+        let p = P40.replace("lower the answer", "lower \u{202E}rewsna eht");
+        let h = pr(&dir, &[("challenges/toy/submissions/bob-a.patch", &p)]);
+        let g = pipeline::gate_as(
+            &dir,
+            "challenges",
+            "main",
+            &h,
+            &paths::scratch("pg"),
+            Some("bob"),
+        );
+        assert!(
+            g.errors.iter().any(|e| e.contains("U+202E")),
+            "{:?}",
+            g.errors
+        );
+        assert!(
+            g.errors.iter().all(|e| !e.contains('\u{202E}')),
+            "{:?}",
+            g.errors
+        );
+    }
+
+    #[test]
     fn builds_on_a_landed_patch_is_accepted() {
         let dir = patch_repo();
         let p = P40.replace("Builds-on: baseline", "Builds-on: alice-first");

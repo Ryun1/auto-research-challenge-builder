@@ -50,15 +50,9 @@ fn clip(s: &str, max: usize) -> String {
     out
 }
 
-/// Drops Unicode bidi controls and zero-width characters, so header text a
-/// submission declared can't reorder or hide parts of a row it is shown in.
-fn strip_invisible(s: &str) -> String {
-    s.chars()
-        .filter(|c| {
-            !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
-        })
-        .collect()
-}
+// Drops control, bidi and zero-width characters (`patch::is_invisible`), so header text a
+// submission declared can't reorder or hide parts of a row it is shown in.
+use crate::patch::strip_invisible;
 
 /// A free-text field of a results entry for the page, invisible characters
 /// dropped.
@@ -1171,6 +1165,12 @@ mod tests {
         }
         // Visible text around them is kept.
         assert_eq!(strip_invisible("é \u{200A}x"), "é \u{200A}x");
+    }
+
+    #[test]
+    fn the_site_strips_every_invisible_character_the_patch_parser_refuses() {
+        let all: String = crate::patch::tests::INVISIBLE.iter().collect();
+        assert_eq!(strip_invisible(&format!("a{all}b")), "ab");
     }
 
     #[test]
