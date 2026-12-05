@@ -32,7 +32,7 @@
 //! |---|---|---|---|
 //! | succeeded | agree if cpu, mem and result are equal; not compared if our result is not exact | disagree | disagree |
 //! | error (not budget) | disagree | agree if cpu and mem are equal | disagree |
-//! | out of budget | agree if Haskell's cpu or mem is above the cap | agree | disagree |
+//! | out of budget | agree if Haskell evaluated and its cpu or mem is above the cap | agree | disagree |
 //!
 //! Results compare exactly by value: integers, bools, unit, bytestrings,
 //! Data, and digests of results over 4,096 bytes. Any other result (strings,
@@ -307,7 +307,9 @@ pub fn verdict(ours: &Evaluation, theirs: &HaskellRun, cap: ExUnits) -> Verdict 
         ) => {
             let above =
                 theirs.cpu.is_some_and(|c| c > cap.cpu) || theirs.mem.is_some_and(|m| m > cap.mem);
-            if above {
+            if !evaluated {
+                disagree("ours ran out of budget, Haskell succeeded without both budget lines")
+            } else if above {
                 Verdict::Agree
             } else {
                 disagree("ours ran out of budget, Haskell succeeded within the cap")
@@ -1267,6 +1269,19 @@ mod tests {
             .contains("without evaluating"));
         // Over budget on our side but within the cap on theirs is a disagreement.
         assert!(compare(&over, &theirs(true, cap.cpu, 5, "(con integer 1)"), cap).is_err());
+        // Over budget on ours, a success on theirs above the cap: Haskell
+        // must have evaluated (both budget lines), as everywhere else.
+        for missing in ["cpu", "mem"] {
+            let mut half = theirs(true, cap.cpu + 1, cap.mem + 1, "(con integer 1)");
+            match missing {
+                "cpu" => half.cpu = None,
+                _ => half.mem = None,
+            }
+            assert!(
+                compare(&over, &half, cap).is_err(),
+                "{missing} missing: {half:?}"
+            );
+        }
         // Missing budgets never agree.
         let mut none = theirs(true, 548_004, 2_068, "(con integer 5)");
         none.cpu = None;

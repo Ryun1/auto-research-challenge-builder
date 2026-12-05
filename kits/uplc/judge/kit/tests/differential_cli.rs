@@ -21,6 +21,17 @@ fn json_lines(out: &Output) -> Vec<Value> {
         .collect()
 }
 
+/// run-ci.sh's JSON lines (its reports and summary): the only lines of its
+/// log that start with "{".
+fn report_lines(out: &Output) -> Vec<Value> {
+    String::from_utf8(out.stdout.clone())
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with('{'))
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect()
+}
+
 fn judge(args: &[&str]) -> (i32, Value) {
     let out = Command::new(env!("CARGO_BIN_EXE_uplc-judge"))
         .args(args)
@@ -75,7 +86,9 @@ fn on_linux_an_executable_that_is_not_the_pinned_one_is_refused() {
 
 fn bash(script: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new("bash");
-    cmd.arg(script).args(args);
+    // In CI, run-ci.sh would add its divergence table to this job step's
+    // summary: tests keep out of it.
+    cmd.arg(script).args(args).env_remove("GITHUB_STEP_SUMMARY");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -105,11 +118,13 @@ fn run_ci_never_reports_success_without_a_comparison() {
     let script = differential_dir().join("run-ci.sh");
     let judge = env!("CARGO_BIN_EXE_uplc-judge");
     let out = bash(&script, &["/bin/sh", judge], &[]);
-    let lines = json_lines(&out);
+    let lines = report_lines(&out);
     let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
     // Off Linux: 6 toy programs and 6 probes (each "not run"), then the
     // summary. On Linux, /bin/sh is not the pinned executable: the first
-    // run exits 2 and ends the script.
+    // agreement run exits 2 and ends the agreement section. The divergence
+    // probes before it print no JSON line, and, all "unknown", never change
+    // the exit.
     let runs = if linux { 1 } else { 12 };
     assert_eq!(lines.len(), runs + 1, "{lines:?}");
     let summary = &lines[runs];
@@ -119,12 +134,23 @@ fn run_ci_never_reports_success_without_a_comparison() {
     assert_eq!(out.status.code(), Some(want), "{summary}");
     assert_eq!(summary["exit"], want);
     assert_eq!(summary["agreed"], 0);
+    assert_eq!(summary["divergence"]["probes"], 30);
+    assert_eq!(summary["divergence"]["unknown"], 30);
+    // /bin/sh is never run directly: it is not the pinned executable.
+    let log = String::from_utf8(out.stdout.clone()).unwrap();
+    assert!(
+        log.contains("not the pinned executable: it is not run directly"),
+        "{log}"
+    );
 
     // A copy with nothing to compare exits 3.
     let d = Dir::new("empty");
     std::fs::create_dir_all(d.0.join("programs")).unwrap();
     std::fs::create_dir_all(d.0.join("probes")).unwrap();
     std::fs::copy(&script, d.0.join("run-ci.sh")).unwrap();
+    std::fs::copy(differential_dir().join("report.pl"), d.0.join("report.pl")).unwrap();
+    std::fs::copy(differential_dir().join("uplc.pin"), d.0.join("uplc.pin")).unwrap();
+    std::fs::write(d.0.join("divergence-probes.txt"), "# none\n").unwrap();
     std::fs::copy(
         differential_dir().join("toy-cases.json"),
         d.0.join("toy-cases.json"),
@@ -132,7 +158,7 @@ fn run_ci_never_reports_success_without_a_comparison() {
     .unwrap();
     let out = bash(&d.0.join("run-ci.sh"), &["/bin/sh", judge], &[]);
     assert_eq!(out.status.code(), Some(3));
-    let lines = json_lines(&out);
+    let lines = report_lines(&out);
     assert_eq!(lines.len(), 1);
     assert!(
         lines[0]["detail"].as_str().unwrap().contains("nothing"),
@@ -168,7 +194,7 @@ fn run_ci_exit_status_follows_the_most_serious_run() {
             &["/bin/sh", judge.to_str().unwrap()],
             &[("FAKE_EXIT", exit), ("FAKE_RAN", ran)],
         );
-        let lines = json_lines(&out);
+        let lines = report_lines(&out);
         (
             out.status.code().unwrap(),
             lines.last().unwrap().clone(),
@@ -186,7 +212,8 @@ fn run_ci_exit_status_follows_the_most_serious_run() {
     assert_eq!(code, 2, "{summary}");
     let (code, summary, n) = run("1", "true");
     assert_eq!((code, n), (1, 13), "{summary}");
-    // The first exit 2 ends the script.
+    // The first agreement run that exits 2 ends the agreement section (the
+    // 30 divergence probes before it all ran).
     let (code, summary, n) = run("2", "true");
     assert_eq!(
         (code, n, &summary["stopped_early"]),
