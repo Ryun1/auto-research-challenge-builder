@@ -110,7 +110,9 @@ and are judged with the research rubric.
 
 `cb` carries its kits inside the binary (`crates/cb/build.rs` embeds `kits/`
 at build time, minus build output), so a released `cb` scaffolds without this
-repository. Each kit scaffold records the `cb` version in `KIT_VERSION`.
+repository. In a git checkout it embeds only files git tracks and refuses to
+build while an untracked or ignored file sits under `kits/` (build output in
+a `target/` directory aside): `git add` a new kit file before building. Each kit scaffold records the `cb` version in `KIT_VERSION`.
 
 ### Building a UPLC challenge
 
@@ -153,7 +155,12 @@ without building it. To cut a release, merge a PR to `main` that bumps
 `cb-v<version>` on that merged commit. The Release workflow
 ([.github/workflows/release.yml](.github/workflows/release.yml)) refuses a
 tag that is not `cb-vX.Y.Z`, does not match the crate version, or is not on
-`main`; it builds and tests `cb` on each target and, if the tag still names
+`main`. It also refuses unless every job of the CI workflow (`check` and
+`uplc-kit`, where the UPLC kit's own tests and its differential run) passed
+on the tagged commit, so tag a commit CI ran on (CI skips a commit that
+changes only submissions or results); and it refuses a checkout with any
+untracked or ignored file under `kits/` before building. It builds and tests
+`cb` on each target and, if the tag still names
 the commit it built, creates a GitHub Release
 with `cb-x86_64-unknown-linux-gnu`, `cb-aarch64-apple-darwin` and
 `SHA256SUMS`. An existing release is never overwritten. To verify a download,

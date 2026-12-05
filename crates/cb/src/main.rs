@@ -61,6 +61,9 @@ enum Command {
         /// Required for simple challenges
         #[arg(long)]
         family: Option<Family>,
+        /// Start from a kit instead of TODO stubs: rust (--family perf; a Rust
+        /// crate scored by instruction count) or uplc (--family resource; a UPLC
+        /// program scored by its Plutus fee). The kit's README says what to replace
         #[arg(long)]
         kit: Option<Kit>,
         #[arg(long, default_value = "challenges")]

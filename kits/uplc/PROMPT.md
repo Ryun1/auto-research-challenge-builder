@@ -104,5 +104,14 @@ lovelace to run plus 285 for its bytes. `λa b. a + b` (14 bytes) gets
 
 On mainnet an integer past ±2^262143 or a bytestring over 65,536 bytes
 passed to an arithmetic or bytestring builtin fails; the judge cannot check
-that at run time, but the Haskell differential, which runs the node's own
-evaluator in CI, can. Do not rely on it.
+that at run time. The Haskell differential, which runs the node's own
+evaluator, runs on the kit's fixed programs and probes in the builder's CI
+and, in a challenge, only if that challenge's own workflows run it: it never
+sees your program unless this challenge runs it on candidates. Keep inside
+those bounds yourself.
+
+The judge also caps its own memory at 4 GiB and is stopped by time limits.
+Its evaluator copies constructor values where the node shares them, so a
+program that is cheap on the budget can still run out of memory or time
+here; such a program is rejected (`memory-limit`, `judge-died` or a time
+limit), not retried.

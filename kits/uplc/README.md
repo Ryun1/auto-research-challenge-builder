@@ -14,8 +14,13 @@ their coding agent is handed `PROMPT.md`.
 The kit ships a toy: the program takes two Data integers and returns their
 sum. In `README.md`, `SUBMITTING.md`, `PROMPT.md`, `THREAT_MODEL.md` and
 `context.toml`, every paragraph a real challenge must rewrite ends with the
-marker KIT-TOY in square brackets; `cb preflight` (from `cb` 0.2.0) warns
-while any is left.
+marker KIT-TOY in square brackets; so do the toy's wrapper
+(`judge/wrapper/wrapper.uplc`), the toy's expected results in
+`judge/differential/run-ci.sh` and the toy's sample programs in
+`judge/differential/sample/`. `cb preflight` (from `cb` 0.2.0) goes by that
+marker alone: it lists every one of those files that still carries it, as a
+warning while the challenge's `status` is `draft` and as a failure once it
+is `open`.
 [KIT-TOY]
 
 ## Layout
@@ -44,7 +49,7 @@ while any is left.
 | `judge/harness/tests/toy.rs` | The toy's tests | the maker: replace |
 | `judge/harness/tests/time_limits.rs` | The time-limit measurements (ignored test) | never |
 | `judge/cost-model/` | `plutusv3-costs.json` and `mainnet.json` (the pinned mainnet cost model and prices), `SOURCE.md`, `NODE_LIMITS.md`, `check-koios.sh` | only to re-pin (below) |
-| `judge/differential/` | The Haskell differential: `uplc.pin`, `fetch-uplc.sh`, `run-ci.sh`, `toy-cases.json`, `programs/`, `probes/` | the maker: `toy-cases.json` and `programs/` |
+| `judge/differential/` | The Haskell differential: `uplc.pin`, `fetch-uplc.sh`, `run-ci.sh`, `report.pl`, `toy-cases.json`, `programs/`, `probes/`, `divergence/`, `divergence-probes.txt`, `sample/` | the maker: `toy-cases.json`, `programs/`, `sample/` and the toy's results in `run-ci.sh` |
 
 ## What to replace
 
@@ -68,6 +73,11 @@ while any is left.
      reject, caught by the judge's guarded twin run) never count as the
      expected error. A code is
      accepted only if the evaluator raises it exactly where the node fails.
+     `node-rejects` is never accepted even though the node does fail there:
+     a program that, on a case expecting an error, fails by slicing with a
+     start or length outside [−2^63, 2^63 − 1] fails that case here, where
+     the node would count the error. The judge is stricter than the node on
+     such a case, never laxer.
    - `TIME_LIMITS` (below) is also set here.
 2. `judge/harness/tests/toy.rs`: replace it with tests of your adapter.
 3. `judge/harness/Cargo.toml`: add the dependencies a case generator needs
@@ -88,8 +98,13 @@ while any is left.
    Make each with `cb work <slug>` and `cb patch <slug> --id <id> --summary
    "broken: …"` (see `SUBMITTING.md`), which write its `Challenge:` line, then
    move it from `submissions/<id>.patch` to `preflight/broken/<name>.patch`.
-7. `judge/differential/programs/` and `toy-cases.json`: the programs and
-   cases the Haskell differential runs in CI.
+7. `judge/differential/programs/`, `toy-cases.json` and `sample/`, and the
+   toy's expected results in `run-ci.sh` (all marked `[KIT-TOY]`): the
+   programs and cases the Haskell differential runs. The differential runs
+   on the kit's fixed programs and probes in the builder's CI
+   (`Ryun1/auto-research-challenge-builder`) and, in a challenge, only if
+   that challenge's own workflows run it. It never sees a submission unless
+   the challenge runs it on candidates: nothing in this kit does.
 8. The marked paragraphs in `THREAT_MODEL.md`, `SUBMITTING.md`,
    `PROMPT.md` and this file, and all of `context.toml`.
 9. `judge/wrapper/` and `wrapper_cases(seed)` in `iface.rs` (see "The
@@ -117,7 +132,10 @@ Every wrapped run must return unit, as a Plutus V3 validator must. A wrapper
 that is missing, refused, fails on a case or passes its time limit gives
 both `null` and `fidelity_wrapper_error` (`case <i>: …`, `cannot read
 judge/wrapper/wrapper.flat.hex`, …), and the score is unchanged: a candidate
-right on the workload that fails inside the wrapper still scores. The
+right on the workload that fails inside the wrapper still scores. Only the
+judge's memory cap (`memory-limit`) or its death (`judge-died`) during the
+wrapper's runs rejects the submission, as in any other phase: neither can
+leave the score standing. The
 contexts are the judge's own data, built from the seed with
 `uplc_kit::context::SpendContext` (a V3 `ScriptContext` for spending: the
 16-field `TxInfo`, the redeemer and `SpendingScript`); nothing in them comes
@@ -133,7 +151,7 @@ own_ref` → the redeemer there), the fee is 0 and the transaction id all
 zeros; the toy wrapper reads only the datum and the redeemer and walks
 nothing else, where a real validator would also read the inputs, outputs or
 signatories; and the transaction's size-based minimum fee (the protocol's
-`minFeeA` × size + `minFeeB`), is not counted.
+`minFeeA` × size + `minFeeB`) is not counted.
 
 The reference-script fee is priced on the two scripts' bytes together, as
 the ledger prices a transaction's reference scripts: if they pass the first
@@ -197,8 +215,9 @@ measurements behind them). A challenge whose honest cases are slower sets
 its own `case` and `per_case` in its adapter:
 `pub const TIME_LIMITS: TimeLimits = TimeLimits::DEFAULT;` in
 `judge/harness/src/iface.rs` (trusted code). `uplc-judge eval` always uses
-`TimeLimits::DEFAULT`, whatever the adapter sets: with raised limits, a case
-that verify and bench allow can still trip `eval`.
+`TimeLimits::DEFAULT`, whatever the adapter sets (it is a maker's tool and
+does not read the adapter): with raised limits, a case that verify and bench
+allow can still trip `eval`.
 
 ## Scoring
 
@@ -224,14 +243,35 @@ So `fee_ratio` is 1.2727253149616768 and `exec_fee_ratio`
 1.2837430163911534. [KIT-TOY]
 
 `fits_tx` reports whether the costliest case fits one transaction (at most
-10,000,000,000 cpu and 16,500,000 mem); it does not rank or refuse.
+10,000,000,000 cpu and 16,500,000 mem); it does not rank. When the
+reference's costliest case fits and the candidate's does not, `bench`
+rejects the candidate (`exceeds-tx-limits`, exit 1): a script no transaction
+can run is not a record. If the reference does not fit either, `fits_tx` is
+only reported.
 
 ## Entry points and their JSON
 
 Every entry point prints exactly one JSON object on stdout; diagnostics go to
 stderr. `verifier/run` and `bench/run` run from the challenge directory, read
 `candidate/program.flat.hex` (and `bench` `reference/program.flat.hex`) and
-`CB_SEED`.
+`CB_SEED`. They run the judge and wait for it: if it is killed by a signal
+(a stack overflow aborts it; the kernel can kill it), they print the
+candidate's failure with code `judge-died` and exit 1. Every judge binary
+also caps its live heap at 4 GiB; past the cap it prints the candidate's
+failure with code `memory-limit` and exits 1. See `THREAT_MODEL.md`,
+"Memory and death".
+
+Verify and bench name a case `<class>[i]`: the i-th case of that class in
+the adapter's order, counted from 0 (`salted[3]` is the fourth salted
+case). Where a case needs an id outside these messages, for example in a
+challenge's own tests or notes, the same case may be written `<class>.i`
+(`salted.3`); the two spellings name the same case.
+
+`cb` reads exit 1 as the candidate's failure: a verify that fails is
+`rejected`, and so is a bench that prints `{"error": …}` without
+`"infra": true` (with the error as the reason). Exit 2 with `"infra": true`,
+or a run that prints no JSON object, is `infra_failed`, which the promotion
+drain retries.
 
 | Entry point | Output |
 |---|---|
@@ -290,10 +330,33 @@ committed `Cargo.lock`) once per judge source hash into
 and copies `uplc-judge`, `verify`, `bench` and `wrapper-cases` (mode 755)
 into `judge/bin/`.
 The key is the first 16 hex characters of the sha256 of the sorted per-file
-sha256 list of `judge/` (relative paths, excluding `target/` and `bin/`), so
-the same judge in any directory hits the same cache entry. The build is
+sha256 list of `judge/` (relative paths, excluding `target/` and `bin/`)
+followed by one line `<uname -s> <uname -m>` (for example `Linux x86_64`),
+so the same judge on the same kind of machine hits the same cache entry in
+any directory, and a cache shared across operating systems or machines never
+hands one the other's binaries. In a git checkout that tracks `judge/`, the
+list holds only the files `git ls-files` lists, so an untracked or ignored
+file (`.DS_Store`, an editor's swap file, a `.pyc`) does not change the key;
+`git add` a new judge file before running `setup.sh` by hand. Anywhere else
+(a copy, `cb`'s scoring workspace) every file counts; a clean checkout and a
+copy of it get the same key. The build is
 `cargo fetch --locked` followed by `cargo build --locked --offline --release`:
-after the fetch, the build needs no network.
+after the fetch, the build needs no network. Before it, `setup.sh` checks
+that `rustc --version` and `cargo --version` are the version
+`judge/rust-toolchain.toml` pins (1.97.1), with or without rustup, and
+clears the variables that would change the build (`RUSTC`, `RUSTC_WRAPPER`,
+`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, every
+`CARGO_PROFILE_*`, and the like).
+
+The cache is trusted on its key alone: a file planted at
+`<cache>/<key>/bin/verify` is the judge from then on. In a challenge's
+scoring workflows, set `CB_UPLC_CACHE` to a directory under `$RUNNER_TEMP`
+and never restore it from `actions/cache`. `$RUNNER_TEMP` is emptied after
+every job, so each scoring job builds its own judge from the checked-out
+source; a cache restored from `actions/cache`, or one in a home directory
+that a self-hosted or shared runner keeps between jobs, can be written by
+any job that can write that cache, including one running a fork's pull
+request, and its key is computable from public sources.
 
 Measured on 2026-12-05 on an Apple M2 (8 cores, 16 GiB), macOS 26.6.2,
 `rustc 1.97.1 (8bab26f4f 2026-07-14)`, `/bin/bash` 3.2.57, with

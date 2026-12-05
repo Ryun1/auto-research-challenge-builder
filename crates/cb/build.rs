@@ -1,13 +1,19 @@
 //! Embeds every kit under `kits/` into the binary, so `cb new --kit <kit>` needs no
 //! source tree. Writes `$OUT_DIR/kits.rs`: one `KitFile` per file, sorted by path.
 //!
-//! Skipped (never embedded): directories named `target`, `judge/bin`, files named
-//! `.DS_Store`, and whatever the kit's own `.gitignore` lists. A symlink anywhere in a
-//! kit, a kit directory missing from or not listed in `KITS`, or an empty kit fails
-//! the build.
+//! In a git checkout of this repository, a kit is the files git tracks (`git ls-files`,
+//! so a `git add`ed file counts): any other file under `kits/` (untracked or ignored, a
+//! `.DS_Store`, an editor's swap file, a notes file) fails the build with its path,
+//! except inside a directory named `target` (build output, never embedded). Outside a
+//! git checkout (a crates.io-style tarball), the files on disk are embedded, skipping
+//! directories named `target`, `judge/bin`, files named `.DS_Store`, and whatever the
+//! kit's own `.gitignore` lists. Either way, a symlink anywhere in a kit, a kit directory
+//! missing from or not listed in `KITS`, or an empty kit fails the build.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Every directory under `kits/`, and nothing else (`challenge::KITS`, which a test
 /// keeps equal to what is embedded). Sorted.
@@ -81,9 +87,42 @@ fn read_gitignore(kit_dir: &Path, kit: &str) -> Vec<Ignore> {
     out
 }
 
+/// The files git tracks under `kits/` (paths relative to `kits/`), when `root` is the top
+/// of a git checkout; `None` outside one, or without git.
+fn tracked(root: &Path) -> Option<HashSet<String>> {
+    let git = |args: &[&str]| -> Option<Vec<u8>> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .ok()?;
+        out.status.success().then_some(out.stdout)
+    };
+    let top = String::from_utf8(git(&["rev-parse", "--show-toplevel"])?).ok()?;
+    let top = std::fs::canonicalize(top.trim_end_matches('\n')).ok()?;
+    // A tarball unpacked inside some other repository is not this checkout.
+    if top != std::fs::canonicalize(root).ok()? {
+        return None;
+    }
+    let list = git(&["ls-files", "-z", "--", "kits"])
+        .unwrap_or_else(|| fail(format!("git ls-files in {}", root.display())));
+    Some(
+        list.split(|&b| b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let p = String::from_utf8_lossy(p);
+                p.strip_prefix("kits/").unwrap_or(&p).to_string()
+            })
+            .collect(),
+    )
+}
+
 struct Walk<'a> {
     kit: &'a str,
     ignore: Vec<Ignore>,
+    /// In a git checkout: the tracked files under `kits/`, relative to `kits/`.
+    tracked: Option<&'a HashSet<String>>,
     /// (relative path, absolute path, executable)
     files: Vec<(String, PathBuf, bool)>,
     /// Paths for `cargo:rerun-if-changed`.
@@ -92,6 +131,10 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     fn skipped(&self, rel: &str, name: &str, is_dir: bool) -> bool {
+        if self.tracked.is_some() {
+            // Git decides; build output is the only thing allowed to sit untracked.
+            return is_dir && name == "target";
+        }
         (is_dir && (name == "target" || rel == "judge/bin"))
             || (!is_dir && name == ".DS_Store")
             || self.ignore.iter().any(|i| i.matches(rel, name, is_dir))
@@ -144,6 +187,16 @@ impl Walk<'_> {
                 }
             } else if kind.is_file() {
                 use std::os::unix::fs::PermissionsExt;
+                if let Some(tracked) = self.tracked {
+                    if !tracked.contains(&format!("{}/{child_rel}", self.kit)) {
+                        fail(format!(
+                            "kits/{}/{child_rel} is not tracked by git (untracked or ignored): \
+                             `git add` it or remove it; only build output in a `target` \
+                             directory may sit untracked under kits/",
+                            self.kit
+                        ));
+                    }
+                }
                 let executable = meta.permissions().mode() & 0o111 != 0;
                 own_files.push(path.clone());
                 self.files.push((child_rel, path, executable));
@@ -177,6 +230,10 @@ fn main() {
     }
     let kits_dir = std::fs::canonicalize(&kits_link)
         .unwrap_or_else(|e| fail(format!("{}: {e}", kits_link.display())));
+    let tracked = tracked(&manifest.join("../.."));
+    for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
 
     let mut names = Vec::new();
     for entry in std::fs::read_dir(&kits_dir)
@@ -228,6 +285,7 @@ fn main() {
         let mut walk = Walk {
             kit,
             ignore: read_gitignore(&dir, kit),
+            tracked: tracked.as_ref(),
             files: Vec::new(),
             watch: Vec::new(),
         };
@@ -266,7 +324,13 @@ fn main() {
     .unwrap();
     // kits/ itself is not watched: Cargo scans a directory recursively, which would
     // include every kit's build output. A new kit needs an edit to KITS above, which
-    // reruns this script.
+    // reruns this script. A directory that holds skipped build output is not watched
+    // either, only its files: a new file there (next to a `target`) does not rerun this
+    // script, and tests/kits.rs, which compares a scaffold with the files on disk, catches
+    // the stale embed. Git's index is not watched (every `git status` may rewrite it):
+    // untracking a file that is still on disk (`git rm --cached`) takes effect at the next
+    // change under kits/. A release checks out a clean tree, and release.yml refuses any
+    // untracked or ignored file under kits/ before building.
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out_dir.join("kits.rs"), out)
         .unwrap_or_else(|e| fail(format!("writing kits.rs: {e}")));

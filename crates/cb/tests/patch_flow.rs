@@ -85,8 +85,13 @@ impl Flow {
     /// The child's environment. `GITHUB_ACTIONS` changes what `cb gate` requires, and CI runs
     /// these tests with it set, so it is cleared here and set only where a test means it.
     fn env(&self, c: &mut Command) {
+        // A git hook or a caller's environment can set these; they would point the
+        // test's git commands at another repository.
         c.current_dir(&self.repo)
             .env_remove("GITHUB_ACTIONS")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE")
             .env("TMPDIR", self.tmp.join("tmp"))
             .env("GIT_CONFIG_GLOBAL", self.tmp.join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -398,6 +403,20 @@ fn patch_flow_from_work_to_record() {
     assert!(err.contains("candidates"), "{err}");
     let err = f.refused(&["site", "--out", &f.p("internal")]);
     assert!(err.contains("candidates"), "{err}");
+}
+
+/// `cb patch` computes tree ids against a temporary object database; it leaves nothing
+/// behind in `$TMPDIR`.
+#[test]
+fn patch_leaves_nothing_in_tmpdir() {
+    let _serial = serial();
+    let f = Flow::new();
+    f.make_patch("alice-first", "40\n", "lower");
+    let left: Vec<_> = std::fs::read_dir(f.tmp.join("tmp"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "left in TMPDIR: {left:?}");
 }
 
 #[test]

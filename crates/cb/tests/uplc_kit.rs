@@ -65,11 +65,15 @@ impl Flow {
     }
 
     /// The child's environment. `GITHUB_ACTIONS` changes what `cb gate` requires, and CI runs
-    /// these tests with it set, so it is cleared. Every child shares one judge cache, so the
+    /// these tests with it set, so it is cleared; so are the variables that would point git at
+    /// another repository (a git hook sets them). Every child shares one judge cache, so the
     /// judge is built once per target dir, not once per run.
     fn env(&self, c: &mut Command) {
         c.current_dir(&self.repo)
             .env_remove("GITHUB_ACTIONS")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE")
             .env(
                 "CB_UPLC_CACHE",
                 Path::new(env!("CARGO_TARGET_TMPDIR")).join("uplc-judge-cache"),
@@ -196,15 +200,28 @@ fn uplc_kit_scaffold_preflight_and_submission() {
     let pf_dir = f.p("pf");
     let o = f.run(&["preflight", SLUG, "--out", &pf_dir]);
     let pf_path = format!("{pf_dir}/{SLUG}.json");
-    let pf = f.file_json(&pf_path);
+    // A crash writes no report: show how cb exited before reading one.
+    let pf: Value = match std::fs::read_to_string(&pf_path)
+        .map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+    {
+        Ok(pf) => pf,
+        Err(e) => panic!(
+            "cb preflight ({}) left no readable report at {pf_path}: {e}\n{}{}",
+            o.status,
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        ),
+    };
     if let Some(setup) = pf["checks"]
         .as_array()
         .and_then(|c| c.iter().find(|c| c["name"] == "setup"))
     {
         panic!(
-            "setup.sh could not build the judge. It runs `cargo fetch --locked` for the kit's \
-             judge/Cargo.lock, which needs crates.io or a cargo registry that already holds \
-             every crate (warm ~/.cargo/registry): {setup}"
+            "the scaffold's setup.sh failed: {setup}\nIts detail says which step. A \
+             `cargo fetch --locked` failure needs crates.io, or a cargo registry that already \
+             holds every crate of the kit's judge/Cargo.lock (warm ~/.cargo/registry); a \
+             toolchain failure needs rustup or Rust at judge/rust-toolchain.toml's version."
         );
     }
     assert!(

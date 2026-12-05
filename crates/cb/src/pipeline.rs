@@ -632,6 +632,11 @@ pub fn score(
         return Ok(out);
     }
     let s = run_in(sandbox, &env, &ws, &spec.commands.score, seed);
+    if let Some(e) = preflight::bench_error(&s) {
+        out["status"] = "rejected".into();
+        out["reason"] = format!("bench: {e}").into();
+        return Ok(out);
+    }
     let Some(m) = metrics(&s) else {
         out["status"] = "infra_failed".into();
         out["reason"] = format!("score produced no metrics: {}", s.detail).into();
@@ -1407,6 +1412,67 @@ pub(crate) mod tests {
         assert_eq!(e["status"], "promoted", "{e}");
         assert!(e["reason"].as_str().unwrap().contains("same samples"));
         assert_eq!(e["runs"][0]["paired"]["ratio"], json!(1.2));
+    }
+
+    /// A bench that prints `{"error": …}` without `"infra": true` blames the
+    /// candidate: `rejected`, a verdict the drain does not retry. Only the
+    /// judge's infra flag, or no JSON at all, is the infrastructure's.
+    #[test]
+    fn a_failed_bench_is_a_rejection() {
+        let dir = repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let bench = |body: &str| {
+            std::fs::write(
+                root.join("toy/bench/run"),
+                format!("#!/usr/bin/env bash\n{body}\n"),
+            )
+            .unwrap()
+        };
+        let run = || score(&root, "toy", Source::AsIs, false, None).unwrap();
+
+        bench(r#"printf '%s\n' '{"error": "time limit\nexceeded at workload[3]"}'; exit 1"#);
+        let r = [run(), run()];
+        assert_eq!(r[0]["status"], "rejected", "{}", r[0]);
+        assert_eq!(
+            r[0]["reason"], "bench: time limit exceeded at workload[3]",
+            "one line"
+        );
+        let at = Attempt {
+            stage: "promotion",
+            commit: "c1",
+            by: "alice",
+            model: "",
+            at: "t1",
+            submission: None,
+            meta: None,
+        };
+        assert_eq!(record(&root, "toy", &r, &at).unwrap()["status"], "rejected");
+
+        // Bounded like verify's detail.
+        bench(&format!(
+            "printf '%s\\n' '{{\"error\": \"{}\"}}'; exit 1",
+            "x".repeat(5000)
+        ));
+        let r = run();
+        assert_eq!(r["status"], "rejected", "{r}");
+        assert_eq!(
+            r["reason"].as_str().unwrap().chars().count(),
+            "bench: ".len() + 2000
+        );
+
+        // The judge's own infrastructure flag, and no JSON object at all, stay
+        // infrastructure failures.
+        bench(r#"printf '%s\n' '{"error": "reference failed", "infra": true}'; exit 2"#);
+        assert_eq!(run()["status"], "infra_failed");
+        bench("echo boom; exit 1");
+        assert_eq!(run()["status"], "infra_failed");
+        bench("exit 137");
+        assert_eq!(run()["status"], "infra_failed");
+
+        // A bench that prints metrics scores as before.
+        bench(r#"echo '{"metrics": {"value": 50}}'"#);
+        assert_eq!(run()["status"], "valid");
     }
 
     #[test]

@@ -98,6 +98,15 @@ returns a value is evaluated a second time with the node's argument checks
 added (`node-rejects` if one fails); that second run counts in the same
 wall-time limits, never in the budget. [KIT-TOY]
 
+The judge also caps its own memory at 4 GiB (`memory-limit`), and a judge
+killed while it runs your program, for example by a stack overflow, fails
+the submission too (`judge-died`). Its evaluator copies constructor values
+where the node shares them, so a program that is cheap on the budget can
+still hit either limit here; such a submission is rejected, not retried. A
+program whose costliest workload case does not fit one transaction
+(10,000,000,000 cpu and 16,500,000 mem) is rejected when the reference's
+fits (`exceeds-tx-limits`).
+
 Running out of budget, an evaluator panic, `overflow` and `node-rejects` (a
 call the node would reject) never count as an expected error.
 `THREAT_MODEL.md`, "Known divergences from the node", lists the inputs where

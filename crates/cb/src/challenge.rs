@@ -571,7 +571,6 @@ pub fn scaffold(
                 .collect::<Result<_, String>>()?
         }
     };
-    let shipped = |rel: &str| files.iter().any(|(p, _, _)| *p == rel);
     let spec = match files.iter().find(|(p, _, _)| *p == "challenge.toml") {
         Some((_, bytes, _)) => {
             let kit = kit.unwrap_or_default();
@@ -598,6 +597,22 @@ pub fn scaffold(
             Some(spec)
         }
     };
+    write_scaffold(root, slug, family, kit, &files, spec.as_deref())
+}
+
+/// A kit's (or the generic) files as `scaffold` writes them.
+type ScaffoldFiles<'a> = [(&'a str, std::borrow::Cow<'a, [u8]>, bool)];
+
+/// Creates `root/slug` and writes the scaffold into it. If any write fails, the directory
+/// this call created is removed, so a retry does not meet a half-written challenge.
+fn write_scaffold(
+    root: &Path,
+    slug: &str,
+    family: &str,
+    kit: Option<&str>,
+    files: &ScaffoldFiles,
+    spec: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let dir = root.join(slug);
     // create_dir, not create_dir_all: it fails if anything (even a symlink) is there.
@@ -608,6 +623,24 @@ pub fn scaffold(
         }
         Err(e) => return Err(format!("{}: {e}", dir.display())),
     }
+    match fill_scaffold(&dir, slug, family, kit, files, spec) {
+        Ok(()) => Ok(dir),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err(e)
+        }
+    }
+}
+
+fn fill_scaffold(
+    dir: &Path,
+    slug: &str,
+    family: &str,
+    kit: Option<&str>,
+    files: &ScaffoldFiles,
+    spec: Option<&str>,
+) -> Result<(), String> {
+    let shipped = |rel: &str| files.iter().any(|(p, _, _)| *p == rel);
     let write = |rel: &str, body: &[u8], exec: bool| -> Result<(), String> {
         use std::io::Write;
         let path = dir.join(rel);
@@ -626,10 +659,10 @@ pub fn scaffold(
         }
         Ok(())
     };
-    for (rel, bytes, exec) in &files {
+    for (rel, bytes, exec) in files {
         write(rel, bytes, *exec)?;
     }
-    if let Some(spec) = &spec {
+    if let Some(spec) = spec {
         write("challenge.toml", spec.as_bytes(), false)?;
     }
     for (rel, body) in [
@@ -646,7 +679,7 @@ pub fn scaffold(
         write("KIT_VERSION", version.as_bytes(), false)?;
     }
     if kit.is_some() {
-        return Ok(dir); // the kit ships setup, build, verifier, bench, baseline, broken
+        return Ok(()); // the kit ships setup, build, verifier, bench, baseline, broken
     }
     write(
         "setup.sh",
@@ -688,7 +721,7 @@ pub fn scaffold(
             false,
         )?;
     }
-    Ok(dir)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -737,6 +770,24 @@ mod tests {
             Spec::load(&kit).unwrap().challenge.kit.as_deref(),
             Some("rust")
         );
+    }
+
+    /// A write that fails part-way leaves no half-written challenge behind.
+    #[test]
+    fn a_failed_scaffold_removes_its_directory() {
+        let root = tmp("half");
+        let twice: Vec<(&str, std::borrow::Cow<[u8]>, bool)> = vec![
+            ("challenge.toml", b"x".as_slice().into(), false),
+            ("README.md", b"a".as_slice().into(), false),
+            ("README.md", b"b".as_slice().into(), false),
+        ];
+        let e = write_scaffold(&root, "half", "perf", Some("rust"), &twice, None).unwrap_err();
+        assert!(e.contains("README.md"), "{e}");
+        assert!(!root.join("half").exists());
+        // A directory that was already there is not this call's to remove.
+        std::fs::create_dir_all(root.join("kept/inside")).unwrap();
+        assert!(write_scaffold(&root, "kept", "perf", None, &[], None).is_err());
+        assert!(root.join("kept/inside").exists());
     }
 
     #[test]

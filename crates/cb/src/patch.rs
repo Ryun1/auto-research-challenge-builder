@@ -546,34 +546,36 @@ fn files(dir: &Path) -> Result<Vec<(String, u64)>, String> {
     Ok(acc)
 }
 
-/// An empty bare SHA-1 repository, made once per process under the scratch root, used only as
-/// the object database `tree_id` hashes against (nothing is ever written to it). Naming it
-/// with `--git-dir` means an enclosing repository, SHA-256 or not, cannot change the ids.
-fn object_db() -> Result<PathBuf, String> {
-    use std::sync::Mutex;
-    static DB: Mutex<Option<PathBuf>> = Mutex::new(None);
-    let mut db = DB.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(dir) = db.as_ref() {
-        return Ok(dir.clone());
+/// An empty bare SHA-1 repository under the scratch root, used only as the object database
+/// `tree_id` hashes against (nothing is ever written to it). Naming it with `--git-dir` means
+/// an enclosing repository, SHA-256 or not, cannot change the ids. Removed when dropped, so no
+/// command leaves one behind in `$TMPDIR`.
+struct ObjectDb(PathBuf);
+
+impl Drop for ObjectDb {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn object_db() -> Result<ObjectDb, String> {
     let dir = crate::paths::scratch("objdb");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dir = std::path::absolute(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let db = ObjectDb(dir);
     let out = std::process::Command::new("git")
         .args(["init", "--bare", "-q", "--object-format=sha1"])
-        .arg(&dir)
-        .current_dir(&dir)
+        .arg(&db.0)
+        .current_dir(&db.0)
         .output()
         .map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
-        let _ = std::fs::remove_dir_all(&dir);
         return Err(format!(
             "git init --bare: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    *db = Some(dir.clone());
-    Ok(dir)
+    Ok(db)
 }
 
 /// Runs `git --git-dir <db> args` in `db` with `input` on stdin.
@@ -614,6 +616,7 @@ fn git_stdin(db: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> 
 pub fn tree_id(dir: &Path) -> Result<String, String> {
     let files = files(dir)?;
     let db = object_db()?;
+    let db = &db.0;
     if let Some((p, _)) = files.iter().find(|(p, _)| p.contains('\n')) {
         return Err(format!("`{}`: a newline in a file name", p.escape_debug()));
     }
@@ -628,7 +631,7 @@ pub fn tree_id(dir: &Path) -> Result<String, String> {
             .ok_or_else(|| format!("{}: not a usable directory name", dir.display()))?;
         let paths: String = files.iter().map(|(p, _)| format!("{abs}/{p}\n")).collect();
         let out = git_stdin(
-            &db,
+            db,
             &["hash-object", "--no-filters", "--stdin-paths"],
             paths.as_bytes(),
         )?;
@@ -647,7 +650,7 @@ pub fn tree_id(dir: &Path) -> Result<String, String> {
         .zip(&files)
         .map(|(b, (p, _))| format!("{b} {p}\n"))
         .collect();
-    let id = git_stdin(&db, &["hash-object", "--stdin"], listing.as_bytes())?;
+    let id = git_stdin(db, &["hash-object", "--stdin"], listing.as_bytes())?;
     Ok(String::from_utf8_lossy(&id).trim().to_string())
 }
 

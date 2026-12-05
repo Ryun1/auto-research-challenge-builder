@@ -29,7 +29,12 @@ Changes from the original plan, with the reasons:
   ends `infra_failed` is first scored once more from scratch (new pool, new
   seed), so one infrastructure failure doesn't revert a merge. A verify the
   judge blames on the infrastructure (`"infra": true`, e.g. the reference
-  misbehaving) is `infra_failed`, not `rejected`.
+  misbehaving) is `infra_failed`, not `rejected`. A score command that
+  prints a JSON object with `error` and without `"infra": true` blames the
+  candidate: `rejected`, with the error (one line, at most 2,000 characters)
+  as the reason. A score with `"infra": true`, or with no JSON object or no
+  metrics, stays `infra_failed`. So a participant cannot turn a failing
+  submission into infrastructure failures that are retried.
 - **PR-stage attempts are recorded** (`stage: "pr"`), so `results.jsonl` keeps
   the denominator even for PRs that are never merged.
 
