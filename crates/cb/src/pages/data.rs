@@ -483,18 +483,32 @@ pub(crate) fn ada_cost(c: &Value) -> Option<(f64, f64)> {
     cost_of(c).filter(|_| c["cost"]["unit"] == "lovelace")
 }
 
-/// Lovelace as ada, to three decimals (`184714.0` is `0.185 ₳`); below half a thousandth of
-/// an ada, to three significant figures (`123.0` is `0.000123 ₳`), and below one lovelace
-/// `< 0.000001 ₳`, so a cost above zero never reads `0.000 ₳`.
+/// The challenge's name: `display.name` when it is not blank, else its slug.
+pub(crate) fn display_name(c: &Value) -> &str {
+    [&c["display"]["name"], &c["slug"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|n| !n.trim().is_empty())
+        .unwrap_or("")
+}
+
+/// Lovelace as ada. Three decimals (`184714.0` is `0.185 ₳`) unless that rounds a cost above
+/// zero to `0.000`; then three significant figures, counted after rounding (`123.0` is
+/// `0.000123 ₳`, `99.996` is `0.000100 ₳`); and below one lovelace, `< 0.000001 ₳`. So a
+/// cost above zero never reads `0.000 ₳`. (`cost_of` only gives costs above zero; zero or
+/// less reads with three decimals.)
 pub(crate) fn ada(lovelace: f64) -> String {
     let v = lovelace / 1e6;
-    if v >= 0.0005 || v.is_nan() || v <= 0.0 {
-        format!("{v:.3} ₳")
+    let three = format!("{v:.3}");
+    if three != "0.000" || v.is_nan() || v <= 0.0 {
+        format!("{three} ₳")
     } else if lovelace < 1.0 {
         "< 0.000001 ₳".into()
     } else {
-        // 3 significant figures: v is in [1e-6, 5e-4), so 6 to 8 decimals.
-        let d = (2 - v.log10().floor() as i32).clamp(3, 8) as usize;
+        // v rounded to 3 significant figures, which fixes the decimals: v is in
+        // [1e-6, 5e-4], so 6 to 8 of them.
+        let r: f64 = format!("{v:.2e}").parse().unwrap_or(v);
+        let d = (2 - r.log10().floor() as i32).clamp(3, 8) as usize;
         format!("{v:.d$} ₳")
     }
 }
@@ -1246,6 +1260,16 @@ mod tests {
         assert_eq!(ada(12.0), "0.0000120 ₳");
         assert_eq!(ada(1.0), "0.00000100 ₳");
         assert_eq!(ada(0.4), "< 0.000001 ₳");
+        assert_eq!(ada(99.996), "0.000100 ₳");
+        assert_eq!(ada(499.9999), "0.000500 ₳");
+        assert_eq!(
+            display_name(&json!({"slug": "s", "display": {"name": " "}})),
+            "s"
+        );
+        assert_eq!(
+            display_name(&json!({"slug": "s", "display": {"name": "N"}})),
+            "N"
+        );
         // Only lovelace reads as ada.
         let mut other = c.clone();
         other["cost"]["unit"] = json!("cycles");

@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::art;
 use super::config::SiteConfig;
-use super::data::{ada, ada_cost};
+use super::data::{ada, ada_cost, display_name};
 use super::html::{
     a, a_attrs, caption, el, stack_cell, stack_col, stack_row, stack_table, text, untrusted,
     untrusted_plain, Href, Html,
@@ -35,10 +35,8 @@ const STEPS: [(&str, &str); 5] = [
         "Score it locally",
         "Run the real judge on your machine before you send anything.",
     ),
-    (
-        "Open a PR",
-        "CI scores it again, in public, on fresh inputs.",
-    ),
+    // `strip` adds " on fresh inputs" when every open challenge salts its inputs.
+    ("Open a PR", "CI scores it again, in public."),
     (
         "♛ Take the crown",
         "Beat the record by its margin on fresh runs on main and it's yours.",
@@ -114,13 +112,6 @@ fn standing(c: &Value) -> Option<f64> {
     finite(&c["record"]["value"]).or_else(|| finite(&c["baseline"]["value"]))
 }
 
-/// The challenge's name: `display.name`, else its slug.
-fn name_of(c: &Value) -> &str {
-    Some(str_of(&c["display"]["name"]))
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or_else(|| str_of(&c["slug"]))
-}
-
 /// The terminal: `cb score <slug>` on the first open challenge, with its record's value and
 /// cost (the baseline's when no one holds a record), in a window titled `~/<repo name>`
 /// (`~` for a private repository). Site text and numbers only.
@@ -175,7 +166,14 @@ fn hero(open: &[&Value], cfg: &SiteConfig) -> Html {
         [one] => one["page"]
             .as_str()
             .and_then(|p| Href::internal(p, 0))
-            .map(|h| (h, "See the open challenge")),
+            .map(|h| {
+                let label = if one["state"] == "open" {
+                    "See the open challenge"
+                } else {
+                    "See the challenge"
+                };
+                (h, label)
+            }),
         _ => Some((Href::fragment("challenges"), "See the challenges")),
     };
     if let Some((href, label)) = see {
@@ -198,9 +196,21 @@ fn hero(open: &[&Value], cfg: &SiteConfig) -> Html {
     )
 }
 
-/// The five steps, numbered `01`…`05`, the last in the crown's colour.
-fn strip() -> Html {
+/// The five steps, numbered `01`…`05`, the last in the crown's colour. "Open a PR" says
+/// "on fresh inputs" only when there is an open (or pending) challenge that is not research
+/// and every such challenge salts its inputs (`judging.salted_inputs` not false).
+fn strip(open: &[&Value]) -> Html {
+    let scored: Vec<&&Value> = open.iter().filter(|c| c["type"] != "research").collect();
+    let fresh = !scored.is_empty()
+        && scored
+            .iter()
+            .all(|c| c["judging"]["salted_inputs"] != false);
     let items = STEPS.iter().enumerate().map(|(i, (title, line))| {
+        let line = if *title == "Open a PR" && fresh {
+            line.replace("in public.", "in public, on fresh inputs.")
+        } else {
+            line.to_string()
+        };
         let body = Html::concat([
             el(
                 "span",
@@ -208,7 +218,7 @@ fn strip() -> Html {
                 text(&format!("{:02}", i + 1)),
             ),
             el("b", &[], text(title)),
-            el("span", &[], text(line)),
+            el("span", &[], text(&line)),
         ]);
         if i + 1 == STEPS.len() {
             el("li", &[("class", "last")], body)
@@ -243,7 +253,7 @@ fn challenge_row(c: &Value) -> Html {
     let mut who = a_attrs(
         href.as_ref(),
         &[("class", "name")],
-        untrusted_plain(name_of(c)),
+        untrusted_plain(display_name(c)),
     );
     who.push(text(" "));
     who.push(match state {
@@ -370,7 +380,7 @@ fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
             untrusted(slug)
         } else {
             let href = c["page"].as_str().and_then(|p| Href::internal(p, 0));
-            a(href.as_ref(), untrusted_plain(name_of(c)))
+            a(href.as_ref(), untrusted_plain(display_name(c)))
         };
         let who = match r["by"].as_str().filter(|b| !b.trim().is_empty()) {
             Some(b) => el("b", &[], untrusted(b)),
@@ -454,7 +464,7 @@ pub(crate) fn hub(data: &Value, cfg: &SiteConfig) -> Html {
         .collect();
 
     let mut main = hero(&open, cfg);
-    main.push(strip());
+    main.push(strip(&open));
     let table = if challenges.is_empty() && upcoming.is_empty() {
         el(
             "p",
@@ -707,6 +717,35 @@ mod tests {
         );
     }
 
+    /// "on fresh inputs" is said only when every open challenge that is scored salts its
+    /// inputs; a research challenge does not change it.
+    #[test]
+    fn a_hub_with_fixed_inputs_claims_no_fresh_inputs() {
+        let cfg = SiteConfig::default();
+        let salted =
+            |slug: &str, s: bool| ch(slug, "open", json!({"judging": {"salted_inputs": s}}));
+        let research = ch("r", "open", json!({"type": "research"}));
+        let fresh = "CI scores it again, in public, on fresh inputs.";
+        let plain = "CI scores it again, in public.</span>";
+        let h = render(
+            &json!({"challenges": [salted("a", true), research.clone()]}),
+            &cfg,
+        );
+        assert!(h.contains(fresh), "{h}");
+        let h = render(
+            &json!({"challenges": [salted("a", true), salted("b", false)]}),
+            &cfg,
+        );
+        assert!(!h.contains("fresh inputs") && h.contains(plain), "{h}");
+        // No salting recorded: not false, so salted (the default).
+        assert!(render(&json!({"challenges": [ch("a", "open", json!({}))]}), &cfg).contains(fresh));
+        // Nothing scored is open: no claim.
+        for d in [json!({"challenges": [research]}), json!({})] {
+            let h = render(&d, &cfg);
+            assert!(!h.contains("fresh inputs") && h.contains(plain), "{h}");
+        }
+    }
+
     #[test]
     fn a_hub_with_nothing_open() {
         let root = crate::paths::scratch("hub-empty").join("challenges");
@@ -786,6 +825,15 @@ mod tests {
             "{h}"
         );
         assert!(row(&h, ">N pend<").contains("<span class=\"pill\">Opening</span>"));
+        // Only a pending challenge: its page, not called open.
+        let hp = render(
+            &json!({"challenges": [ch("p", "pending", json!({}))]}),
+            &cfg,
+        );
+        assert!(
+            hp.contains("<a href=\"p/index.html\" class=\"button outline\">See the challenge</a>"),
+            "{hp}"
+        );
         // A record with no holder: no crown, no "no one yet" (the record stands).
         let nh = row(&h, ">N noholder<");
         assert!(!nh.contains('♛') && !nh.contains(NO_ONE_YET), "{nh}");

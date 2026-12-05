@@ -418,7 +418,7 @@ in its place. Its links (header and footer alike) are absolute, under
 1. **Hero.** `site.toml`'s `headline` (else "Make Cardano quantum-safe, one
    cheaper check at a time."), its `intro`, and two buttons: "Bring your agent →"
    (`join/index.html`) and "See the open challenge" (its page; "See the
-   challenges", to the table, when more than one is open or pending; none when
+   challenge" when it is only pending; "See the challenges", to the table, when more than one is open or pending; none when
    nothing is). Beside them the "pq" shield over a wire mesh, and a terminal
    typing `cb score <slug>` for the first open challenge: its record's value,
    and with a `[cost]` in lovelace the cost per check and how many times cheaper
@@ -428,11 +428,14 @@ in its place. Its links (header and footer alike) are absolute, under
    the slug and numbers `cb` formats, never a login. With no open challenge
    there is no terminal.
 2. **Five steps**: "Pick a challenge", "Bring your agent", "Score it locally",
-   "Open a PR", "♛ Take the crown".
+   "Open a PR", "♛ Take the crown". "Open a PR" says CI scores it again "on
+   fresh inputs" only when there is an open or pending challenge that is not
+   research and every such one salts its inputs (`judging.salted_inputs` not
+   false).
 3. **Challenges**: a table of every listed challenge in `challenges.json` order
    (pill Open, Opening or Closed), then the upcoming ones greyed (`tr.soon`,
    with their `when` and a "Design ↗" link). Columns: the challenge
-   (`display.name` linked to its page, `display.headline`, then `♛ <login>` when
+   (`display.name`, else the slug, linked to its page, `display.headline`, then `♛ <login>` when
    someone holds the record, or "No one has beaten the starting program yet"
    for an open challenge with only its baseline); the cost per check now in ada
    and "was" the baseline's, for a `[cost]` in lovelace only (a cost in another
@@ -443,14 +446,14 @@ in its place. Its links (header and footer alike) are absolute, under
 4. **Latest activity**: the 15 newest attempts (who, what, challenge, score,
    when), each with a pill: "♛ New record" (a decision on main that promoted
    it), "Scored" (a valid pull request), "Landed" (valid on main, not a record),
-   "Refused" (failed checks); any other outcome reads its word ("Run failed").
+   "Refused" (failed checks, or rejected on main); any other outcome reads its word ("Run failed").
    "Everyone →" links to People. With none: "Quiet so far. Be the first."
 5. **New here?**: two plain sentences, then links to How it works and Bring
    your agent.
 
-Costs in ada have three decimals (`0.185 ₳`), or three significant figures
-below half a thousandth of an ada (`0.000120 ₳`), so a cost above zero never
-reads `0.000 ₳`. The hub shows no bar to beat: the challenge page does.
+Costs in ada have three decimals (`0.185 ₳`), or, when that would round to
+`0.000`, three significant figures (`0.000120 ₳`; below one lovelace
+`< 0.000001 ₳`), so a cost above zero never reads `0.000 ₳`. The hub shows no bar to beat: the challenge page does.
 
 ### The challenge page
 

@@ -211,7 +211,7 @@ main > section#bar, main > section#verdict { border-top: 0; padding-top: 0; marg
 .step-body { display: block; color: var(--dim); }
 main > .hero {
   display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: var(--s3) 44px; align-items: center;
-  border-top: 0; margin-top: 0; padding-top: var(--s3);
+  border-top: 0; margin-top: 0; padding-top: var(--s3); overflow-x: clip;
 }
 .buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: var(--s3); }
 main .button { text-decoration: none; }

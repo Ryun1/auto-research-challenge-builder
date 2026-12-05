@@ -109,7 +109,7 @@ pub(crate) fn menu_items(data: &Value, cfg: &SiteConfig, depth: usize) -> Vec<Me
             // No page to link (none written, or not a path): left out, never shown as upcoming.
             let href = c["page"].as_str().and_then(|p| Href::internal(p, depth))?;
             let d = &c["display"];
-            let name = d["name"].as_str().or(c["slug"].as_str()).unwrap_or("");
+            let name = super::data::display_name(c);
             let cost = super::data::ada_cost(c).map(|(now, _)| super::data::ada(now));
             Some(MenuItem {
                 name: name.to_string(),
