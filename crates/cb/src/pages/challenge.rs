@@ -635,6 +635,9 @@ fn enter_section(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
         let code = el("code", &[("id", "enter-cmds")], text(&commands.join("\n")));
         body.push(el("pre", &[("class", "cmds"), ("tabindex", "0")], code));
         body.push(copy_button("enter-cmds", "Copy commands"));
+        if let Some(note) = brief::builds_on_note(c) {
+            body.push(el("p", &[("class", "builds-on-note")], code_text(&note)));
+        }
     }
     if let Some(steps) = steps_list(c) {
         body.push(steps);
@@ -671,40 +674,70 @@ fn enter_section(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
     section("enter", "Enter", body)
 }
 
-/// A reason as the old page showed it: a long measured float (`1.0963363298988489`) reads as
-/// `1.0963` (digits, `.`, five or more digits; as `tidy()` in the old `app.js`).
+/// A long measured float to 6 significant figures (`1.0211453723953268` → `1.02115`).
+fn six_figures(v: f64) -> String {
+    if v == 0.0 || !v.is_finite() {
+        return format!("{v}");
+    }
+    let mag = v.abs().log10().floor() as i64;
+    let decimals = (5 - mag).clamp(0, 17) as usize;
+    format!("{v:.decimals$}")
+}
+
+/// A reason with each long measured float cut to 6 significant figures (when that is
+/// shorter than what was written), as the old page's `tidy()` shortened them. If that would make two
+/// different numbers in the reason read the same (`0.000123 beats 0.000131`, a ratio just
+/// under its bar), the reason is kept exactly as it was.
 fn tidy(s: &str) -> String {
     let b = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
+    // (start, end, value as written, text to show)
+    let mut nums: Vec<(usize, usize, f64, String)> = Vec::new();
     let mut i = 0;
     while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
         let start = i;
         while i < b.len() && b[i].is_ascii_digit() {
             i += 1;
         }
-        let int_end = i;
-        if int_end > start && i < b.len() && b[i] == b'.' {
-            let mut j = i + 1;
-            while j < b.len() && b[j].is_ascii_digit() {
-                j += 1;
-            }
-            if j - i > 5 {
-                if let Ok(v) = s[start..j].parse::<f64>() {
-                    out.push_str(&format!("{v:.4}"));
-                    i = j;
-                    continue;
-                }
+        let mut end = i;
+        if i + 1 < b.len() && b[i] == b'.' && b[i + 1].is_ascii_digit() {
+            end = i + 1;
+            while end < b.len() && b[end].is_ascii_digit() {
+                end += 1;
             }
         }
-        if int_end > start {
-            out.push_str(&s[start..int_end]);
+        i = end;
+        // Digits and '.' are ASCII: these slices never split a character.
+        let written = &s[start..end];
+        let Ok(v) = written.parse::<f64>() else {
             continue;
-        }
-        // One character (never splits one: digits and '.' are ASCII).
-        let ch = s[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
+        };
+        // Shortened only when the six figures are shorter than what was written.
+        let six = six_figures(v);
+        let shown = if written.contains('.') && six.len() < written.len() {
+            six
+        } else {
+            written.to_string()
+        };
+        nums.push((start, end, v, shown));
     }
+    let reads = |t: &str| t.parse::<f64>().ok();
+    for (x, y) in nums.iter().flat_map(|x| nums.iter().map(move |y| (x, y))) {
+        if x.2 != y.2 && reads(&x.3) == reads(&y.3) {
+            return s.to_string();
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut at = 0;
+    for (start, end, _, shown) in &nums {
+        out.push_str(&s[at..*start]);
+        out.push_str(shown);
+        at = *end;
+    }
+    out.push_str(&s[at..]);
     out
 }
 
@@ -795,7 +828,7 @@ const PATCH_JUDGING: [&str; 6] = [
     "The gate checks the pull request adds one patch file and nothing else.",
     "CI applies it to the frozen baseline and scores it once: a claim.",
     "A patch that verifies is landed on main; one that fails stays open for another push.",
-    "On main, two independent runs with fresh seeds score it against the current record.",
+    FRESH_SEEDS,
     "It becomes the record only if both runs clear the bar.",
     "A patch rejected on main is removed.",
 ];
@@ -804,13 +837,20 @@ const INPLACE_JUDGING: [&str; 6] = [
     "The gate checks the pull request changes only the challenge's editable files.",
     "CI scores it once: a claim.",
     "A maintainer merges it.",
-    "On main, two independent runs with fresh seeds score it against the current record.",
+    FRESH_SEEDS,
     "It becomes the record only if both runs clear the bar.",
     "A change that does not become the record is reverted.",
 ];
 
+/// The step that runs twice on main; inputs that are not salted have no seeds to draw.
+const FRESH_SEEDS: &str =
+    "On main, two independent runs with fresh seeds score it against the current record.";
+const FIXED_INPUTS: &str =
+    "On main, two independent runs score it against the current record, on the same fixed inputs.";
+
 /// The gate's rules, one line each: patch mode from `docs/pipeline.md` "Gate rules", in
-/// place from the in-place gate (editable paths, file kinds, size cap). Code in backticks.
+/// place from its diagram ("which challenge; diff + full head tree (modes, symlinks,
+/// gitlinks, size cap, Rust token policy)") and `pipeline::gate_checks`. Code in backticks.
 fn gate_rules(c: &Value) -> Vec<String> {
     let slug = str_of(&c["slug"]);
     let bytes = |k: &str| {
@@ -830,9 +870,12 @@ fn gate_rules(c: &Value) -> Vec<String> {
         ]
     } else {
         vec![
-            "The pull request changes only the challenge's editable files.".into(),
-            "No symlinks or submodules: regular files only.".into(),
-            format!("The challenge's tree is at most {}.", bytes("max_bytes")),
+            format!("Every changed path is under one challenge, `challenges/{slug}/`."),
+            "The challenge is open.".into(),
+            "Only the challenge's editable paths change.".into(),
+            "Nothing in the editable tree is a symlink or a gitlink, and every path is canonical.".into(),
+            format!("The editable tree is at most {}.", bytes("max_bytes")),
+            "A Rust challenge's source passes its token policy; a Haskell challenge's, its source policy.".into(),
         ]
     }
 }
@@ -849,7 +892,18 @@ fn judging_section(c: &Value) -> Html {
     let mut body = el(
         "ol",
         &[("class", "judging-steps")],
-        Html::concat(steps.iter().map(|s| el("li", &[], text(s)))),
+        Html::concat(steps.iter().map(|&s| {
+            let fixed = c["judging"]["salted_inputs"] == false;
+            el(
+                "li",
+                &[],
+                text(if s == FRESH_SEEDS && fixed {
+                    FIXED_INPUTS
+                } else {
+                    s
+                }),
+            )
+        })),
     );
     body.push(el(
         "h3",
@@ -1687,6 +1741,12 @@ mod tests {
             "{p}"
         );
         assert!(!p.contains("never checked"));
+        // How to declare Builds-on, right under the commands.
+        assert!(
+            p.contains("<p class=\"builds-on-note\">To build on a landed submission, start with <code>cb work aiken-lms --from &lt;id&gt;</code>")
+                && p.contains("Or declare it on the patch line: <code>cb patch aiken-lms … --builds-on &lt;id&gt;</code>."),
+            "{p}"
+        );
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
     }
 
@@ -1803,17 +1863,45 @@ mod tests {
     }
 
     #[test]
-    fn long_floats_in_a_reason_read_as_four_decimals() {
+    fn long_floats_in_a_reason_keep_six_figures_and_their_order() {
         assert_eq!(
             tidy("candidate/record = 1.0211453723953268 on the same samples (bar 0.01)"),
-            "candidate/record = 1.0211 on the same samples (bar 0.01)"
+            "candidate/record = 1.02115 on the same samples (bar 0.01)"
         );
         assert_eq!(
-            tidy("claims 1.596178 vs 12.34567; é—≥ 3.1415"),
-            "claims 1.5962 vs 12.3457; é—≥ 3.1415"
+            tidy("claims 1.596178373815663 vs record 1.5677011091813022; promotion decides"),
+            "claims 1.59618 vs record 1.56770; promotion decides"
         );
+        // Small values and near-ties never read as equal: the reason is kept as written.
+        for r in [
+            "0.000123 beats 0.000131 by >= 0.01",
+            "0.000123456789 beats 0.000123457001 by >= 0",
+            "candidate/record = 1.000499999 on the same samples (bar 1.0005)",
+            "1.00049 vs a bar of 1.0005",
+        ] {
+            assert_eq!(tidy(r), r);
+        }
+        // Equal numbers may stay equal; short numbers are left alone.
+        assert_eq!(
+            tidy("1.23456789 = 1.23456789; 3.14"),
+            "1.23457 = 1.23457; 3.14"
+        );
+        assert_eq!(tidy("12345678.123456789 and 0"), "12345678 and 0");
         assert_eq!(tidy(""), "");
-        assert_eq!(tidy("1.23456."), "1.2346.");
+        assert_eq!(tidy("1.234567."), "1.23457.");
+        // Hostile text: no panic, no split character, nothing but the floats change.
+        for r in [
+            "é1.2345678—≥",
+            "\u{202E}9.99999999\u{202C}",
+            ".......",
+            "1.",
+            "1.é",
+            &"9".repeat(400),
+        ] {
+            let t = tidy(r);
+            assert!(t.chars().count() <= r.chars().count() + 1, "{r:?} → {t:?}");
+        }
+        assert_eq!(tidy("é1.2345678—≥"), "é1.23457—≥");
     }
 
     /// Closed: the sentence and nothing else. Pending: commands and a note. In place: steps
@@ -1873,10 +1961,21 @@ mod tests {
             "{s}"
         );
         assert!(
-            s.contains("The challenge&#39;s tree is at most 64 bytes.")
+            s.contains("The editable tree is at most 64 bytes.")
+                && s.contains("<li>Every changed path is under one challenge, <code>challenges/z/</code>.</li>")
+                && s.contains("is a symlink or a gitlink")
                 && !s.contains("Large jumps"),
             "{s}"
         );
+        // Fixed inputs: two independent runs, no seeds claimed; no builds-on note in place.
+        assert!(
+            s.contains("two independent runs score it against the current record, on the same fixed inputs.")
+                && !s.contains("fresh seeds")
+                && !s.contains("builds-on-note"),
+            "{s}"
+        );
+        c["judging"]["salted_inputs"] = true.into();
+        assert!(render(&c).contains("two independent runs with fresh seeds"));
         assert!(
             !s.contains("id=\"not-checked\"") && !s.contains("id=\"why\""),
             "{s}"

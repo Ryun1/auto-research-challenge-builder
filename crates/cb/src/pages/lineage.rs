@@ -41,6 +41,22 @@ pub(super) fn verdict_badge(v: &str) -> Html {
     el("span", &[("class", &format!("out out-{class}"))], body)
 }
 
+/// Whether a patch item's value was measured on main: one of its entries (`attempts`, indexes
+/// into the challenge's attempts) is a decision on main with a value. Otherwise the value is
+/// its PR-stage claim (`data::patches` falls back to it).
+fn measured_on_main(c: &Value, item: &Value) -> bool {
+    item["attempts"].as_array().is_some_and(|idx| {
+        idx.iter().filter_map(Value::as_u64).any(|i| {
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| c["attempts"].get(i))
+                .is_some_and(|a| {
+                    a["stage"] == "promotion" && a["value"].as_f64().is_some_and(f64::is_finite)
+                })
+        })
+    })
+}
+
 struct Node<'a> {
     id: &'a str,
     /// The declared parent; None when there is no string.
@@ -70,6 +86,9 @@ fn line(c: &Value, n: &Node, depth: usize, show_parent: bool) -> Html {
             &[("class", "num")],
             text(&num::minus(&num::value_text(c, value))),
         ));
+        if !measured_on_main(c, n.item) {
+            h.push(text(" (claim)"));
+        }
     }
     if show_parent {
         h.push(text(" · builds on "));
@@ -260,6 +279,28 @@ mod tests {
         max
     }
 
+    /// A value measured on main is shown as it is; one that is only a PR claim says so.
+    #[test]
+    fn a_value_not_measured_on_main_is_marked_a_claim() {
+        let c = json!({"slug": "t", "direction": "maximise", "metric": "m", "baseline": {"value": 1.0},
+            "attempts": [
+                {"stage": "pr", "status": "valid_claim_better", "value": 1.36},
+                {"stage": "promotion", "status": "promoted", "value": 1.34},
+                {"stage": "promotion", "status": "rejected", "value": null},
+                {"stage": "pr", "status": "valid_claim_better", "value": 1.4}],
+            "patches": [
+                {"id": "a-1", "builds_on": "baseline", "verdict": "record", "value": 1.34, "attempts": [3, 1]},
+                {"id": "b-1", "builds_on": "a-1", "verdict": "deciding", "value": 1.36, "attempts": [0]},
+                {"id": "e-1", "builds_on": "a-1", "verdict": "rejected", "value": 1.4, "attempts": [2, 3]},
+                {"id": "z-1", "builds_on": "a-1", "verdict": "deciding", "value": 1.5, "attempts": [99, -1, "x"]}]});
+        let h = lineage(&c, 1).unwrap();
+        let h = h.as_str();
+        assert!(h.contains(">1.3400</span><ul"), "{h}");
+        for v in ["1.3600", "1.4000", "1.5000"] {
+            assert!(h.contains(&format!(">{v}</span> (claim)")), "{v}: {h}");
+        }
+    }
+
     #[test]
     fn none_without_patches() {
         assert!(lineage(&json!({}), 1).is_none());
@@ -278,7 +319,7 @@ mod tests {
         let at = |s: &str| h.find(s).unwrap();
         assert!(at("a-1") < at("c-1") && at("c-1") < at("b-1"), "{h}");
         assert!(h.contains("href=\"../t/s/c-1.html\""));
-        assert!(h.contains("Valid, not a record") && h.contains(">1.5<"));
+        assert!(h.contains("Valid, not a record") && h.contains(">1.5</span> (claim)"));
         assert!(!h.contains("not in this record") && !h.contains("loop"));
     }
 

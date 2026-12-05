@@ -86,6 +86,19 @@ pub(crate) fn enter_commands(c: &Value, cfg: &SiteConfig) -> Vec<String> {
     out
 }
 
+/// Patch mode: how to declare Builds-on, said under the commands (page and agent brief). Code
+/// is in backticks. `cb work --from` takes the id of a patch landed in the checkout
+/// (`workdir::work` refuses any other) and records it in `work/<slug>.from`, which `cb patch`
+/// declares unless `--builds-on` is given.
+pub(crate) fn builds_on_note(c: &Value) -> Option<String> {
+    let slug = str_of(&c["slug"]);
+    (c["submission_mode"] == "patch").then(|| {
+        format!(
+            "To build on a landed submission, start with `cb work {slug} --from <id>`, where `<id>` names a patch landed in `challenges/{slug}/submissions/`; `cb patch` then declares it. Or declare it on the patch line: `cb patch {slug} … --builds-on <id>`."
+        )
+    })
+}
+
 /// `Record: <value> by <login> (patch id `<id>`)`, with `(see the page)` for a login or id
 /// that does not pass its check. The id is participant-chosen, so it is printed as code and
 /// introduced as an identifier, never as words of a sentence. In-place records have no id.
@@ -225,6 +238,9 @@ pub(crate) fn challenge_brief(c: &Value, cfg: &SiteConfig, base_url: &str) -> St
             b += &format!("{l}\n");
         }
         b += "```\n";
+        if let Some(note) = builds_on_note(c) {
+            b += &format!("\n{note}\n");
+        }
     } else if !steps.is_empty() {
         for (i, s) in steps.iter().enumerate() {
             b += &format!("{}. {s}\n", i + 1);
@@ -424,7 +440,9 @@ mod tests {
         crate::pages::write(&repo.join("challenges"), &out, &[], "t", "https://x/").unwrap();
         let b = std::fs::read_to_string(out.join("aiken-lms/agent.md")).unwrap();
         assert!(
-            b.contains("cb patch aiken-lms --id") && b.contains("## Limits"),
+            b.contains("cb patch aiken-lms --id")
+                && b.contains("```\n\nTo build on a landed submission, start with `cb work aiken-lms --from <id>`")
+                && b.contains("## Limits"),
             "{b}"
         );
         assert!(b.ends_with("## Prompt\n\nThis challenge has no prompt: follow Enter above and the challenge page.\n"), "{b}");
@@ -483,6 +501,31 @@ mod tests {
                 panic!("{line:?} does not parse: {e}");
             }
         }
+        // The builds-on note's two forms parse too: `cb work … --from <id>` as written, and
+        // the patch line with `--builds-on <id>` added.
+        let note = builds_on_note(&c).unwrap();
+        let work_from = note
+            .split('`')
+            .find(|p| p.starts_with("cb work "))
+            .unwrap()
+            .replace("<id>", "alice-unrolled");
+        assert_eq!(work_from, "cb work aiken-lms --from alice-unrolled");
+        assert!(
+            note.contains("`cb patch aiken-lms … --builds-on <id>`"),
+            "{note}"
+        );
+        let patch_line = lines.iter().find(|l| l.starts_with("cb patch ")).unwrap();
+        for line in [
+            work_from,
+            format!("{patch_line} --builds-on <id>")
+                .replace("<your-login>-<name>", "bob-next")
+                .replace("<id>", "alice-unrolled"),
+        ] {
+            if let Err(e) = crate::Cli::try_parse_from(shell_words(&line)) {
+                panic!("{line:?} does not parse: {e}");
+            }
+        }
+        assert!(builds_on_note(&json!({"slug": "x", "submission_mode": "inplace"})).is_none());
         // A made-up flag or subcommand is refused, so the check above means something.
         for bad in ["cb patch x --id a-b --summary s --nope", "cb submit x"] {
             assert!(
