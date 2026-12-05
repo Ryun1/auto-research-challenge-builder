@@ -122,10 +122,17 @@ main, .site-footer { max-width: 1168px; margin-inline: auto; padding-inline: 24p
 }
 .brand { font-weight: 700; color: var(--ink); white-space: nowrap; }
 .brand:hover { text-decoration: none; }
+/* The wordmark as the brand: two or three lines of block art, small enough for the bar */
+.brandart { display: block; font: 7px/1 var(--mono); white-space: pre; letter-spacing: 0; color: var(--ink); }
+.brand-art:hover .brandart { color: var(--accent); }
 .top { display: flex; align-items: center; gap: 22px; flex: 1; font-size: 15px; }
 .top > a, .menu > summary { color: var(--dim); }
 .top > a:hover, .menu > summary:hover { color: var(--ink); text-decoration: none; }
 .site-header button { width: auto; height: 34px; color: var(--dim); font-weight: 500; }
+/* The theme button: one icon, the mode it is in (system until the script says) */
+.site-header button.theme { width: 34px; padding: 0; display: inline-grid; place-items: center; }
+.theme .ti { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; display: none; }
+.theme:not([data-theme=light]):not([data-theme=dark]) .ti-system, .theme[data-theme=light] .ti-light, .theme[data-theme=dark] .ti-dark { display: block; }
 
 /* The Challenges menu: <details>, so it opens with keyboard and touch and no script */
 .menu { position: relative; margin: 0; }
@@ -274,7 +281,10 @@ td time { white-space: nowrap; }
 .table-wrap table { margin: 0; }
 
 /* Challenge page: the hero, where it stands, room left in a transaction, records */
-.crumb { font-size: 14px; color: var(--dim); }
+.crumb { font-size: 14px; color: var(--dim); margin-top: 0; }
+/* A page with a breadcrumb starts close under the header: the crumb is the gap */
+main:has(.crumb) { padding-top: var(--s3); }
+main > .hero:has(.crumb) { padding-top: 0; }
 .eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .params { font: 13px var(--mono); color: var(--dim); }
 .diagram .term { margin-top: 0; }
@@ -303,7 +313,7 @@ details.more > summary { cursor: pointer; color: var(--accent); margin: var(--s1
 .board { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: var(--s3) var(--s4); align-self: center; display: flex; flex-direction: column; justify-content: center; }
 .big { margin: 0; line-height: 1; }
 .big-n { font: 700 clamp(3.25rem, 8vw, 5.25rem)/1 var(--sans); font-stretch: 85%; letter-spacing: -.02em; color: var(--good); font-variant-numeric: tabular-nums; }
-.big-u { font: 650 var(--t2) var(--sans); color: var(--ink); }
+.big-u { font: 650 var(--t2) var(--sans); color: var(--ink); white-space: nowrap; }
 .big-label { display: block; margin-top: var(--s1); font: 400 var(--t0) var(--sans); color: var(--dim); }
 .big-sub { margin: var(--s1) 0 0; font: 15px var(--mono); color: var(--dim); }
 .board .stats { margin: var(--s3) 0 0; gap: var(--s2) var(--s4); }
@@ -345,6 +355,8 @@ img.av { width: 24px; height: 24px; border-radius: 50%; vertical-align: -6px; ma
 .rec-line { fill: none; stroke: var(--good); stroke-width: 2.5; stroke-linejoin: round; }
 .bar-line { stroke: var(--bar); stroke-dasharray: 5 5; }
 .chart .bar-line text { fill: var(--bar); font-weight: 650; }
+.goal-line { stroke: var(--dim); stroke-dasharray: 2 4; }
+.chart .goal-line text { fill: var(--dim); stroke: none; }
 .chart .rec-label { fill: var(--ink); }
 .chart .rec-now { fill: var(--good); font-weight: 650; }
 .pts .pt-rec { fill: var(--good); }

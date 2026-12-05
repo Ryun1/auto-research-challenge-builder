@@ -135,12 +135,15 @@ fn hero_term(c: &Value, cfg: &SiteConfig) -> Html {
         ));
     }
     if let Some((now, was)) = ada_cost(c) {
-        lines.push(("", format!("  cost     {} per check", ada(now))));
         let crown = if holder(c).is_some() { "  ♛" } else { "" };
-        lines.push((
-            "acc",
-            format!("  ratio    {} cheaper{crown}", times(was / now)),
-        ));
+        lines.push(("acc", format!("  cost     {} per check{crown}", ada(now))));
+        // The cost at the start only once a record has moved it.
+        if has_record(c) {
+            lines.push((
+                "",
+                format!("  was      {} · {} cheaper", ada(was), times(was / now)),
+            ));
+        }
     }
     art::term(&dir, &lines, true)
 }
@@ -566,11 +569,17 @@ mod tests {
             "{lms}"
         );
         assert!(!lms.contains(NO_ONE_YET));
-        // The terminal scores the record: its value, cost and ratio, with the crown.
+        // The terminal scores the record: its value, its cost with the crown, then the cost at the start and the ratio.
         assert!(main.contains("<span class=\"ln ln1\">$ cb score aiken-lms\n</span>"));
         assert!(main.contains("✓ score    3.4817\n"), "{main}");
-        assert!(main.contains("  cost     0.185 ₳ per check\n"));
-        assert!(main.contains("<span class=\"ln ln5 acc\">  ratio    3.48× cheaper  ♛\n</span>"));
+        assert!(
+            main.contains("<span class=\"ln ln4 acc\">  cost     0.185 ₳ per check  ♛\n</span>"),
+            "{main}"
+        );
+        assert!(
+            main.contains("  was      0.643 ₳ · 3.48× cheaper\n"),
+            "{main}"
+        );
         assert!(main.contains("<span>~/cardano-pq-challenges</span>"));
     }
 
@@ -600,7 +609,11 @@ mod tests {
             "{toy}"
         );
         // The terminal scores the baseline.
-        assert!(h.contains("✓ score    1.0000\n") && h.contains("ratio    1.00× cheaper\n"));
+        assert!(
+            h.contains("✓ score    1.0000\n")
+                && h.contains("  cost     ")
+                && !h.contains("was      ")
+        );
         for bad in ["NaN", "inf", "undefined"] {
             assert!(!h.contains(bad), "{bad}");
         }

@@ -432,9 +432,9 @@ in its place. Its links (header and footer alike) are absolute, under
    challenge" when it is only pending; "See the challenges", to the table, when more than one is open or pending; none when
    nothing is). Beside them the "pq" shield over a wire mesh, and a terminal
    typing `cb score <slug>` for the first open challenge that is not research: its record's value,
-   and with a `[cost]` in lovelace the cost per check and how many times cheaper
-   that is than the baseline, with `♛` when someone holds the record; the
-   baseline's value and cost when no one does. The terminal is titled
+   and with a `[cost]` in lovelace the cost per check (highlighted, with `♛`
+   when someone holds the record), then the baseline's cost and how many times
+   cheaper that is; the baseline's value and cost when no one does. The terminal is titled
    `~/<repo name>` (`~` for a private repository) and holds only site text,
    the slug and numbers `cb` formats, never a login. With no open challenge
    but research there is no terminal.
@@ -482,9 +482,8 @@ order:
    `display.plain` paragraphs (the README's summary without them); two buttons,
    "Enter this challenge →" (`#enter`; "See the records" when closed) and "How
    it works". Beside them, **`#stands`**, the board: one big figure (with a
-   record and a `[cost]` in lovelace, how many times cheaper one check is than
-   at the start, "3.48× cheaper", and "0.643 ₳ → 0.185 ₳ per signature check"
-   under it; with only the baseline, what one check costs and "No one has
+   record and a `[cost]` in lovelace, what one check costs now, "0.185 ₳ per
+   signature check", and "was 0.643 ₳ · 3.48× cheaper" under it; with only the baseline, what one check costs and "No one has
    beaten the starting program yet."; without a `[cost]`, the score with the
    metric's label and its gain on the baseline), then Record holder (avatar,
    `♛ <login>` and since when; "No one yet" with only the baseline) and To take
@@ -506,7 +505,7 @@ order:
    a legend.
 4. **`#records`**: every promoted entry, newest first: who (avatar, `♛` on the
    holder) and "with <model>", what they changed (the summary), the result
-   (with a `[cost]`, "3.48× cheaper", then the cost per check and the score;
+   (with a `[cost]`, the cost per check, then how many times cheaper and the score;
    else the score), when, and links to the submission's page ("See the
    changes", `<slug>/s/<key>.html`), the pull request (public repository only),
    and the raw patch (`diffs/<slug>/<key>.patch`) when the row has no page. The first five show; the rest are in a `<details>` "Show all N
@@ -600,7 +599,6 @@ The generated prompt is `context.toml`'s `agent_prompt` when set, else:
 
 ```
 Join the <slug> challenge on <site title>: <display title>.
-My GitHub login is <your-github-login>.
 
 In a new folder, run:
   gh repo fork <repo> --clone
