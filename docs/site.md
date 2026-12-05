@@ -1035,8 +1035,8 @@ What only the scripts add:
 - on the join page, a "Show the prompt for" `select#joinpick` (with its
   `<label for>`) of the patch-mode challenges, the cards that carry a prompt:
   every other patch-mode card gets the `hidden` class, the first is shown at
-  load (or the one the address's `#join-<slug>` names), and the list's links
-  to a patch-mode card pick it. In-place and research cards, which have no
+  load (or the one the address's `#join-<slug>` names, also on back and
+  forward), and the list's links to a patch-mode card pick it. In-place and research cards, which have no
   prompt to switch, and the upcoming list always show;
 - on a research challenge, the trade-off map, the direction tree, the
   submission panel and its diff view. Without scripts, that page says what only

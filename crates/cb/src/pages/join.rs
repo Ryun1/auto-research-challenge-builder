@@ -137,6 +137,8 @@ fn card(c: &Value, cfg: &SiteConfig) -> Html {
         }
     }
     let id = format!("join-{slug}");
+    // Exactly "joincard": enhance.js's picker sets the whole class ("joincard" or
+    // "joincard hidden"), so another class here would be lost.
     el("article", &[("class", "joincard"), ("id", &id)], body)
 }
 
@@ -238,6 +240,13 @@ mod tests {
             "{page}"
         );
         assert!(!page.contains("c-closed"));
+        // Every card's class is exactly "joincard": enhance.js sets the whole class.
+        assert_eq!(
+            page.matches("<article ").count(),
+            page.matches("<article class=\"joincard\" id=\"join-")
+                .count(),
+            "{page}"
+        );
         // Patch mode: the prompt in a pre.code, with the copy button that targets it.
         assert!(page.contains(
             "<pre class=\"code\" id=\"prompt-b-patch\" tabindex=\"0\">Join the Cardano post-quantum challenges challenge b-patch: title b-patch.\n"

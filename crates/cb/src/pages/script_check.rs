@@ -175,6 +175,14 @@ pub(crate) const FORBIDDEN: &[(&str, &str)] = &[
     ("setInterval", "a timer (use setTimeout(function …))"),
     ("setAttributeNS", "sets an attribute outside attr()"),
     ("removeAttributeNode", "edits attributes outside attr()"),
+    (
+        "removeAttributeNS",
+        "removes an attribute outside the pinned removeAttribute",
+    ),
+    (
+        "toggleAttribute",
+        "adds or removes an attribute outside attr() and the pinned removeAttribute",
+    ),
     ("setAttributeNode", "sets an attribute outside attr()"),
     (
         "getAttributeNode",
@@ -1637,6 +1645,8 @@ mod tests {
             ("a.setAttribute(\"onclick\", s);", R_PIN),
             ("a.setAttribute(k, s);", R_PIN),
             ("a.setAttributeNS(null, k, s);", R_WORD),
+            ("x.removeAttributeNS(null, \"onclick\");", R_WORD),
+            ("x.toggleAttribute(\"hidden\");", R_WORD),
             // elements outside el()/svg()
             ("document.createElement(\"script\").textContent = data;", R_PIN),
             ("document.createElement(\"iframe\");", R_PIN),

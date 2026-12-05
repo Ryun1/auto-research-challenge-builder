@@ -223,6 +223,8 @@
       var slug = c.getAttribute("id").slice(5);
       add(pick, attr(el("option", null, h && h.textContent ? h.textContent : slug), "value", slug));
     });
+    // join.rs writes each card's class as exactly "joincard" (its test pins it), so the
+    // whole class is set here
     function show(slug) {
       cards.forEach(function (c) {
         if (c.getAttribute("id") === "join-" + slug) attr(c, "class", "joincard");
@@ -238,6 +240,11 @@
       return null;
     }
     pick.addEventListener("change", function () { show(pick.value); });
+    // back and forward: a hash naming one of these cards shows it again
+    window.addEventListener("hashchange", function () {
+      var s = named(location.hash);
+      if (s !== null) show(s);
+    });
     // the list's links to these cards pick the card they name
     each(document.querySelectorAll(".joinlist a"), function (a) {
       a.addEventListener("click", function () {
