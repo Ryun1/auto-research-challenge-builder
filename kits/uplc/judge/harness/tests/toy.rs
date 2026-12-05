@@ -576,3 +576,30 @@ fn labels_count_within_each_class_in_one_pass() {
         assert_eq!(l, &harness::label(&cases, i));
     }
 }
+
+// The template's toy files (Task 8). The patches name the slug in
+// challenge.toml: `@SLUG@` in the kit, the challenge's own once `cb new`
+// has substituted it, so this test passes in both.
+#[test]
+fn the_shipped_files_are_the_toy() {
+    let kit = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let read = |p: &str| std::fs::read_to_string(format!("{kit}/{p}")).unwrap();
+    assert_eq!(read("baseline/program.flat.hex"), format!("{BASE}\n"));
+    assert_eq!(read("reference/program.flat.hex"), format!("{BASE}\n"));
+    let spec = read("challenge.toml");
+    let slug = spec
+        .lines()
+        .find_map(|l| l.trim_start().strip_prefix("slug"))
+        .and_then(|rest| rest.split('"').nth(1))
+        .expect("challenge.toml names a slug");
+    for (name, plus) in [
+        ("off-by-one", OBO),
+        ("partial", PARTIAL),
+        ("constant", CONSTANT),
+    ] {
+        let p = read(&format!("preflight/broken/{name}.patch"));
+        let head = format!("Challenge: {slug}\nBuilds-on: baseline\nSummary: broken: ");
+        assert!(p.starts_with(&head), "{name}");
+        assert!(p.contains(&format!("\n-{BASE}\n+{plus}\n")), "{name}");
+    }
+}
