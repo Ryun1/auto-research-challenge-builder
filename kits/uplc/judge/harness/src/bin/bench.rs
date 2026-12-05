@@ -12,8 +12,8 @@
 //!   refused, wrong or past a time limit, a judge fault).
 
 use harness::{
-    bench_watched, iface, labels, quiet_panics, read_program_file, seed_from_env, Failure,
-    FileError, CANDIDATE, REFERENCE,
+    bench_phase_limits, bench_watched, iface, labels, quiet_panics, read_program_file,
+    seed_from_env, Failure, FileError, CANDIDATE, REFERENCE,
 };
 use serde_json::{json, Value};
 use std::panic::{self, AssertUnwindSafe};
@@ -54,9 +54,9 @@ fn run() -> (u8, Value) {
     let n = workload.len();
     let labels = labels(&workload);
     let progress = Progress::new();
-    let limits = watchdog::limits_for_this_build(iface::TIME_LIMITS.for_cases(2 * n));
-    // The reference runs cases 0..n, then the candidate n..2n: the run
-    // evaluates 2n cases.
+    let limits = watchdog::limits_for_this_build(bench_phase_limits(&workload));
+    // The reference runs cases 0..n in the first phase, then the candidate
+    // n..2n in a second phase with its own limits (see `bench_watched`).
     let watched = watchdog::watch(progress.clone(), limits, move |trip| match trip.case {
         Some(i) if i >= n => match labels.get(i - n) {
             Some(l) => (1, json!({"error": format!("time limit exceeded at {l}")})),

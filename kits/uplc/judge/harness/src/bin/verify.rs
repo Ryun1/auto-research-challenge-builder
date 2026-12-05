@@ -12,7 +12,8 @@
 //!   node limit, a time limit before the first case, a judge fault).
 
 use harness::{
-    iface, labels, quiet_panics, read_program_file, seed_from_env, FileError, CANDIDATE,
+    iface, labels, quiet_panics, read_program_file, seed_from_env, verify_limits, FileError,
+    CANDIDATE,
 };
 use serde_json::{json, Value};
 use std::panic::{self, AssertUnwindSafe};
@@ -51,7 +52,7 @@ fn run() -> (u8, Value) {
     let cases = iface::verify_cases(seed);
     let labels = labels(&cases);
     let progress = Progress::new();
-    let limits = watchdog::limits_for_this_build(iface::TIME_LIMITS.for_cases(cases.len()));
+    let limits = watchdog::limits_for_this_build(verify_limits(&cases));
     let watched = watchdog::watch(progress.clone(), limits, move |trip| {
         match trip.case.and_then(|i| labels.get(i)) {
             Some(l) => (

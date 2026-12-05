@@ -79,9 +79,11 @@ struct State {
     /// Added to every index `begin` is given (a caller running several sets
     /// of cases numbers them as one sequence).
     base: usize,
+    /// When the current phase began and its limits (`None`: not watched).
+    phase: Option<(Instant, Limits)>,
     /// The case running and when it began.
     running: Option<(usize, Instant)>,
-    /// The last case that began.
+    /// The last case that began in this phase.
     last: Option<usize>,
 }
 
@@ -95,9 +97,15 @@ impl Progress {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// From now on, `begin(i)` records case `base + i`.
-    pub fn set_base(&self, base: usize) {
-        self.state().base = base;
+    /// A new phase begins at `started`, with its own `limits`: its total
+    /// counts from `started`, and `begin(i)` records case `base + i`. No
+    /// case of the new phase has begun yet.
+    pub fn new_phase(&self, base: usize, limits: Limits, started: Instant) {
+        let mut s = self.state();
+        s.base = base;
+        s.phase = Some((started, limits));
+        s.running = None;
+        s.last = None;
     }
 
     /// Case `i` (plus the base) begins now.
@@ -113,20 +121,25 @@ impl Progress {
         self.state().running = None;
     }
 
-    /// Whether a limit has tripped at `now`, for a run that started at `started`.
-    pub fn tripped(&self, started: Instant, limits: Limits, now: Instant) -> Option<Trip> {
+    /// Whether a limit of the current phase has tripped at `now`. A zero
+    /// limit has always tripped.
+    pub fn tripped(&self, now: Instant) -> Option<Trip> {
         let s = self.state();
+        let (started, limits) = s.phase?;
+        let over = |since: Instant, limit: Duration| {
+            limit.is_zero() || now.saturating_duration_since(since) > limit
+        };
         if let Some((i, since)) = s.running {
-            if now.saturating_duration_since(since) > limits.case {
+            if over(since, limits.case) {
                 return Some(Trip { case: Some(i) });
             }
         }
-        (now.saturating_duration_since(started) > limits.total).then_some(Trip { case: s.last })
+        over(started, limits.total).then_some(Trip { case: s.last })
     }
 }
 
-/// A limit tripped while `case` was running, or was the last to begin
-/// (`None`: before any case began).
+/// A limit tripped while `case` was running, or was the last to begin in
+/// the phase (`None`: before any case of the phase began).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Trip {
     pub case: Option<usize>,
@@ -146,24 +159,26 @@ pub fn emit_and_exit(code: u8, v: &Value) -> ! {
     std::process::exit(code.into())
 }
 
-/// Starts the watchdog: from now, the whole run may take `limits.total`, and
-/// each case `limits.case` from its `Progress::begin`. When either trips,
-/// `on_trip` builds the exit code and object, and `emit_and_exit` prints it.
-/// Err when its thread cannot start: the caller must not run unwatched.
+/// Starts the watchdog on a first phase that begins now with `limits` (a
+/// caller with several phases starts the next with `Progress::new_phase`).
+/// It looks at once, then every 20 ms: when the phase's total or a case's
+/// limit trips, `on_trip` builds the exit code and object, and
+/// `emit_and_exit` prints it. Err when its thread cannot start: the caller
+/// must not run unwatched.
 pub fn watch(
     progress: Arc<Progress>,
     limits: Limits,
     on_trip: impl FnOnce(Trip) -> (u8, Value) + Send + 'static,
 ) -> Result<(), String> {
-    let started = Instant::now();
+    progress.new_phase(0, limits, Instant::now());
     std::thread::Builder::new()
         .name("watchdog".into())
         .spawn(move || loop {
-            std::thread::sleep(POLL);
-            if let Some(trip) = progress.tripped(started, limits, Instant::now()) {
+            if let Some(trip) = progress.tripped(Instant::now()) {
                 let (code, v) = on_trip(trip);
                 emit_and_exit(code, &v);
             }
+            std::thread::sleep(POLL);
         })
         .map(|_| ())
         .map_err(|e| format!("the judge could not start its watchdog: {e}"))
@@ -199,37 +214,44 @@ mod tests {
     };
 
     #[test]
-    fn a_case_or_the_whole_run_over_its_limit_trips() {
+    fn a_case_or_the_whole_phase_over_its_limit_trips() {
         let p = Progress::new();
+        let s = |n: u64| Duration::from_secs(n);
+        // Not watched yet: nothing trips.
+        assert_eq!(p.tripped(Instant::now() + s(1_000)), None);
         let t0 = Instant::now();
-        assert_eq!(p.tripped(t0, L, t0 + Duration::from_secs(50)), None);
+        p.new_phase(0, L, t0);
+        assert_eq!(p.tripped(t0 + s(50)), None);
         // Over the total before any case: no case to name.
-        assert_eq!(
-            p.tripped(t0, L, t0 + Duration::from_secs(101)),
-            Some(Trip { case: None })
-        );
+        assert_eq!(p.tripped(t0 + s(101)), Some(Trip { case: None }));
         // Taken just before the case begins: `since + 10 s` is within its limit.
         let since = Instant::now();
         p.begin(3);
-        assert_eq!(p.tripped(t0, L, since + Duration::from_secs(10)), None);
-        assert_eq!(
-            p.tripped(t0, L, since + Duration::from_secs(11)),
-            Some(Trip { case: Some(3) })
-        );
+        assert_eq!(p.tripped(since + s(10)), None);
+        assert_eq!(p.tripped(since + s(11)), Some(Trip { case: Some(3) }));
         // A case that ended does not trip; the total still names the last one.
         p.end();
-        assert_eq!(p.tripped(t0, L, since + Duration::from_secs(11)), None);
-        assert_eq!(
-            p.tripped(t0, L, t0 + Duration::from_secs(101)),
-            Some(Trip { case: Some(3) })
-        );
-        // A base numbers a second set of cases after the first.
-        p.set_base(64);
+        assert_eq!(p.tripped(since + s(11)), None);
+        assert_eq!(p.tripped(t0 + s(101)), Some(Trip { case: Some(3) }));
+        // A second phase: its own total from its own start, its own numbering,
+        // and no case of it has begun yet.
+        let t1 = t0 + s(90);
+        p.new_phase(64, L, t1);
+        assert_eq!(p.tripped(t0 + s(150)), None);
+        assert_eq!(p.tripped(t1 + s(101)), Some(Trip { case: None }));
         p.begin(2);
         assert_eq!(
-            p.tripped(t0, L, Instant::now() + Duration::from_secs(11)),
+            p.tripped(Instant::now() + s(11)),
             Some(Trip { case: Some(66) })
         );
+        // A zero limit has always tripped.
+        let zero = Limits {
+            case: s(10),
+            total: Duration::ZERO,
+        };
+        let t2 = Instant::now();
+        p.new_phase(0, zero, t2);
+        assert_eq!(p.tripped(t2), Some(Trip { case: None }));
     }
 
     #[test]
@@ -239,10 +261,16 @@ mod tests {
         const { assert!(TOTAL_WALL_PER_CASE.as_millis() >= 4 * 198) };
         let t = TimeLimits::DEFAULT;
         let secs = |n| t.for_cases(n).total.as_secs_f64();
-        assert_eq!(secs(38), 90.4); // the toy's verify
-        assert_eq!(secs(128), 162.4); // the toy's bench: 64 cases, twice
-        assert_eq!(secs(3_201), 2_620.8); // the largest honest run
-        assert!(secs(3_201) < 3_600.0); // below cb's own hour
+        // The toy's verify; each of the toy's two bench phases; the largest
+        // honest run.
+        assert_eq!(secs(38), 90.4);
+        assert_eq!(secs(64), 111.2);
+        assert_eq!(secs(3_201), 2_620.8);
+        // The judge's own message beats cb's one-hour timeout only while the
+        // run's limits sum to at most an hour: verify up to 4,425 cases, bench
+        // (two phases) up to a workload of 2,175.
+        assert!(secs(4_425) <= 3_600.0 && secs(4_426) > 3_600.0);
+        assert!(2.0 * secs(2_175) <= 3_600.0 && 2.0 * secs(2_176) > 3_600.0);
         assert_eq!(t.for_cases(38).case, CASE_WALL_LIMIT);
         // A small run's per-case limit is its total.
         assert_eq!(t.for_cases(1).case, Duration::from_millis(60_800));

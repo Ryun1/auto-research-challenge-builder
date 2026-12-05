@@ -48,11 +48,17 @@ pub const MAX_RESULT_BYTES: usize = 4096;
 
 /// The error codes of genuine evaluation failures: what the program did
 /// fails on the node too. A harness that expects "an error" accepts these
-/// and only these. Not in the list, so never accepted as an expected error:
-/// "out-of-budget" (a budget overrun), "evaluator-panic" (the crate failed,
-/// not the program), "evaluation-error" (an error kind this list does not
-/// know), and the machine's own internal states "never-done" and
-/// "invalid-step-kind".
+/// and only these.
+///
+/// The rule for the list: a code is on it only if the pinned evaluator
+/// raises it exactly where the node's semantics fail, never at a limit of
+/// the evaluator's own representation. Not in the list, so never accepted as
+/// an expected error: "out-of-budget" (a budget overrun), "evaluator-panic"
+/// (the crate failed, not the program), "evaluation-error" (an error kind
+/// this list does not know), the machine's own internal states "never-done"
+/// and "invalid-step-kind", and "overflow" (the crate's own limits:
+/// `constrData` on a tag outside 0..2^64, `expModInteger` on a base or
+/// exponent outside ±2^8191, where the node is believed to succeed).
 pub const EVALUATION_ERROR_CODES: &[&str] = &[
     "open-term",
     "error-term",
@@ -75,7 +81,6 @@ pub const EVALUATION_ERROR_CODES: &[&str] = &[
     "ed25519-key-length",
     "ed25519-signature-length",
     "data-shape",
-    "overflow",
     "value-builtin",
     "builtin-not-available",
     "value-not-available",
@@ -287,7 +292,10 @@ fn converted(
 ) -> Outcome {
     panic::catch_unwind(AssertUnwindSafe(|| convert(t))).unwrap_or_else(|_| {
         Outcome::Other(match t {
-            Term::Constant(c) => format!("(con {} <not printable>)", type_name(c)),
+            Term::Constant(c) => published(
+                &format!("(con {} <not printable>)", type_name(c)),
+                SHOWN_CHARS,
+            ),
             _ => "<not printable>".into(),
         })
     })
@@ -1405,7 +1413,11 @@ mod tests {
         );
         // Progress sees every case; keep_going stops after case 2.
         let progress = Progress::new();
-        progress.set_base(10);
+        let big = crate::watchdog::Limits {
+            case: std::time::Duration::from_secs(1_000),
+            total: std::time::Duration::from_secs(1_000),
+        };
+        progress.new_phase(10, big, std::time::Instant::now());
         let r = evaluate_cases_watched(
             &p,
             None,
@@ -1420,14 +1432,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.len(), 3);
-        let t0 = std::time::Instant::now();
-        let limits = crate::watchdog::Limits {
-            case: std::time::Duration::ZERO,
-            total: std::time::Duration::ZERO,
-        };
         // Nothing is running; the last case to begin was 10 + 2.
         assert_eq!(
-            progress.tripped(t0, limits, t0 + std::time::Duration::from_secs(1)),
+            progress.tripped(std::time::Instant::now() + std::time::Duration::from_secs(1_001)),
             Some(crate::watchdog::Trip { case: Some(12) })
         );
     }
@@ -1528,6 +1535,12 @@ mod tests {
             render_constant(&pair),
             "(con (pair integer bls12_381_mlresult) <not printable>)"
         );
+        // It is the size walk that keeps the ML result from the printer,
+        // not only the printer's catch.
+        assert_eq!(
+            constant_too_large(&pair, MAX_RESULT_BYTES, PORTABLE_DATA_DEPTH),
+            Some(TooLarge::NotPrintable)
+        );
         // Any other printer panic degrades to the same text.
         assert_eq!(
             printed(&Constant::Integer(1.into()), |_| panic!("printer")),
@@ -1587,9 +1600,37 @@ mod tests {
             "evaluation-error",
             "never-done",
             "invalid-step-kind",
+            "overflow",
         ] {
             assert!(!EVALUATION_ERROR_CODES.contains(&code), "{code}");
         }
+        // The crate's own limits raise "overflow" where the node is believed
+        // to succeed (Ruling K13): constrData with a tag outside 0..2^64,
+        // expModInteger with a base outside ±2^8191.
+        for src in [
+            "(program 1.1.0 [[(builtin constrData) (con integer -1)] (con (list data) [])])",
+            "(program 1.1.0 [[(builtin constrData) (con integer 18446744073709551616)] (con (list data) [])])",
+        ] {
+            let Outcome::Error { code, .. } = eval_src(src).outcome else {
+                panic!("{src}")
+            };
+            assert_eq!(code, "overflow", "{src}");
+        }
+        let base = BigInt::from(1u8) << 8192u32;
+        let e = eval_src(&format!(
+            "(program 1.1.0 [[[(builtin expModInteger) (con integer {base})] (con integer 1)] (con integer 7)])"
+        ));
+        assert!(
+            matches!(
+                e.outcome,
+                Outcome::Error {
+                    code: "overflow",
+                    ..
+                }
+            ),
+            "{:?}",
+            e.outcome
+        );
     }
 
     /// The longest run of decimal digits in `s`.

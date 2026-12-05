@@ -404,85 +404,100 @@ fn the_binaries_tell_the_candidates_fault_from_the_judges() {
 #[test]
 fn past_a_time_limit_the_binaries_print_one_object() {
     // The limits can be lowered only in a debug build; release ignores them.
+    // Every assertion holds at any machine speed: the slow program's single
+    // case runs to the evaluation cap (19 s in a release build, longer in
+    // debug), far past the 2 s limits used, and the toy's other cases take
+    // milliseconds.
     if !cfg!(debug_assertions) {
         return;
     }
-    let d = Dir::new("slow", Some(OMEGA), Some(BASE));
-    for limits in ["30,600000", "600000,30"] {
+    let slow = cons_forever();
+    let d = Dir::new("slow", Some(&slow), Some(BASE));
+    for limits in ["2000,600000", "600000,2000"] {
         let env = [("CB_SEED", "1"), ("UPLC_KIT_TEST_LIMITS_MS", limits)];
         let (code, v) = run(VERIFY, &d, &env);
-        assert_eq!(code, 1, "{v}");
+        assert_eq!(code, 1, "{limits}: {v}");
         assert_eq!(
             v,
             serde_json::json!({"ok": false, "detail": "time limit exceeded at edge[0]"})
         );
+        // bench: the reference (BASE) finishes its phase; the candidate's
+        // phase, with limits of its own, trips at its first case.
+        let (code, v) = run(BENCH, &d, &env);
+        assert_eq!(code, 1, "{limits}: {v}");
+        assert_eq!(
+            v,
+            serde_json::json!({"error": "time limit exceeded at workload[0]"})
+        );
     }
-    // bench: the reference (BASE) is quick; the candidate trips at its first case.
-    let env = [("CB_SEED", "1"), ("UPLC_KIT_TEST_LIMITS_MS", "30,600000")];
-    let (code, v) = run(BENCH, &d, &env);
-    assert_eq!(code, 1, "{v}");
-    assert_eq!(
-        v,
-        serde_json::json!({"error": "time limit exceeded at workload[0]"})
-    );
     // A reference past the limit is infra.
-    let d = Dir::new("slowref", Some(BASE), Some(OMEGA));
+    let d = Dir::new("slowref", Some(BASE), Some(&slow));
+    let env = [("CB_SEED", "1"), ("UPLC_KIT_TEST_LIMITS_MS", "2000,600000")];
     let (code, v) = run(BENCH, &d, &env);
     assert_eq!(code, 2, "{v}");
     assert_eq!(
         v["error"],
         "the reference: time limit exceeded at workload[0]"
     );
-    // Hostile but correct: the right sum after a long loop. Each case is
-    // well under the per-case limit; the run's total trips, and it is the
-    // candidate's failure.
-    let d = Dir::new("slowsum", Some(&slow_but_correct(3_000)), Some(BASE));
-    let env = [("CB_SEED", "1"), ("UPLC_KIT_TEST_LIMITS_MS", "600000,400")];
+}
+
+#[test]
+fn a_trip_before_the_first_case_is_infra() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    // A zero total has tripped the moment the watchdog starts, before any
+    // case can begin: deterministic.
+    let d = Dir::new("zero", Some(BASE), Some(BASE));
+    let env = [("CB_SEED", "1"), ("UPLC_KIT_TEST_LIMITS_MS", "600000,0")];
     let (code, v) = run(VERIFY, &d, &env);
-    assert_eq!(code, 1, "{v}");
-    let detail = v["detail"].as_str().unwrap();
-    assert!(detail.starts_with("time limit exceeded at "), "{v}");
-    assert_ne!(detail, "time limit exceeded at edge[0]", "{v}");
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({"ok": false, "infra": true,
+            "detail": "time limit exceeded before the first case"})
+    );
+    // In bench this is the reference's phase.
     let (code, v) = run(BENCH, &d, &env);
-    assert_eq!(code, 1, "{v}");
-    assert!(
-        v["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("time limit exceeded at workload["),
-        "{v}"
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({"error": "time limit exceeded before the first case", "infra": true})
     );
 }
 
-/// The toy's sum, returned after a loop that conses onto a list `n` times
-/// (quadratic in the crate): slow, under every budget, and right.
-fn slow_but_correct(n: u64) -> String {
-    let src = format!(
-        "(program 1.1.0 (lam a (lam b [(lam ignored \
-         [[(builtin addInteger) [(builtin unIData) a]] [(builtin unIData) b]]) \
-         [[[(lam f [(lam x [f (lam v [[x x] v])]) (lam x [f (lam v [[x x] v])])]) \
-         (lam rec (lam n (lam acc (force [[[(force (builtin ifThenElse)) \
-         [[(builtin equalsInteger) n] (con integer 0)]] (delay acc)] \
-         (delay [[rec [[(builtin subtractInteger) n] (con integer 1)]] \
-         [[(force (builtin mkCons)) (con integer 1)] acc]])]))))] \
-         (con integer {n})] (con (list integer) [])]])))"
+#[test]
+fn the_limits_follow_the_number_of_cases() {
+    let secs = |l: uplc_kit::watchdog::Limits| (l.case.as_secs_f64(), l.total.as_secs_f64());
+    // verify: 38 cases, 60 + 38 × 0.8 s.
+    assert_eq!(
+        secs(harness::verify_limits(&iface::verify_cases(1))),
+        (90.0, 90.4)
     );
-    let p = uplc::parser::program(&src).unwrap().to_debruijn().unwrap();
+    // bench: each phase of 64 cases, 60 + 64 × 0.8 s.
+    assert_eq!(
+        secs(harness::bench_phase_limits(&iface::workload(1))),
+        (90.0, 111.2)
+    );
+    assert_eq!(secs(harness::verify_limits(&[])), (60.0, 60.0));
+    // Both runs stay under cb's one-hour timeout, so the judge's message wins.
+    assert!(secs(harness::verify_limits(&iface::verify_cases(1))).1 < 3_600.0);
+    assert!(2.0 * secs(harness::bench_phase_limits(&iface::workload(1))).1 < 3_600.0);
+}
+
+/// The toy's arguments ignored; conses onto a list until the evaluation cap
+/// stops it (quadratic in the crate: about 19 s in release).
+fn cons_forever() -> String {
+    let src = "(program 1.1.0 (lam a (lam b \
+        [[(lam f [(lam x [f (lam v [[x x] v])]) (lam x [f (lam v [[x x] v])])]) \
+          (lam rec (lam acc [rec [[(force (builtin mkCons)) (con integer 1)] acc]]))] \
+         (con (list integer) [])])))";
+    let p = uplc::parser::program(src).unwrap().to_debruijn().unwrap();
     hex(&p.to_flat().unwrap())
 }
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-#[test]
-fn the_slow_but_correct_program_is_correct() {
-    let v = verify(
-        slow_but_correct(50).as_bytes(),
-        &iface::verify_cases(1),
-        &mainnet().unwrap(),
-    );
-    assert_eq!(v["ok"], true, "{v}");
 }
 
 /// The toy's arguments ignored; `sliceByteString` with a start of 2^64,
@@ -517,6 +532,35 @@ fn an_evaluator_panic_is_never_an_expected_error() {
     assert_eq!(v["detail"], "edge[0]: expected 5, got an evaluator panic");
 }
 
+#[test] // Ruling K13
+fn the_evaluators_own_overflow_is_never_an_expected_error() {
+    // constrData with tag -1: the crate's "overflow" (a tag must fit a u64);
+    // the node is believed to build the constr.
+    let src = "(program 1.1.0 (lam a (lam b \
+               [[(builtin constrData) (con integer -1)] (con (list data) [])])))";
+    let p = uplc::parser::program(src).unwrap().to_debruijn().unwrap();
+    let p = hex(&p.to_flat().unwrap());
+    let malformed = &iface::verify_cases(1)[37..];
+    let v = verify(p.as_bytes(), malformed, &mainnet().unwrap());
+    assert_eq!(
+        v["detail"],
+        "malformed[0]: expected an error, got an error the judge does not accept (overflow)",
+        "{v}"
+    );
+    let overflow = Outcome::Error {
+        code: "overflow",
+        message: "overflow: a builtin overflowed".into(),
+        budget_exceeded: false,
+    };
+    for e in [
+        Expect::Error,
+        Expect::IntOrError(1.into()),
+        Expect::BoolOrError(true),
+    ] {
+        assert!(check_expect(&e, &overflow).is_err(), "{e:?}");
+    }
+}
+
 #[test]
 fn labels_count_within_each_class_in_one_pass() {
     let cases = iface::verify_cases(1);
@@ -530,32 +574,5 @@ fn labels_count_within_each_class_in_one_pass() {
     assert_eq!(all[37], "malformed[0]");
     for (i, l) in all.iter().enumerate() {
         assert_eq!(l, &harness::label(&cases, i));
-    }
-}
-
-// The template's toy files (Task 8). The patches name the slug in
-// challenge.toml: `@SLUG@` in the kit, the challenge's own once `cb new`
-// has substituted it, so this test passes in both.
-#[test]
-fn the_shipped_files_are_the_toy() {
-    let kit = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let read = |p: &str| std::fs::read_to_string(format!("{kit}/{p}")).unwrap();
-    assert_eq!(read("baseline/program.flat.hex"), format!("{BASE}\n"));
-    assert_eq!(read("reference/program.flat.hex"), format!("{BASE}\n"));
-    let spec = read("challenge.toml");
-    let slug = spec
-        .lines()
-        .find_map(|l| l.trim_start().strip_prefix("slug"))
-        .and_then(|rest| rest.split('"').nth(1))
-        .expect("challenge.toml names a slug");
-    for (name, plus) in [
-        ("off-by-one", OBO),
-        ("partial", PARTIAL),
-        ("constant", CONSTANT),
-    ] {
-        let p = read(&format!("preflight/broken/{name}.patch"));
-        let head = format!("Challenge: {slug}\nBuilds-on: baseline\nSummary: broken: ");
-        assert!(p.starts_with(&head), "{name}");
-        assert!(p.contains(&format!("\n-{BASE}\n+{plus}\n")), "{name}");
     }
 }

@@ -22,10 +22,11 @@ use num_bigint::BigInt;
 use pallas_primitives::conway::PlutusData;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::Instant;
 use uplc_kit::costs::{Costs, ExUnits};
 use uplc_kit::eval::{evaluate_cases_watched, Evaluation, Outcome, EVALUATION_ERROR_CODES};
 use uplc_kit::program::{check_data, read_program, Checked, Fault, Refusal};
-use uplc_kit::watchdog::Progress;
+use uplc_kit::watchdog::{self, Limits, Progress};
 
 /// The candidate's program, relative to the challenge directory.
 pub const CANDIDATE: &str = "candidate/program.flat.hex";
@@ -394,9 +395,24 @@ pub fn bench(
         .map_err(|f| f.detail().to_string())
 }
 
+/// The wall-clock limits of a `verify` run: `iface::TIME_LIMITS` for its
+/// number of cases.
+pub fn verify_limits(cases: &[Case]) -> Limits {
+    iface::TIME_LIMITS.for_cases(cases.len())
+}
+
+/// The wall-clock limits of each of `bench`'s two phases (the reference's
+/// run, then the candidate's): `iface::TIME_LIMITS` for the workload's
+/// number of cases, each phase with its own total.
+pub fn bench_phase_limits(workload: &[Case]) -> Limits {
+    iface::TIME_LIMITS.for_cases(workload.len())
+}
+
 /// [`bench`], telling candidate failures from infrastructure ones, and
 /// reporting each case to `progress`: the reference's cases are numbered
-/// `0..n`, then the candidate's `n..2n`.
+/// `0..n`, then the candidate's `n..2n`. The candidate's run is a new phase
+/// of `progress` with its own limits, [`bench_phase_limits`], counted from
+/// the moment it starts: a slow reference never uses up the candidate's time.
 pub fn bench_watched(
     candidate_hex: &[u8],
     reference_hex: &[u8],
@@ -417,15 +433,13 @@ pub fn bench_watched(
     check_arguments(workload).map_err(Failure::Infra)?;
     let n = workload.len();
 
-    // The reference first: a run that trips a time limit while the
-    // candidate runs is then the candidate's.
-    if let Some(p) = &progress {
-        p.set_base(0);
-    }
+    // The reference first (its phase began when the watchdog started),
+    // then the candidate in a phase of its own.
     let reference_runs = run_cases(&reference, workload, costs, progress.clone())
         .map_err(|f| Failure::Infra(fault_detail("evaluating the reference", &f)))?;
     if let Some(p) = &progress {
-        p.set_base(n);
+        let limits = watchdog::limits_for_this_build(bench_phase_limits(workload));
+        p.new_phase(n, limits, Instant::now());
     }
     let candidate_runs = run_cases(&candidate, workload, costs, progress)
         .map_err(|f| Failure::Infra(fault_detail("evaluating the candidate", &f)))?;

@@ -9,10 +9,17 @@ use rand_core::{RngCore, SeedableRng};
 use uplc_kit::data;
 use uplc_kit::watchdog::TimeLimits;
 
-/// The wall-clock limits of `verify` and `bench`: 90 s per case, and 60 s +
-/// 0.8 s per case evaluated in total (`uplc_kit::watchdog`). A challenge
+/// The wall-clock limits of `verify` and `bench`: 90 s per case, and in
+/// total 60 s + 0.8 s per case (`uplc_kit::watchdog`), for `verify`'s run and
+/// for each of `bench`'s two phases (reference, then candidate). A challenge
 /// whose honest cases take longer than a transaction-sized case raises
 /// `per_case` (and `case`) here.
+///
+/// The judge's own time-limit message wins over `cb`'s one-hour timeout on a
+/// verify or bench run only while the run's limits sum to at most an hour:
+/// `verify` up to 4,425 cases (60 + 4,425 × 0.8 = 3,600 s), `bench` up to a
+/// workload of 2,175 (2 × (60 + 2,175 × 0.8) = 3,600 s). Beyond that, a run
+/// that reaches the hour is ended by `cb` and counted as infra.
 pub const TIME_LIMITS: TimeLimits = TimeLimits::DEFAULT;
 
 /// Mixed into the seed of the salted verify cases ("VERIFY").
