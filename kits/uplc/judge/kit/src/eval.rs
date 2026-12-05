@@ -411,82 +411,141 @@ fn render(t: &Term<NamedDeBruijn>) -> String {
     published(&out, SHOWN_CHARS)
 }
 
-/// One constant as `(con …)`, through the crate's printer only when it is
-/// small: at most `MAX_RESULT_BYTES` of payload and, for Data, at most
-/// `PORTABLE_DATA_DEPTH` deep (the printer indents each level, so its output
-/// grows with depth squared).
+/// One constant as `(con …)`. The crate's printer (`to_pretty`) sees it only
+/// when [`constant_too_large`] says it is small: at most `MAX_RESULT_BYTES` of
+/// counted size and, for Data, at most `PORTABLE_DATA_DEPTH` containers deep
+/// (the printer builds every integer's decimal text and indents each Data
+/// level, so its cost grows with the true size, not with the 200 characters
+/// kept). Anything larger renders as fixed text naming its type and the
+/// bound it passed, e.g. `(con (list data) <over 4096 bytes>)`.
 fn render_constant(c: &Constant) -> String {
-    let mut size = 0usize;
-    let mut todo = vec![c];
-    while let Some(c) = todo.pop() {
-        size = size.saturating_add(match c {
-            Constant::Integer(i) => (i.bits() / 8 + 1) as usize,
-            Constant::ByteString(b) => b.len(),
-            Constant::String(s) => s.len(),
-            Constant::Data(d) if data_depth_over(d, PORTABLE_DATA_DEPTH) => usize::MAX,
-            Constant::Data(d) => data_size(d, MAX_RESULT_BYTES),
-            Constant::ProtoList(_, items) => {
-                todo.extend(items.iter().map(|i| i.as_ref()));
-                items.len()
-            }
-            Constant::ProtoPair(_, _, a, b) => {
-                todo.extend([a.as_ref(), b.as_ref()]);
-                1
-            }
-            _ => 1,
-        });
-        if size > MAX_RESULT_BYTES {
-            return "(con ...): too large to show".into();
-        }
+    match constant_too_large(c, MAX_RESULT_BYTES, PORTABLE_DATA_DEPTH) {
+        None => format!("(con {})", c.to_pretty()),
+        Some(TooLarge::Bytes) => format!("(con {} <over {MAX_RESULT_BYTES} bytes>)", type_name(c)),
+        Some(TooLarge::Deep) => format!(
+            "(con {} <over {PORTABLE_DATA_DEPTH} levels deep>)",
+            type_name(c)
+        ),
     }
-    format!("(con {})", c.to_pretty())
 }
 
-/// A rough size of `d` (nodes plus payload bytes), counted up to just past `max`.
-fn data_size(d: &PlutusData, max: usize) -> usize {
-    let mut size = 0usize;
-    let mut todo = vec![d];
-    while let Some(d) = todo.pop() {
-        size += 1;
-        match d {
-            PlutusData::Constr(c) => todo.extend(c.fields.iter()),
-            PlutusData::Map(pairs) => todo.extend(pairs.iter().flat_map(|(k, v)| [k, v])),
-            PlutusData::Array(items) => todo.extend(items.iter()),
-            PlutusData::BoundedBytes(b) => size += b.len(),
-            PlutusData::BigInt(_) => size += 8,
-        }
-        if size > max {
-            break;
-        }
+/// The constant's type, as the printer would write it. A type is part of the
+/// program text (run-time constants only combine the program's types), so
+/// it is short; `render` cuts the whole rendering to 200 characters anyway.
+fn type_name(c: &Constant) -> String {
+    match c {
+        Constant::Integer(_) => "integer".into(),
+        Constant::ByteString(_) => "bytestring".into(),
+        Constant::String(_) => "string".into(),
+        Constant::Unit => "unit".into(),
+        Constant::Bool(_) => "bool".into(),
+        Constant::ProtoList(t, _) => format!("(list {t})"),
+        Constant::ProtoPair(a, b, _, _) => format!("(pair {a} {b})"),
+        Constant::Data(_) => "data".into(),
+        Constant::Bls12_381G1Element(_) => "bls12_381_G1_element".into(),
+        Constant::Bls12_381G2Element(_) => "bls12_381_G2_element".into(),
+        Constant::Bls12_381MlResult(_) => "bls12_381_mlresult".into(),
+        Constant::Value(_) => "value".into(),
     }
-    size
 }
 
-/// Whether `d` nests more than `max` CBOR containers deep.
-/// Iterative: safe at any depth.
-fn data_depth_over(d: &PlutusData, max: usize) -> bool {
-    let mut todo = vec![(d, 0usize)];
-    while let Some((d, depth)) = todo.pop() {
-        let children: Vec<&PlutusData> = match d {
-            PlutusData::Constr(c) => c.fields.iter().collect(),
-            PlutusData::Map(pairs) => pairs.iter().flat_map(|(k, v)| [k, v]).collect(),
-            PlutusData::Array(items) => items.iter().collect(),
-            _ => continue,
+#[derive(Debug, PartialEq)]
+enum TooLarge {
+    Bytes,
+    Deep,
+}
+
+/// Whether `c` is too large to hand the crate's printer: its counted size
+/// passes `max`, or Data inside it nests more than `max_depth` CBOR
+/// containers (a constr counts 2, as `data::from_json` counts it).
+///
+/// Counted size: 1 per node, plus every integer's byte length (a constant
+/// integer, a Data CBOR integer as 9, a Data bignum by its bytes), every
+/// bytestring's and string's length, 576 per BLS element and 80 per Value
+/// entry. The walk is iterative and stops as soon as the bound is passed:
+/// children are pushed only when the running size, plus one for every node
+/// already waiting, plus the children still stays within `max` (each waiting
+/// node will count at least 1). So it visits at most `max + 1` nodes and its
+/// stack never holds more than `max` entries: O(`max`) time and memory,
+/// whatever the constant's true size (a list's length is read in O(1)).
+fn constant_too_large(c: &Constant, max: usize, max_depth: usize) -> Option<TooLarge> {
+    enum Node<'a> {
+        C(&'a Constant),
+        D(&'a PlutusData, usize),
+    }
+    let mut size = 0usize;
+    let mut stack = vec![Node::C(c)];
+    while let Some(node) = stack.pop() {
+        let waiting = stack.len();
+        // (payload size, number of children)
+        let (payload, children) = match &node {
+            Node::C(c) => match c {
+                Constant::Integer(i) => ((i.bits() / 8 + 1) as usize, 0),
+                Constant::ByteString(b) => (b.len(), 0),
+                Constant::String(s) => (s.len(), 0),
+                Constant::ProtoList(_, items) => (0, items.len()),
+                Constant::ProtoPair(..) => (0, 2),
+                Constant::Data(_) => (0, 1),
+                Constant::Bls12_381G1Element(_)
+                | Constant::Bls12_381G2Element(_)
+                | Constant::Bls12_381MlResult(_) => (576, 0),
+                Constant::Value(v) => (v.total_size().saturating_mul(80), 0),
+                Constant::Unit | Constant::Bool(_) => (0, 0),
+            },
+            Node::D(d, _) => match d {
+                PlutusData::Constr(c) => (0, c.fields.len()),
+                PlutusData::Map(pairs) => (0, pairs.len().saturating_mul(2)),
+                PlutusData::Array(items) => (0, items.len()),
+                PlutusData::BoundedBytes(b) => (b.len(), 0),
+                PlutusData::BigInt(uplc::BigInt::Int(_)) => (9, 0),
+                PlutusData::BigInt(uplc::BigInt::BigUInt(b) | uplc::BigInt::BigNInt(b)) => {
+                    (b.len(), 0)
+                }
+            },
         };
-        // Counted as CBOR containers, as `data::from_json` counts them: a
-        // constr is a tag around an array.
-        let depth = depth
-            + if matches!(d, PlutusData::Constr(_)) {
-                2
-            } else {
-                1
-            };
-        if depth > max {
-            return true;
+        size = size.saturating_add(1).saturating_add(payload);
+        if size.saturating_add(waiting).saturating_add(children) > max {
+            return Some(TooLarge::Bytes);
         }
-        todo.extend(children.into_iter().map(|c| (c, depth)));
+        match node {
+            Node::C(c) => match c {
+                Constant::ProtoList(_, items) => {
+                    stack.extend(items.iter().rev().map(|i| Node::C(i.as_ref())))
+                }
+                Constant::ProtoPair(_, _, a, b) => {
+                    stack.extend([Node::C(b.as_ref()), Node::C(a.as_ref())])
+                }
+                Constant::Data(d) => stack.push(Node::D(d, 0)),
+                _ => {}
+            },
+            Node::D(d, depth) => {
+                let depth = depth
+                    + match d {
+                        PlutusData::Constr(_) => 2,
+                        PlutusData::Map(_) | PlutusData::Array(_) => 1,
+                        _ => 0,
+                    };
+                if depth > max_depth {
+                    return Some(TooLarge::Deep);
+                }
+                match d {
+                    PlutusData::Constr(c) => {
+                        stack.extend(c.fields.iter().map(|f| Node::D(f, depth)))
+                    }
+                    PlutusData::Map(pairs) => stack.extend(
+                        pairs
+                            .iter()
+                            .flat_map(|(k, v)| [Node::D(k, depth), Node::D(v, depth)]),
+                    ),
+                    PlutusData::Array(items) => {
+                        stack.extend(items.iter().map(|i| Node::D(i, depth)))
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
-    false
+    None
 }
 
 /// {"int": "5"} | {"bool": true} | {"unit": true} | {"bytes": hex} | {"cbor": hex}
@@ -1159,5 +1218,92 @@ mod tests {
                 Outcome::Int(1.into())
             );
         });
+    }
+
+    /// The longest run of decimal digits in `s`.
+    fn longest_digit_run(s: &str) -> usize {
+        s.split(|c: char| !c.is_ascii_digit())
+            .map(str::len)
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test] // Task 5 re-review I1: the reviewer's many400 shape
+    fn a_large_constant_is_rendered_without_the_printer() {
+        use pallas_primitives::conway::PlutusData as Pd;
+        use uplc::ast::Type;
+        // 400 references to one Data integer of 128 KiB, in a (list data).
+        let big: BigInt = BigInt::from(1u8) << (8 * 128 * 1024);
+        let d = Rc::new(Constant::Data(uplc::ast::Data::integer(big.clone())));
+        assert!(matches!(
+            &*d,
+            Constant::Data(Pd::BigInt(uplc::BigInt::BigUInt(_)))
+        ));
+        let list = Constant::ProtoList(Type::Data, vec![d.clone(); 400]);
+        let shown = render_constant(&list);
+        assert_eq!(shown, "(con (list data) <over 4096 bytes>)");
+        // Had the printer run, the integer's 315,653 digits would be in it.
+        assert!(longest_digit_run(&shown) <= 4, "{shown}");
+        // One such integer alone, inside Data or as a constant, and a negative one.
+        assert_eq!(render_constant(&d), "(con data <over 4096 bytes>)");
+        assert_eq!(
+            render_constant(&Constant::Integer(big.clone())),
+            "(con integer <over 4096 bytes>)"
+        );
+        let neg = Constant::Data(uplc::ast::Data::integer(-big));
+        assert_eq!(render_constant(&neg), "(con data <over 4096 bytes>)");
+        // A long list of small items stops at the bound, as do pairs and strings.
+        let seven = Rc::new(Constant::Integer(7.into()));
+        let many = Constant::ProtoList(Type::Integer, vec![seven; 1_000_000]);
+        assert_eq!(
+            render_constant(&many),
+            "(con (list integer) <over 4096 bytes>)"
+        );
+        let s = Rc::new(Constant::String("9".repeat(5_000)));
+        let pair = Constant::ProtoPair(Type::String, Type::String, s.clone(), s);
+        let shown = render_constant(&pair);
+        assert_eq!(shown, "(con (pair string string) <over 4096 bytes>)");
+        // Data nested past the portable depth is named as such.
+        let mut deep = uplc::ast::Data::integer(1.into());
+        for _ in 0..300 {
+            deep = uplc::ast::Data::list(vec![deep]);
+        }
+        let deep = Constant::Data(deep);
+        assert_eq!(render_constant(&deep), "(con data <over 256 levels deep>)");
+        // Small constants still go through the printer.
+        let five = Rc::new(Constant::Data(data::int(&5.into())));
+        let small = Constant::ProtoList(Type::Data, vec![five; 3]);
+        assert_eq!(
+            render_constant(&small),
+            format!("(con {})", small.to_pretty())
+        );
+        assert!(render_constant(&small).contains('5'));
+    }
+
+    #[test]
+    fn the_size_walk_counts_every_integer_by_its_length() {
+        use uplc::ast::Type;
+        let data_int = |bytes: u32| {
+            Rc::new(Constant::Data(uplc::ast::Data::integer(
+                BigInt::from(1u8) << (8 * bytes as usize),
+            )))
+        };
+        // 1 node for the list, 1 for each item's Data, 1 for each integer
+        // node plus its bytes: 2 items of 2,000-byte bignums (2,001 bytes
+        // each) fit; 3 do not.
+        let two = Constant::ProtoList(Type::Data, vec![data_int(2_000); 2]);
+        assert_eq!(constant_too_large(&two, MAX_RESULT_BYTES, 256), None);
+        let three = Constant::ProtoList(Type::Data, vec![data_int(2_000); 3]);
+        assert_eq!(
+            constant_too_large(&three, MAX_RESULT_BYTES, 256),
+            Some(TooLarge::Bytes)
+        );
+        // Exactly at the bound is shown; one more is not.
+        let b = |n: usize| Constant::ByteString(vec![0; n]);
+        assert_eq!(constant_too_large(&b(4_095), 4_096, 256), None);
+        assert_eq!(
+            constant_too_large(&b(4_096), 4_096, 256),
+            Some(TooLarge::Bytes)
+        );
     }
 }

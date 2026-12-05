@@ -34,8 +34,8 @@ const MAX_CASES_FILE: u64 = 64 << 20;
 const MAX_IMPORT_FILE: u64 = 16 << 20;
 /// The most opening brackets a textual program may hold, counted anywhere in
 /// the file; an upper bound on the parser's recursion depth. The parser takes
-/// about 3.3 KB of stack per level in a debug build (300,000 levels overflow
-/// its 1 GiB thread), and a program under the 16,384-byte flat cap holds far
+/// about 3.3 KB of stack per level in a debug build (measured on its 1 GiB
+/// thread: 200,000 levels pass, 400,000 overflow), and a program under the 16,384-byte flat cap holds far
 /// fewer brackets.
 const MAX_TEXT_NESTING: usize = 150_000;
 /// The stack of the thread that parses and encodes a textual program.
@@ -65,8 +65,23 @@ fn main() -> ExitCode {
         Ok(out) => out,
         Err(_) => error("internal error: uplc-judge panicked (details on stderr)"),
     };
-    println!("{out}");
+    println!("{}", sanitised(out));
     ExitCode::from(code)
+}
+
+/// The most characters of an `error` or `detail` string printed.
+const MAX_MESSAGE_CHARS: usize = 1000;
+
+/// `out` with its top-level `error` and `detail` strings through
+/// `text::published`: the one place that prints, so no call site can forget
+/// (an error may quote a cases file, e.g. the `hex` crate names a character).
+fn sanitised(mut out: Value) -> Value {
+    for key in ["error", "detail"] {
+        if let Some(Value::String(s)) = out.get_mut(key) {
+            *s = uplc_kit::text::published(s, MAX_MESSAGE_CHARS);
+        }
+    }
+    out
 }
 
 fn run(args: &[String]) -> Out {
@@ -98,7 +113,13 @@ fn mainnet() -> Result<Costs, Out> {
 }
 
 fn version() -> Out {
-    match costs::mainnet() {
+    version_of(costs::mainnet())
+}
+
+/// `version`'s output for a cost model that loaded, or exit 2 with `error`
+/// (an infrastructure failure, like every other) when it did not.
+fn version_of(costs: Result<Costs, String>) -> Out {
+    match costs {
         Ok(c) => (
             0,
             json!({
@@ -109,10 +130,7 @@ fn version() -> Out {
                 "plutus_v3_sha256": costs::canonical_sha256(&c.plutus_v3),
             }),
         ),
-        Err(e) => (
-            1,
-            json!({"ok": false, "detail": format!("cost model: {e}")}),
-        ),
+        Err(e) => error(format!("cost model: {e}")),
     }
 }
 
@@ -622,5 +640,35 @@ fn differential(args: &[String]) -> Out {
             (d::exit_code(&report), report)
         }
         Err(e) => error(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test] // Task 5 re-review (d)
+    fn a_cost_model_failure_in_version_is_exit_2_with_error() {
+        let (code, v) = version_of(Err("PlutusV3 cost model has 349 parameters".into()));
+        assert_eq!(code, 2);
+        assert_eq!(
+            v,
+            json!({"ok": false, "error": "cost model: PlutusV3 cost model has 349 parameters"})
+        );
+        assert_eq!(version_of(costs::mainnet()).0, 0);
+    }
+
+    #[test] // Task 5 re-review M1
+    fn printed_errors_and_details_are_published_text() {
+        let v = sanitised(json!({"ok": false, "error": "bad \u{1b}[31m\u{e9}", "detail": "x\ny"}));
+        assert_eq!(
+            v,
+            json!({"ok": false, "error": "bad ?[31m?", "detail": "x?y"})
+        );
+        let long = sanitised(json!({"error": "e".repeat(5_000)}));
+        assert_eq!(long["error"].as_str().unwrap().len(), MAX_MESSAGE_CHARS);
+        // Other fields are left alone.
+        let other = json!({"ok": true, "cases": [{"result": {"term": "\u{e9}"}}]});
+        assert_eq!(sanitised(other.clone()), other);
     }
 }
