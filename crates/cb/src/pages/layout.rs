@@ -1513,7 +1513,8 @@ mod tests {
             ] {
                 assert!(t.contains(need), "{name}: {need}");
             }
-            // No breadcrumb: the header's menu replaced it.
+            // No breadcrumb nav (`aria-label="Breadcrumb"`) in the header: its menu replaced
+            // it. A challenge hero's one-step `p.crumb` link is not one.
             assert!(!t.contains("Breadcrumb"), "{name}");
             for (i, _) in t.match_indices("://") {
                 let from = t[..i].rfind('"').unwrap();
@@ -1622,7 +1623,7 @@ mod tests {
                 at("class=\"theme\""),
             ];
             assert!(order.windows(2).all(|w| w[0] < w[1]), "{name}: {order:?}");
-            // No breadcrumb: the menu replaces it.
+            // No breadcrumb nav (`aria-label="Breadcrumb"`) in the header: the menu replaces it.
             assert!(!t.contains("Breadcrumb"), "{name}");
         }
         assert!(pages >= 4, "{pages}");

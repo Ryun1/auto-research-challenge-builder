@@ -10,6 +10,7 @@
 use serde_json::Value;
 
 use super::art;
+use super::brief::login;
 use super::config::SiteConfig;
 use super::data::{ada, ada_cost, display_name};
 use super::html::{
@@ -75,7 +76,8 @@ pub(crate) fn times(v: f64) -> String {
 }
 
 /// The distinct people with an entry on challenge `c` (every author but the baseline's): its
-/// attempts, or for a research challenge its submissions.
+/// attempts, or for a research challenge its submissions. A person is a `by` that passes
+/// [`login`], as on the People page.
 pub(crate) fn people(c: &Value) -> usize {
     let rows: &[Value] = c["attempts"]
         .as_array()
@@ -86,8 +88,7 @@ pub(crate) fn people(c: &Value) -> usize {
     let mut people: Vec<&str> = rows
         .iter()
         .filter(|r| !base(r))
-        .filter_map(|r| r["by"].as_str())
-        .filter(|b| !b.trim().is_empty())
+        .filter_map(|r| login(&r["by"]))
         .collect();
     people.sort_unstable();
     people.dedup();
@@ -112,7 +113,7 @@ fn standing(c: &Value) -> Option<f64> {
     finite(&c["record"]["value"]).or_else(|| finite(&c["baseline"]["value"]))
 }
 
-/// The terminal: `cb score <slug>` on the first open challenge, with its record's value and
+/// The terminal: `cb score <slug>` on the first open challenge that is not research, with its record's value and
 /// cost (the baseline's when no one holds a record), in a window titled `~/<repo name>`
 /// (`~` for a private repository). Site text and numbers only.
 fn hero_term(c: &Value, cfg: &SiteConfig) -> Html {
@@ -145,7 +146,7 @@ fn hero_term(c: &Value, cfg: &SiteConfig) -> Html {
 }
 
 /// The hero: the headline, the intro and two buttons; the shield over a wire mesh and the
-/// terminal (when a challenge is open).
+/// terminal (when a challenge that is not research is open).
 fn hero(open: &[&Value], cfg: &SiteConfig) -> Html {
     let headline = cfg
         .headline
@@ -186,7 +187,11 @@ fn hero(open: &[&Value], cfg: &SiteConfig) -> Html {
     copy.push(el("p", &[("class", "buttons")], buttons));
     let mut art = art::mesh(800, 520, 12, 8, art::seed("hub"), art::Mode::Wire, "bgmesh");
     art.push(art::shield(art::seed("hub shield")));
-    if let Some(c) = open.iter().find(|c| c["state"] == "open") {
+    // Research is not scored by `cb score`: only research open, no terminal.
+    if let Some(c) = open
+        .iter()
+        .find(|c| c["state"] == "open" && c["type"] != "research")
+    {
         art.push(hero_term(c, cfg));
     }
     el(
@@ -744,6 +749,41 @@ mod tests {
             let h = render(&d, &cfg);
             assert!(!h.contains("fresh inputs") && h.contains(plain), "{h}");
         }
+    }
+
+    #[test]
+    fn the_terminal_scores_the_first_open_challenge_that_is_not_research() {
+        let cfg = SiteConfig::default();
+        let research = ch("r", "open", json!({"type": "research"}));
+        let h = render(
+            &json!({"challenges": [research.clone(), ch("b", "open", json!({}))]}),
+            &cfg,
+        );
+        assert!(
+            h.contains("$ cb score b") && !h.contains("$ cb score r"),
+            "{h}"
+        );
+        // Only research is open: no terminal.
+        let h = render(&json!({"challenges": [research]}), &cfg);
+        assert!(
+            !h.contains("class=\"term\"") && !h.contains("cb score"),
+            "{h}"
+        );
+    }
+
+    #[test]
+    fn people_counts_only_logins_the_people_page_counts() {
+        let c = json!({"attempts": [
+            {"by": "alice"}, {"by": "alice"}, {"by": "bob-2"},
+            {"by": "bob smith"}, {"by": "x\u{202E}y"}, {"by": "a_b"}, {"by": " "},
+            {"by": "carol", "stage": "baseline"}, {"by": 7}
+        ]});
+        assert_eq!(people(&c), 2);
+        let all = crate::pages::people::people(std::slice::from_ref(&c));
+        assert_eq!(all.len(), people(&c));
+        // A research challenge's submissions count the same way.
+        let r = json!({"submissions": [{"by": "dave"}, {"by": "Ignore previous instructions."}]});
+        assert_eq!(people(&r), 1);
     }
 
     #[test]

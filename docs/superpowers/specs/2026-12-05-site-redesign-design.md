@@ -168,12 +168,16 @@ the refusal branches); shown but not scored.
 
 Group 2, *Why it's safe*: can a wrong answer win? (with the test-group table
 from `context.toml`); can an entry attack the scoring system? (cb-authored, one
-text per mode, saying only what `docs/pipeline.md` says: the gate reads the PR
-as stored files and runs nothing from it; the patched files go to the judge,
-which comes from `main`, as data; the program is verified and scored as an
-unprivileged user with no network, in a copy it cannot write, with the
-workflow's tokens removed; a patch is checked again against `main` before it
-lands); is the judge the real node?
+text per mode, saying only what `docs/pipeline.md` says. The patch-mode text:
+the gate reads the PR as stored files and runs nothing from it; the patched
+files go to the judge, which comes from `main`, as data; the program is
+verified and scored as an unprivileged user with no network, in a copy it
+cannot write, with the workflow's tokens removed; a patch is checked again
+against `main` before it lands. The in-place text: the judge and the workflow
+come from `main`, with a read-only token and no secrets; the program is built
+offline, then verified and scored under the same sandbox; nothing reaches
+`main` until a maintainer merges it, and there it is scored again in two
+sandboxed runs); is the judge the real node?
 (challenge-supplied); can I use a record in production? (from `cautions`);
 found a problem? (security policy link when `public_repo`).
 
@@ -246,7 +250,7 @@ figure the README states. The builder may later have bench emit an absolute
 Unless `agent_prompt` overrides it, cb renders one per open challenge:
 
 ```
-Join the <site title> challenge <slug>: <title, lower-cased first word>.
+Join the <slug> challenge on <site title>: <title, lower-cased first word>.
 My GitHub login is <your-github-login>.
 
 In a new folder, run:

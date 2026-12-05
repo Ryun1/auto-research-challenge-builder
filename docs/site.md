@@ -398,8 +398,9 @@ out), then under "Coming up" each upcoming challenge of
 `site.toml` that is not also listed (`div.mi.soon`, greyed out: its title and
 when it opens, or its one line when that is empty); a group with no items has
 no label. Then "All challenges →"
-to the hub. There is no breadcrumb: the menu and the brand take you anywhere a
-trail would. On a screen 720 px wide or less the nav wraps onto its own row
+to the hub. The header has no breadcrumb: the menu and the brand take you
+anywhere a trail would (a challenge page's hero has its own one-step link back
+to the hub). On a screen 720 px wide or less the nav wraps onto its own row
 and the open menu is a full-width list in the header that scrolls when it is
 taller than the window.
 
@@ -425,13 +426,13 @@ in its place. Its links (header and footer alike) are absolute, under
    (`join/index.html`) and "See the open challenge" (its page; "See the
    challenge" when it is only pending; "See the challenges", to the table, when more than one is open or pending; none when
    nothing is). Beside them the "pq" shield over a wire mesh, and a terminal
-   typing `cb score <slug>` for the first open challenge: its record's value,
+   typing `cb score <slug>` for the first open challenge that is not research: its record's value,
    and with a `[cost]` in lovelace the cost per check and how many times cheaper
    that is than the baseline, with `♛` when someone holds the record; the
    baseline's value and cost when no one does. The terminal is titled
    `~/<repo name>` (`~` for a private repository) and holds only site text,
    the slug and numbers `cb` formats, never a login. With no open challenge
-   there is no terminal.
+   but research there is no terminal.
 2. **Five steps**: "Pick a challenge", "Bring your agent", "Score it locally",
    "Open a PR", "♛ Take the crown". "Open a PR" says CI scores it again "on
    fresh inputs" only when there is an open or pending challenge that is not
@@ -445,7 +446,8 @@ in its place. Its links (header and footer alike) are absolute, under
    for an open challenge with only its baseline); the cost per check now in ada
    and "was" the baseline's, for a `[cost]` in lovelace only (a cost in another
    unit, or none, is a dash); how many times cheaper (`was ÷ now`, `1.00×` with
-   only a baseline); the number of people who entered; and a "View →" link. A
+   only a baseline); the number of people who entered (a `by` that passes the
+   login rule, as on the People page); and a "View →" link. A
    research challenge has no crown line. With nothing listed or upcoming: "No
    challenges are open yet."
 4. **Latest activity**: the 15 newest attempts (who, what, challenge, score,
@@ -559,7 +561,7 @@ repository".
 The generated prompt is `context.toml`'s `agent_prompt` when set, else:
 
 ```
-Join the <site title> challenge <slug>: <display title>.
+Join the <slug> challenge on <site title>: <display title>.
 My GitHub login is <your-github-login>.
 
 In a new folder, run:

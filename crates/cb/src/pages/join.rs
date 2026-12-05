@@ -249,7 +249,7 @@ mod tests {
         );
         // Patch mode: the prompt in a pre.code, with the copy button that targets it.
         assert!(page.contains(
-            "<pre class=\"code\" id=\"prompt-b-patch\" tabindex=\"0\">Join the Cardano post-quantum challenges challenge b-patch: title b-patch.\n"
+            "<pre class=\"code\" id=\"prompt-b-patch\" tabindex=\"0\">Join the b-patch challenge on Cardano post-quantum challenges: title b-patch.\n"
         ), "{page}");
         assert!(page.contains("  scripts/join.sh b-patch\n"));
         assert!(page.contains("<button type=\"button\" class=\"copy\" data-copy=\"prompt-b-patch\" hidden=\"\">Copy prompt</button>"));

@@ -1996,7 +1996,7 @@ mod tests {
         let e = &e[..e.find("</section>").unwrap()];
         // In order: the prompt and its button, By hand, the rules, the links.
         let order = [
-            "<pre class=\"code\" id=\"prompt-aiken-lms\" tabindex=\"0\">Join the Cardano post-quantum challenges challenge aiken-lms: LMS signatures in Plutus V3.\nMy GitHub login is &lt;your-github-login&gt;.\n",
+            "<pre class=\"code\" id=\"prompt-aiken-lms\" tabindex=\"0\">Join the aiken-lms challenge on Cardano post-quantum challenges: LMS signatures in Plutus V3.\nMy GitHub login is &lt;your-github-login&gt;.\n",
             "<button type=\"button\" class=\"copy\" data-copy=\"prompt-aiken-lms\" hidden=\"\">Copy prompt</button>",
             "<details class=\"byhand\"><summary>By hand</summary>",
             "<pre class=\"code\" id=\"byhand-aiken-lms\" tabindex=\"0\">scripts/get-cb.sh\nexport PATH=&quot;$PWD/bin:$PATH&quot;\ngit switch -c yourlogin-short-name\ncb work aiken-lms\ncb score aiken-lms\ncb submit aiken-lms --summary &quot;what you changed&quot;</pre>",

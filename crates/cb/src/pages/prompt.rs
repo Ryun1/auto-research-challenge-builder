@@ -164,7 +164,7 @@ pub(crate) fn generated(c: &Value, cfg: &SiteConfig) -> Option<String> {
     }
     let slug = str_of(&c["slug"]);
     let mut p = format!(
-        "Join the {} challenge {slug}: {}.\nMy GitHub login is {LOGIN}.\n\n",
+        "Join the {slug} challenge on {}: {}.\nMy GitHub login is {LOGIN}.\n\n",
         one_line(&cfg.title),
         title_phrase(c)
     );
@@ -222,7 +222,7 @@ mod tests {
         cfg.join = Some("scripts/join.sh".into());
         assert_eq!(
             generated(&lms(), &cfg).unwrap(),
-            "Join the Cardano post-quantum challenges challenge aiken-lms: LMS signatures in Plutus V3.
+            "Join the aiken-lms challenge on Cardano post-quantum challenges: LMS signatures in Plutus V3.
 My GitHub login is <your-github-login>.
 
 In a new folder, run:
@@ -257,7 +257,7 @@ Open a pull request (`cb submit`) only when I say."
             let p = generated(&c, &cfg).unwrap();
             assert!(
                 p.starts_with(&format!(
-                    "Join the Cardano post-quantum challenges challenge s: {want}.\n"
+                    "Join the s challenge on Cardano post-quantum challenges: {want}.\n"
                 )),
                 "{p}"
             );
