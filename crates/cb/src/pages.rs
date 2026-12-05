@@ -466,6 +466,8 @@ pub fn challenge(
         })
         .collect();
     let repo = root.parent().unwrap_or(root);
+    // Patch mode: the blob id of each landed file, asked once per id.
+    let mut blob_ids: std::collections::HashMap<String, Option<String>> = Default::default();
     // Newest first.
     let attempts: Vec<Value> = results
         .iter()
@@ -474,8 +476,9 @@ pub fn challenge(
             let commit = str_of(&r["commit"]);
             let scored = matches!(str_of(&r["status"]), "promoted" | "valid_claim_better");
             // In-place: a scored commit's change to the editable paths. Patch:
-            // every attempt's patch, one per submission id: the landed file, or
-            // for a patch since deleted from the tree the blob its entry recorded.
+            // every attempt's patch, one per submission id, only from the file in the tree
+            // being built (ruling S21: never from the object store), and only when it is the
+            // patch the entry recorded (its blob id equals `patch_sha`, when there is one).
             let diff = match spec.patch_mode() {
                 None => scored
                     .then(|| patch(repo, slug, spec.editable(), str_of(&r["stage"]), commit))
@@ -484,9 +487,18 @@ pub fn challenge(
                 Some(_) => (r["stage"] != "baseline")
                     .then(|| data::submission_id(&r["submission"]))
                     .flatten()
+                    .filter(|id| {
+                        r["patch_sha"].is_null() || {
+                            let blob = blob_ids.entry(id.to_string()).or_insert_with(|| {
+                                crate::pipeline::patch_blob_id(root, slug, id)
+                                    .ok()
+                                    .map(|s| s.trim().to_string())
+                            });
+                            blob.is_some() && r["patch_sha"].as_str() == blob.as_deref()
+                        }
+                    })
                     .and_then(|id| {
                         landed_patch(&dir, id)
-                            .or_else(|| data::blob_patch(repo, r["patch_sha"].as_str()?))
                             .map(|text| (format!("diffs/{slug}/{id}.patch"), text))
                     }),
             }

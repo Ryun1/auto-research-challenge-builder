@@ -22,11 +22,13 @@ pub(crate) enum ChartSize {
     Narrow,
 }
 
-/// One point: seconds since 1970, value, its `<title>`.
+/// One point: seconds since 1970, value, its `<title>`, and whether the value is only a PR
+/// claim (patch mode: a submission whose newest scored entry was not measured on main).
 struct Pt {
     t: i64,
     v: f64,
     title: String,
+    claim: bool,
 }
 
 /// What the chart draws, read from the challenge JSON.
@@ -42,6 +44,10 @@ struct Series {
     /// End of the time axis: `generated_at` (open), else the newest point.
     now: i64,
 }
+
+/// Said in the chart's text when a hollow dot is a value claimed at the pull request.
+const CLAIM_NOTE: &str =
+    "A dot marked (claim) is a value claimed at the pull request, not measured on main.";
 
 fn finite(v: &Value) -> Option<f64> {
     v.as_f64().filter(|x| x.is_finite())
@@ -76,12 +82,16 @@ fn who(a: &Value) -> &str {
     }
 }
 
-/// `Record: 1.3418, alice-unrolled, 2026-12-03 11:00 UTC`
+/// `Record: 1.3418, alice-unrolled, 2026-12-03 11:00 UTC`; a value from a PR-stage entry
+/// reads `1.3601 (claim, not measured on main)`, as the lineage marks a claim.
 fn point_title(c: &Value, word: &str, v: Option<f64>, a: &Value) -> String {
     let mut s = word.to_string();
     if v.is_some() {
         s.push_str(": ");
         s.push_str(&vt(c, v));
+        if a["stage"] != "promotion" {
+            s.push_str(" (claim, not measured on main)");
+        }
     }
     for part in [who(a), &num::utc(str_of(&a["at"]))] {
         if !part.trim().is_empty() {
@@ -130,6 +140,7 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
                         t,
                         v,
                         title: point_title(c, word, Some(v), a),
+                        claim: false,
                     });
                 }
             }
@@ -154,6 +165,7 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
                         t,
                         v,
                         title: point_title(c, word, Some(v), a),
+                        claim: stage != "promotion",
                     },
                 ));
             }
@@ -167,7 +179,15 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
             _ if !patch && stage == "promotion" => {
                 if let Some(v) = v {
                     let title = point_title(c, word, Some(v), a);
-                    tries.push(("", Pt { t, v, title }));
+                    tries.push((
+                        "",
+                        Pt {
+                            t,
+                            v,
+                            title,
+                            claim: false,
+                        },
+                    ));
                 }
             }
             _ => {}
@@ -201,6 +221,7 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
         t: base_t,
         v: base,
         title: base_title,
+        claim: false,
     });
     // The baseline sorts first among records at the same time.
     records.reverse();
@@ -389,6 +410,9 @@ pub(crate) fn summary(c: &Value) -> Option<String> {
     ));
     if !is_patch(c) {
         s.push_str(" PR checks are not shown: only decisions on main.");
+    } else if series(c, "").is_some_and(|s| s.tries.iter().any(|p| p.claim)) {
+        s.push(' ');
+        s.push_str(CLAIM_NOTE);
     }
     Some(s)
 }
@@ -1196,10 +1220,16 @@ mod tests {
             w.contains("Valid, not a record: 1.1100, b, 2026-12-03 11:00 UTC"),
             "{w}"
         );
+        // e's only value is its PR claim: the dot says so, and so does the chart's own text.
         assert!(
-            w.contains("Rejected on main: 1.3000, e, 2026-12-04 10:00 UTC"),
+            w.contains(
+                "Rejected on main: 1.3000 (claim, not measured on main), e, 2026-12-04 10:00 UTC"
+            ),
             "{w}"
         );
+        assert!(!w.contains("Rejected on main: 1.3000,"), "{w}");
+        assert!(w.contains(CLAIM_NOTE), "{w}");
+        assert!(summary(&c).unwrap().contains(CLAIM_NOTE));
         assert!(
             w.contains("Failed checks, bad, 2026-12-01 10:00 UTC"),
             "{w}"
@@ -1210,6 +1240,47 @@ mod tests {
         // the step: one H…V pair per record, then a run to the end
         let d = &w[w.find(" d=\"").unwrap()..];
         assert_eq!(count(&d[..d.find("\" ").unwrap()], "V"), 1);
+    }
+
+    /// The fixture's erin-kc-appends was rejected on main with no value measured there: its
+    /// dot is its PR claim, and says so; a chart with no such dot has no claim note.
+    #[test]
+    fn a_claimed_value_is_never_drawn_as_measured() {
+        let (out, _) = crate::pages::layout::fixture_site("chart-claim");
+        let page = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
+        assert!(
+            page.contains(
+                "Rejected on main: 1.3601 (claim, not measured on main), erin-kc-appends"
+            ),
+            "{page}"
+        );
+        assert!(!page.contains("Rejected on main: 1.3601,"));
+        assert!(page.contains(CLAIM_NOTE));
+        // Only decisions on main: no claim note.
+        let c = ch(
+            "maximise",
+            json!(1.0),
+            json!(1.2),
+            vec![
+                base_entry(json!(1.0)),
+                att(
+                    "2026-12-02T12:00:00Z",
+                    "promotion",
+                    "promoted",
+                    json!(1.25),
+                    "a",
+                ),
+                att(
+                    "2026-12-03T11:00:00Z",
+                    "promotion",
+                    "valid_not_promoted",
+                    json!(1.1),
+                    "b",
+                ),
+            ],
+        );
+        assert!(!summary(&c).unwrap().contains("claim"));
+        assert_eq!(crate::pages::html::dropped_attrs(), 0);
     }
 
     /// In place, a claim and its promotion cannot be paired: only decisions on main are drawn.
@@ -1337,7 +1408,11 @@ mod tests {
         );
         let s = check(&p);
         assert_eq!(count(&s[0], "pt pt-try"), 1);
-        assert!(s[0].contains("Claims a record: 1.2500, b,") && !s[0].contains("1.2100"));
+        // A PR-stage value is a claim, and says so.
+        assert!(
+            s[0].contains("Claims a record: 1.2500 (claim, not measured on main), b,")
+                && !s[0].contains("1.2100")
+        );
         assert!(!summary(&p).unwrap().contains("PR checks"));
         // a claim without a submission id falls back to its commit: drawn once, not dropped
         let mut p = p;
@@ -1356,7 +1431,9 @@ mod tests {
         rows.insert(0, orphan);
         let s = check(&p);
         assert_eq!(count(&s[0], "pt pt-try"), 2, "{}", s[0]);
-        assert!(s[0].contains("Claims a record: 1.2700, caaaaaa, 2026-12-03 05:00 UTC"));
+        assert!(s[0].contains(
+            "Claims a record: 1.2700 (claim, not measured on main), caaaaaa, 2026-12-03 05:00 UTC"
+        ));
     }
 
     /// A missing or unknown `submission_mode` reads as in place.
