@@ -86,7 +86,8 @@
     if (!btn) return;
     function show() {
       var next = THEMES[(THEMES.indexOf(t) + 1) % THEMES.length];
-      btn.textContent = "Theme: " + t;
+      attr(btn, "data-theme", t);
+      attr(btn, "title", "Theme: " + t);
       attr(btn, "aria-label", "Theme: " + t + ". Switch to " + next);
     }
     btn.addEventListener("click", function () {

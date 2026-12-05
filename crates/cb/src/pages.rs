@@ -1719,9 +1719,8 @@ mod tests {
         // Classes a page carries without a rule of their own: script hooks (a script finds
         // the element by them) and names that say what an element is where the look comes
         // from its other class or its element. Each must still be written and still unstyled.
-        const NAMES: [&str; 18] = [
+        const NAMES: [&str; 17] = [
             // enhance.js: the theme button, <html>, the open-PR list
-            "theme",
             "js",
             "pr-list",
             // research.js: hooks and names on elements styled by their other class

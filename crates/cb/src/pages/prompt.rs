@@ -12,9 +12,6 @@ use super::brief::PRIVATE_REPO;
 use super::config::SiteConfig;
 use super::html::Repo;
 
-/// The participant's login in the prompt, for them (or their agent) to fill in.
-pub(crate) const LOGIN: &str = "<your-github-login>";
-
 /// Without a join script, the branch `cb submit` sends from (it refuses `main`): the
 /// participant changes the placeholder.
 pub(crate) const BRANCH_LINE: &str = "git switch -c yourlogin-short-name";
@@ -165,7 +162,7 @@ pub(crate) fn generated(c: &Value, cfg: &SiteConfig) -> Option<String> {
     }
     let slug = str_of(&c["slug"]);
     let mut p = format!(
-        "Join the {slug} challenge on {}: {}.\nMy GitHub login is {LOGIN}.\n\n",
+        "Join the {slug} challenge on {}: {}.\n\n",
         one_line(&cfg.title),
         title_phrase(c)
     );
@@ -224,7 +221,6 @@ mod tests {
         assert_eq!(
             generated(&lms(), &cfg).unwrap(),
             "Join the aiken-lms challenge on Cardano post-quantum challenges: LMS signatures in Plutus V3.
-My GitHub login is <your-github-login>.
 
 In a new folder, run:
   gh repo fork Ryun1/cardano-pq-challenges --clone

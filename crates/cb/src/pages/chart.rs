@@ -377,6 +377,31 @@ thread_local! {
     static CLAMPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The `[[targets]]` the chart draws as lines: comparable ones (scored as a program is) with a
+/// label and a value above 0, within ten times the baseline either way so that one far target
+/// does not flatten the records. Each as (label, value), at most three.
+fn goals(c: &Value) -> Vec<(String, f64)> {
+    let Some(base) = finite(&c["baseline"]["value"]).filter(|b| *b > 0.0) else {
+        return Vec::new();
+    };
+    c["targets"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter(|t| t["comparable"] == "comparable")
+        .filter_map(|t| {
+            let label = str_of(&t["label"])
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let v = finite(&t["value"])?;
+            (!label.is_empty() && v > 0.0 && v / base <= 10.0 && base / v <= 10.0)
+                .then_some((label, v))
+        })
+        .take(3)
+        .collect()
+}
+
 /// The plain words the chart and its note say: baseline, record, the bar, how many records.
 pub(crate) fn summary(c: &Value) -> Option<String> {
     let base = finite(&c["baseline"]["value"])?;
@@ -402,6 +427,9 @@ pub(crate) fn summary(c: &Value) -> Option<String> {
         if let Some(t) = num::target_text(c) {
             s.push_str(&format!("; to set a record: {}", num::minus(&t)));
         }
+    }
+    for (label, v) in goals(c) {
+        s.push_str(&format!("; {label}: {}", num::minus(&vt(c, Some(v)))));
     }
     let better = if c["direction"] == "maximise" {
         "higher"
@@ -448,6 +476,8 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
 
     let mut vals: Vec<f64> = s.records.iter().chain(&s.tries).map(|p| p.v).collect();
     vals.extend(s.to_beat.filter(|_| c["state"] != "closed"));
+    let goals = goals(c);
+    vals.extend(goals.iter().map(|g| g.1));
     let ys = Scale::new(&vals, 0.18, 0.22);
     let y = |v: f64| {
         let f = ys.frac(v);
@@ -598,6 +628,26 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
             g.push(label_at("", w - r, ty - 6.0, "end", &format!("bar {tt}")));
         }
         body.push(el("g", &[("class", "bar-line")], g));
+    }
+
+    // the comparable reference points: a dotted line each, its label at the start
+    let mut gl = Html::default();
+    for (label, v) in &goals {
+        let gy = y(*v);
+        gl.push(line("", l, w - r, gy, gy, Html::default()));
+        // With an ada axis, what one check would cost at that score.
+        let mut value = num::minus(&vt(c, Some(*v)));
+        if let Some(was) = was {
+            value.push_str(&format!(" · {}", super::data::ada(was / v)));
+        }
+        let words = match size {
+            ChartSize::Wide => format!("{label} {value}"),
+            ChartSize::Narrow => value,
+        };
+        gl.push(label_at("", l + 6.0, gy - 6.0, "start", &words));
+    }
+    if !gl.is_empty() {
+        body.push(el("g", &[("class", "goal-line")], gl));
     }
 
     // labels: the baseline at its point, the standing record at the end
@@ -924,6 +974,40 @@ mod tests {
         assert!(summary(&c).is_none());
         let c = ch("maximise", json!(f64::NAN), json!(1.0), vec![]);
         assert!(record_chart(&c, AT, ChartSize::Wide).is_none());
+    }
+
+    /// A comparable reference point within ten times the baseline is a labelled line (its
+    /// value only on the narrow chart) and is in the summary; a different-kind one or a far
+    /// one is not drawn.
+    #[test]
+    fn comparable_targets_are_drawn_as_lines() {
+        let mut c = ch(
+            "maximise",
+            json!(1.0),
+            json!(1.025),
+            vec![base_entry(json!(1.0))],
+        );
+        c["targets"] = json!([
+            {"label": "Fits one transaction", "comparable": "comparable", "value": 4.49},
+            {"label": "Builtin", "comparable": "different", "value": 3.0},
+            {"label": "Far", "comparable": "comparable", "value": 86.9},
+        ]);
+        let s = check(&c);
+        assert_eq!(count(&s[0], "class=\"goal-line\""), 1, "{}", s[0]);
+        assert!(s[0].contains(">Fits one transaction 4.4900<"), "{}", s[0]);
+        assert!(
+            !s[0].contains("Builtin") && !s[0].contains("Far"),
+            "{}",
+            s[0]
+        );
+        assert!(
+            s[1].contains(">4.4900<") && !s[1].contains(">Fits one"),
+            "{}",
+            s[1]
+        );
+        assert!(summary(&c)
+            .unwrap()
+            .contains("; Fits one transaction: 4.4900"));
     }
 
     #[test]
