@@ -166,7 +166,7 @@ Make an on-chain check of an LMS (RFC 8554) hash-based signature as cheap as it 
 
 const PROMPT: &str = "Run `cb work aiken-lms` to get a working copy of the challenge.
 Make the script in `work/aiken-lms/` cheaper while it still verifies every case, and check it with `cb work aiken-lms` again.
-When it is faster, write your patch with `cb patch` and open a pull request that adds only that file.
+When it is cheaper, write your patch from the `cb work aiken-lms` copy with `cb patch` and open a pull request that adds only that file.
 ";
 
 const SUBMITTING: &str = "# Submitting to aiken-lms
@@ -236,6 +236,78 @@ const ROWS: [Row; 17] = [
     ("2026-12-04T12:00:00Z", "pr", "valid_claim_better", "frank-w-batch", "frank", Some(1.3600), Some("alice-unrolled"), Some(8)),
     ("2026-12-04T13:00:00Z", "pr", "rejected", "bob-constant", "bob", None, Some("baseline"), Some(2)),
 ];
+
+/// (id, builds_on, model, harness, summary)
+type HeaderRow = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+    &'static str,
+);
+
+/// The header of each landed patch: (id, builds_on, model, harness, summary). Every results
+/// entry of that submission carries the same model, harness and summary, as `pipeline::record`
+/// copies them from the header; no `Model` gives `model: ""`, no `Harness` no `harness` key.
+/// The one deliberate difference: mallory-xss's results entries carry `HOSTILE_SUMMARY` and a
+/// bidi `harness`, which a header refuses (they stand for entries written by other means).
+const HEADERS: [HeaderRow; 6] = [
+    (
+        "alice-prefix-once",
+        "baseline",
+        Some("claude-fable-5-2"),
+        Some("claude-code"),
+        "build the I‖q prefix once",
+    ),
+    (
+        "carol-bitwise-digits",
+        "alice-prefix-once",
+        Some("gpt-6"),
+        Some("codex"),
+        "read Winternitz digits with bitwise ops",
+    ),
+    (
+        "dave-tidy",
+        "alice-prefix-once",
+        None,
+        None,
+        "tidy the helper names",
+    ),
+    (
+        "alice-unrolled",
+        "carol-bitwise-digits",
+        Some("claude-fable-5-2"),
+        Some("claude-code"),
+        "unroll the Winternitz chains",
+    ),
+    (
+        "mallory-xss",
+        "baseline",
+        Some("<b>m</b>"),
+        Some("claude-code"),
+        "<img src=x onerror=alert(1)>",
+    ),
+    (
+        "frank-w-batch",
+        "alice-unrolled",
+        Some("claude-fable-5-2"),
+        Some("claude-code"),
+        "batch the W hash calls",
+    ),
+];
+
+fn header(id: &str) -> Option<Header> {
+    HEADERS
+        .iter()
+        .find(|h| h.0 == id)
+        .map(|&(_, builds_on, model, harness, summary)| Header {
+            challenge: SLUG.into(),
+            builds_on: builds_on.into(),
+            summary: summary.into(),
+            model: model.map(String::from),
+            harness: harness.map(String::from),
+        })
+}
 
 /// (key, baseline value) of the cost metrics, which a submission's runs scale by `1/value`.
 const COSTS: [(&str, f64); 6] = [
@@ -319,23 +391,21 @@ fn entry(i: usize, row: &Row) -> Value {
     if let Some(p) = pr {
         e["pr"] = p.into();
     }
+    if let Some(h) = header(id) {
+        e["model"] = h.model.unwrap_or_default().into();
+        match h.harness {
+            Some(x) => e["harness"] = x.into(),
+            None => drop(e.as_object_mut().unwrap().remove("harness")),
+        }
+        e["summary"] = h.summary.into();
+    }
     match i {
-        2 => e["summary"] = "build the I‖q prefix once".into(),
         3 => e["record_before"] = 1.0.into(),
         4 => {
             e["reason"] =
                 "verify failed: case 2 (salted valid) returned 0 at /home/runner/x".into();
             e["summary"] = "always return 0".into();
         }
-        5 => {
-            e["model"] = "gpt-6".into();
-            e["harness"] = "codex".into();
-        }
-        7 => {
-            e["model"] = "".into();
-            e.as_object_mut().unwrap().remove("harness");
-        }
-        9 => e["summary"] = "unroll the Winternitz chains".into(),
         10 => e["reason"] = "infra: runner lost".into(),
         13 => e["reason"] = "verify failed: case 4 (partial compare)".into(),
         14 | 15 => {
@@ -381,22 +451,9 @@ fn hex_diff(id: &str, extra: &[&str]) -> String {
     d
 }
 
-/// A landed patch file: header (model and harness by author), blank line, notes, diff.
-fn patch_text(id: &str, builds_on: &str, summary: &str, notes: &str, diff: &str) -> String {
-    let (model, harness) = match id {
-        "carol-bitwise-digits" => (Some("gpt-6"), Some("codex")),
-        "dave-tidy" => (None, None),
-        "mallory-xss" => (Some("<b>m</b>"), Some("claude-code")),
-        _ => (Some("claude-fable-5-2"), Some("claude-code")),
-    };
-    let header = Header {
-        challenge: SLUG.into(),
-        builds_on: builds_on.into(),
-        summary: summary.into(),
-        model: model.map(String::from),
-        harness: harness.map(String::from),
-    };
-    format!("{}{notes}\n{diff}", header.render())
+/// A landed patch file: its `HEADERS` header, blank line, notes, diff.
+fn patch_text(id: &str, notes: &str, diff: &str) -> String {
+    format!("{}{notes}\n{diff}", header(id).unwrap().render())
 }
 
 fn landed_patches() -> Vec<(&'static str, String)> {
@@ -404,37 +461,22 @@ fn landed_patches() -> Vec<(&'static str, String)> {
         format!("{a}\nMeasured with cb score on the salted sample before opening the PR.\n")
     };
     let lms = "diff --git a/src/lms.ak b/src/lms.ak\n--- a/src/lms.ak\n+++ b/src/lms.ak\n@@ -40,0 +41,3 @@\n+fn chain_15(x: ByteArray) -> ByteArray {\n+  x |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step\n+}\n";
-    let simple = |id: &'static str, builds_on: &str, summary: &str, first: &str| {
-        (
-            id,
-            patch_text(id, builds_on, summary, &notes(first), &hex_diff(id, &[])),
-        )
-    };
+    let simple =
+        |id: &'static str, first: &str| (id, patch_text(id, &notes(first), &hex_diff(id, &[])));
     vec![
         simple(
             "alice-prefix-once",
-            "baseline",
-            "build the I‖q prefix once",
             "The I‖q prefix is the same for every hash in a chain, so it is built once.",
         ),
         simple(
             "carol-bitwise-digits",
-            "alice-prefix-once",
-            "read Winternitz digits with bitwise ops",
             "Digits come from shifts and masks instead of division.",
         ),
-        simple(
-            "dave-tidy",
-            "alice-prefix-once",
-            "tidy the helper names",
-            "Renames only; the cost should not move.",
-        ),
+        simple("dave-tidy", "Renames only; the cost should not move."),
         (
             "alice-unrolled",
             patch_text(
                 "alice-unrolled",
-                "carol-bitwise-digits",
-                "unroll the Winternitz chains",
                 &notes("Each chain is unrolled to its fixed length of 15 steps."),
                 &(hex_diff("alice-unrolled", &[]) + lms),
             ),
@@ -443,16 +485,12 @@ fn landed_patches() -> Vec<(&'static str, String)> {
             "mallory-xss",
             patch_text(
                 "mallory-xss",
-                "baseline",
-                "<img src=x onerror=alert(1)>",
                 HOSTILE_NOTES,
                 &hex_diff("mallory-xss", &["// \u{202E}hidden\u{202C}"]),
             ),
         ),
         simple(
             "frank-w-batch",
-            "alice-unrolled",
-            "batch the W hash calls",
             "Hashes of one chain step are batched into one call.",
         ),
     ]
@@ -735,6 +773,82 @@ mod tests {
             1,
         );
         assert!(crate::patch::split(&refused).is_err());
+    }
+
+    /// Each landed patch's header model, harness and summary are on every results entry of
+    /// its submission, as `pipeline::record` copies them; mallory-xss's summary and harness
+    /// are the one deliberate exception (a header refuses the hostile text).
+    #[test]
+    fn results_entries_agree_with_their_patch_header() {
+        let ch = pq_repo().join("challenges").join(SLUG);
+        let r = read_results(ch.parent().unwrap(), SLUG).unwrap();
+        let mut checked = 0;
+        for f in std::fs::read_dir(ch.join("submissions")).unwrap().flatten() {
+            let name = f.file_name().into_string().unwrap();
+            let id = name.strip_suffix(".patch").unwrap();
+            let text = std::fs::read_to_string(f.path()).unwrap();
+            let (h, _, _) = crate::patch::split(&text).unwrap();
+            let entries: Vec<&Value> = r.iter().filter(|e| e["submission"] == id).collect();
+            assert!(!entries.is_empty(), "{id}");
+            for e in entries {
+                assert_eq!(
+                    e["model"],
+                    h.model.clone().unwrap_or_default(),
+                    "{id} model"
+                );
+                let builds_on = if id == "mallory-xss" {
+                    MALLORY_BUILDS_ON
+                } else {
+                    h.builds_on.as_str()
+                };
+                assert_eq!(e["builds_on"], builds_on, "{id} builds_on");
+                if id == "mallory-xss" {
+                    assert_eq!(e["summary"], HOSTILE_SUMMARY);
+                    assert_eq!(e["harness"], "claude\u{202E}edoc");
+                    continue;
+                }
+                assert_eq!(e["summary"], h.summary.as_str(), "{id} summary");
+                assert_eq!(
+                    e.get("harness").and_then(Value::as_str),
+                    h.harness.as_deref(),
+                    "{id} harness"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 10);
+        let carol = r
+            .iter()
+            .find(|e| e["submission"] == "carol-bitwise-digits" && e["stage"] == "promotion")
+            .unwrap();
+        assert_eq!(
+            (carol["model"].as_str(), carol["harness"].as_str()),
+            (Some("gpt-6"), Some("codex"))
+        );
+        for dave in r.iter().filter(|e| e["submission"] == "dave-tidy") {
+            assert_eq!(dave["model"], "");
+            assert!(dave.get("harness").is_none());
+        }
+        let base = &r[0];
+        assert_eq!(
+            (base["model"].as_str(), base["harness"].as_str()),
+            (Some("claude-fable-5-2"), Some("claude-code"))
+        );
+        assert!(base.get("summary").is_none());
+        assert_eq!(r[3]["summary"], "always return 0");
+        assert!(r
+            .iter()
+            .filter(|e| e["submission"] == "erin-kc-appends")
+            .all(|e| e.get("summary").is_none()));
+    }
+
+    #[test]
+    fn the_prompt_uses_cb_work_on_every_line() {
+        let p = std::fs::read_to_string(pq_repo().join("challenges").join(SLUG).join("PROMPT.md"))
+            .unwrap();
+        assert_eq!(p.lines().count(), 3);
+        assert!(p.lines().all(|l| l.contains("cb work aiken-lms")), "{p}");
+        assert!(p.contains("cheaper") && !p.contains("faster"));
     }
 
     #[test]
