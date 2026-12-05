@@ -218,6 +218,8 @@ mod tests {
             by,
             model: "m",
             at: "2026-09-30T00:00:00Z",
+            submission: None,
+            meta: None,
         };
         record(
             &root,

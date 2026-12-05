@@ -222,6 +222,8 @@ mod tests {
             by: "u",
             model: "",
             at: "t",
+            submission: None,
+            meta: None,
         }
     }
 

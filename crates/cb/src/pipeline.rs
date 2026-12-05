@@ -383,11 +383,8 @@ pub fn record_tree(root: &Path, slug: &str) -> Result<Option<(String, PathBuf)>,
         let Some(rec) = current_record(&results) else {
             return Ok(None);
         };
-        let id = match (rec["submission"].as_str(), rec["status"].as_str()) {
-            (Some(id), _) => id,
-            // A baseline entry written before `record` named its submission.
-            (None, Some("baseline")) => "baseline",
-            (None, _) => return Err("the current record names no submission".into()),
+        let Some(id) = patch_record_id(rec) else {
+            return Err("the current record names no submission".into());
         };
         if id == "baseline" {
             return Ok(Some((id.into(), root.join(slug).join("baseline"))));
@@ -649,6 +646,55 @@ pub struct Attempt<'a> {
     pub by: &'a str,
     pub model: &'a str,
     pub at: &'a str,
+    /// Patch mode: the submission id the attempt is for.
+    pub submission: Option<&'a str>,
+    /// Patch mode: header and provenance fields to record (see `META_KEYS`).
+    pub meta: Option<&'a Value>,
+}
+
+/// The identity a record is compared by: `submission` if the entry has one, else `commit`.
+pub fn record_identity(entry: &Value) -> Option<&str> {
+    entry["submission"]
+        .as_str()
+        .or_else(|| entry["commit"].as_str())
+}
+
+/// Patch mode: the record entry's submission id; a `baseline` entry written before `record`
+/// named its submission counts as "baseline".
+fn patch_record_id(rec: &Value) -> Option<&str> {
+    match (rec["submission"].as_str(), rec["status"].as_str()) {
+        (Some(id), _) => Some(id),
+        (None, Some("baseline")) => Some("baseline"),
+        (None, _) => None,
+    }
+}
+
+/// The `Attempt::meta` keys an entry records; any other key is dropped.
+const META_KEYS: [&str; 7] = [
+    "builds_on",
+    "harness",
+    "summary",
+    "pr",
+    "by_id",
+    "patch_sha",
+    "tree",
+];
+/// Longest meta string an entry records, in characters.
+const MAX_META_CHARS: usize = 200;
+
+/// The recordable part of `meta`: `META_KEYS` only, strings cut to `MAX_META_CHARS`, numbers
+/// as they are, anything else dropped.
+fn meta_fields(meta: &Value) -> Vec<(&'static str, Value)> {
+    META_KEYS
+        .iter()
+        .filter_map(|&k| match &meta[k] {
+            Value::String(s) => {
+                Some((k, s.chars().take(MAX_META_CHARS).collect::<String>().into()))
+            }
+            n @ Value::Number(_) => Some((k, n.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 fn results_path(root: &Path, slug: &str) -> PathBuf {
@@ -681,6 +727,20 @@ pub fn current_record(results: &[Value]) -> Option<&Value> {
 /// runs for promotion and baseline, one claim for a PR.
 pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Value, String> {
     let spec = Spec::load(&root.join(slug))?;
+    let patch_mode = spec.patch_mode().is_some();
+    // Patch mode: every entry names its submission; a baseline's is "baseline".
+    let submission = match (patch_mode, a.stage, a.submission) {
+        (true, "baseline", _) => Some("baseline"),
+        (true, _, Some(id)) if patch::is_id(id) => Some(id),
+        (true, _, Some(id)) => {
+            return Err(format!("submission id {:?} is not a valid id", esc(id)))
+        }
+        (true, stage, None) => {
+            return Err(format!("patch mode: stage {stage} needs a submission id"))
+        }
+        (false, _, Some(_)) => return Err("a submission id is for patch-mode challenges".into()),
+        (false, _, None) => None,
+    };
     let results = read_results(root, slug)?;
     let m = spec.objective.min_improvement_bips as f64 / 10_000.0;
     let maximise = spec.challenge.direction == "maximise";
@@ -707,11 +767,16 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
     // different samples.
     let ratios: Vec<Option<f64>> = runs.iter().map(|r| r["paired"]["ratio"].as_f64()).collect();
     let paired = a.stage == "promotion" && ratios.iter().all(Option::is_some);
-    let record_commit_now = record.and_then(|r| r["commit"].as_str());
+    // Which record the runs were paired against: its submission id in patch mode, else its commit.
+    let (paired_key, record_now) = if patch_mode {
+        ("submission", record.and_then(patch_record_id))
+    } else {
+        ("commit", record.and_then(record_identity))
+    };
     let stale = paired
         && runs
             .iter()
-            .any(|r| r["paired"]["commit"].as_str() != record_commit_now);
+            .any(|r| r["paired"][paired_key].as_str() != record_now);
     // What the runs are compared on: candidate/record when paired, else the value.
     let compared = if paired { &ratios } else { &values };
     // Whether one run, on its own, clears the bar against the record.
@@ -754,7 +819,7 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
                 "infra_failed",
                 format!(
                     "paired against a record other than the current one ({})",
-                    record_commit_now.unwrap_or("none")
+                    record_now.unwrap_or("none")
                 ),
             )
         } else if !agree && a.stage == "baseline" {
@@ -814,7 +879,7 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
             }
         };
     let mean = values.iter().flatten().sum::<f64>() / values.iter().flatten().count().max(1) as f64;
-    let entry = json!({
+    let mut entry = json!({
         "schema": RESULTS_SCHEMA, "at": a.at, "stage": a.stage, "status": status, "reason": reason,
         "slug": slug, "commit": a.commit, "by": a.by, "model": a.model,
         "expr": spec.objective.expr, "value": if values.iter().all(Option::is_some) { json!(mean) } else { Value::Null },
@@ -824,6 +889,12 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
                                            // which inputs were scored (e.g. a fresh pool's provenance)
                                            "verify_detail": r["verify"]["detail"]})).collect::<Vec<_>>(),
     });
+    if let Some(id) = submission {
+        entry["submission"] = id.into();
+        for (k, v) in a.meta.map(meta_fields).unwrap_or_default() {
+            entry[k] = v;
+        }
+    }
     let path = results_path(root, slug);
     let mut line = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
     line.push('\n');
@@ -971,6 +1042,8 @@ pub(crate) mod tests {
             by: "baseline",
             model: "",
             at: "t0",
+            submission: None,
+            meta: None,
         };
         assert_eq!(record(root, "toy", &b, &at).unwrap()["status"], "baseline");
     }
@@ -1051,6 +1124,8 @@ pub(crate) mod tests {
             by: "baseline",
             model: "",
             at: "t0",
+            submission: None,
+            meta: None,
         };
         let b = [run(Source::Baseline), run(Source::Baseline)];
         assert_eq!(b[0]["status"], "valid", "{}", b[0]);
@@ -1124,6 +1199,8 @@ pub(crate) mod tests {
             by: "baseline",
             model: "",
             at: "t0",
+            submission: None,
+            meta: None,
         };
         let b = [
             score(&root, "toy", Source::Baseline, false, None).unwrap(),
@@ -1174,6 +1251,8 @@ pub(crate) mod tests {
             by: "b",
             model: "",
             at: "t",
+            submission: None,
+            meta: None,
         };
         let v = |x: f64| json!({"slug": "toy", "status": "valid", "value": x});
         assert_eq!(
@@ -1194,6 +1273,8 @@ pub(crate) mod tests {
             by: "b",
             model: "",
             at: "t",
+            submission: None,
+            meta: None,
         };
         let v = |x: f64| json!({"slug": "toy", "status": "valid", "value": x});
         record(&root, "toy", &[v(50.0), v(50.0)], &base).unwrap();
@@ -1372,6 +1453,137 @@ pub(crate) mod tests {
         assert_eq!(id, "alice-first");
         let c = score(&root, "toy", Source::Tree(&cand), false, Some((&id, &tree))).unwrap();
         assert_eq!(c["paired"]["ratio"], 1.0);
+    }
+
+    /// One un-paired score claim for the landed patch `id`.
+    fn claim_for(root: &Path, id: &str) -> Value {
+        let t = patched_tree(
+            root,
+            "toy",
+            &root.join(format!("toy/submissions/{id}.patch")),
+        )
+        .unwrap();
+        score(root, "toy", Source::Tree(&t), false, None).unwrap()
+    }
+
+    /// Two scores of `tree`, each paired against the current record.
+    fn paired_runs_of(root: &Path, tree: &Path) -> Vec<Value> {
+        let (rec, rec_tree) = record_tree(root, "toy").unwrap().unwrap();
+        (0..2)
+            .map(|_| {
+                score(
+                    root,
+                    "toy",
+                    Source::Tree(tree),
+                    false,
+                    Some((&rec, &rec_tree)),
+                )
+                .unwrap()
+            })
+            .collect()
+    }
+
+    /// Two scores of the landed patch `id`, paired against the current record.
+    fn paired_runs(root: &Path, id: &str) -> Vec<Value> {
+        let t = patched_tree(
+            root,
+            "toy",
+            &root.join(format!("toy/submissions/{id}.patch")),
+        )
+        .unwrap();
+        paired_runs_of(root, &t)
+    }
+
+    /// Two paired scores of a tree whose answer is `n`.
+    fn paired_runs_for_answer(root: &Path, n: u32) -> Vec<Value> {
+        let f = paths::scratch("answer-patch");
+        std::fs::write(&f, P40.replace("+40", &format!("+{n}"))).unwrap();
+        let t = patched_tree(root, "toy", &f).unwrap();
+        paired_runs_of(root, &t)
+    }
+
+    #[test]
+    fn patch_attempts_carry_their_identity_and_header() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let meta = json!({"builds_on": "baseline", "summary": "lower", "harness": "h", "pr": 7, "by_id": 99,
+                          "patch_sha": "abc", "tree": "def", "extra": "dropped"});
+        let claim = claim_for(&root, "alice-first");
+        let a = Attempt {
+            stage: "pr",
+            commit: "c1",
+            by: "alice",
+            model: "m",
+            at: "t1",
+            submission: Some("alice-first"),
+            meta: Some(&meta),
+        };
+        let e = record(&root, "toy", &[claim], &a).unwrap();
+        assert_eq!(e["status"], "valid_claim_better");
+        assert_eq!(e["submission"], "alice-first");
+        assert_eq!(e["summary"], "lower");
+        assert_eq!(e["pr"], 7);
+        assert!(e.get("extra").is_none());
+        // Controller ruling: the fixture's results.jsonl starts with another entry.
+        let results = read_results(&root, "toy").unwrap();
+        let base = results.iter().find(|e| e["stage"] == "baseline").unwrap();
+        assert_eq!(base["submission"], "baseline");
+    }
+
+    #[test]
+    fn promotion_decides_against_the_record_by_submission() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let runs = paired_runs(&root, "alice-first"); // two claims paired against "baseline"
+        let a = Attempt {
+            stage: "promotion",
+            commit: "c2",
+            by: "alice",
+            model: "",
+            at: "t2",
+            submission: Some("alice-first"),
+            meta: None,
+        };
+        assert_eq!(
+            record(&root, "toy", &runs, &a).unwrap()["status"],
+            "promoted"
+        );
+        assert_eq!(
+            record_identity(current_record(&read_results(&root, "toy").unwrap()).unwrap()),
+            Some("alice-first")
+        );
+        // the same runs are now stale: they were paired against "baseline"
+        let a2 = Attempt {
+            submission: Some("bob-x"),
+            ..a
+        };
+        assert_eq!(
+            record(&root, "toy", &runs, &a2).unwrap()["status"],
+            "infra_failed"
+        );
+    }
+
+    #[test]
+    fn a_large_jump_is_promoted_without_review() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let runs = paired_runs_for_answer(&root, 10); // 5x better than the baseline's 50
+        let a = Attempt {
+            stage: "promotion",
+            commit: "c",
+            by: "bob",
+            model: "",
+            at: "t",
+            submission: Some("bob-big"),
+            meta: None,
+        };
+        assert_eq!(
+            record(&root, "toy", &runs, &a).unwrap()["status"],
+            "promoted"
+        );
     }
 
     #[test]

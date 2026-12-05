@@ -156,13 +156,26 @@ enum Command {
         runs: Vec<PathBuf>,
         #[arg(long)]
         commit: String,
+        /// The attempt's author (required, except with --id)
         #[arg(long)]
-        by: String,
+        by: Option<String>,
         #[arg(long, default_value = "")]
         model: String,
         /// UTC timestamp, e.g. $(date -u +%FT%TZ)
         #[arg(long)]
         at: String,
+        /// Patch mode, stage pr: the gate.json written by `cb gate`
+        #[arg(long, conflicts_with = "id")]
+        gate: Option<PathBuf>,
+        /// Patch mode, stage promotion: the landed submissions/<id>.patch
+        #[arg(long)]
+        id: Option<String>,
+        /// Patch mode: the PR number
+        #[arg(long)]
+        pr: Option<u64>,
+        /// Patch mode: the PR author's numeric account id
+        #[arg(long)]
+        by_id: Option<u64>,
     },
     /// Render a PR comment from gate/score/record JSON (untrusted text neutralised)
     Comment {
@@ -415,11 +428,28 @@ fn main() -> ExitCode {
             by,
             model,
             at,
+            gate,
+            id,
+            pr,
+            by_id,
         } => {
             let research = match challenge::challenge_type(&root.join(&slug)) {
                 Ok(t) => t == "research",
                 Err(e) => return fail(&e),
             };
+            let patch_mode = match challenge::Spec::load(&root.join(&slug)) {
+                Ok(spec) => !research && spec.patch_mode().is_some(),
+                Err(_) if research => false,
+                Err(e) => return fail(&e),
+            };
+            let patch_flags = gate.is_some() || id.is_some() || pr.is_some() || by_id.is_some();
+            if patch_flags && !patch_mode {
+                return fail("--gate, --id, --pr and --by-id are for patch-mode challenges");
+            }
+            if by.is_none() && id.is_none() {
+                return fail("--by is required (except with --id)");
+            }
+            let by_str = by.as_deref().unwrap_or("");
             if research {
                 if !matches!(stage.as_str(), "pr" | "accept" | "baseline") {
                     return fail("stage: pr, accept or baseline");
@@ -427,9 +457,11 @@ fn main() -> ExitCode {
                 let a = pipeline::Attempt {
                     stage: &stage,
                     commit: &commit,
-                    by: &by,
+                    by: by_str,
                     model: &model,
                     at: &at,
+                    submission: None,
+                    meta: None,
                 };
                 return match record_research(&root, &slug, declaration.as_deref(), &runs, &a) {
                     Ok(()) => ExitCode::SUCCESS,
@@ -442,6 +474,27 @@ fn main() -> ExitCode {
             if !matches!(stage.as_str(), "baseline" | "promotion" | "pr") {
                 return fail("stage: baseline, promotion or pr");
             }
+            if patch_mode {
+                return match record_patch(
+                    &root,
+                    &slug,
+                    &stage,
+                    &runs,
+                    &PatchFlags {
+                        gate: gate.as_deref(),
+                        id: id.as_deref(),
+                        by: by.as_deref(),
+                        pr,
+                        by_id,
+                    },
+                    &commit,
+                    &model,
+                    &at,
+                ) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => fail(&e),
+                };
+            }
             runs.iter()
                 .map(|p| pipeline::read_claim(p))
                 .collect::<Result<Vec<_>, _>>()
@@ -449,9 +502,11 @@ fn main() -> ExitCode {
                     let a = pipeline::Attempt {
                         stage: &stage,
                         commit: &commit,
-                        by: &by,
+                        by: by_str,
                         model: &model,
                         at: &at,
+                        submission: None,
+                        meta: None,
                     };
                     let entry = pipeline::record(&root, &slug, &runs, &a)?;
                     let rc = pipeline::record_commit(&root, &slug)?;
@@ -523,6 +578,181 @@ fn record_research(
     Ok(())
 }
 
+/// The patch-mode flags of `cb record`.
+struct PatchFlags<'a> {
+    gate: Option<&'a Path>,
+    id: Option<&'a str>,
+    by: Option<&'a str>,
+    pr: Option<u64>,
+    by_id: Option<u64>,
+}
+
+/// Who and what a patch-mode attempt is: its submission id (none for a baseline), author,
+/// the header's model, and the `Attempt::meta` to record.
+#[derive(Debug)]
+struct PatchAttempt {
+    id: Option<String>,
+    by: String,
+    model: Option<String>,
+    meta: Option<serde_json::Value>,
+}
+
+/// Resolves a patch-mode attempt: stage `pr` from `--gate`, stage `promotion` from `--id` and
+/// the landed patch, stage `baseline` from neither. Values taken from a gate.json or a patch are
+/// untrusted: they only ever become JSON strings, and are escaped in error messages.
+fn patch_attempt(
+    root: &Path,
+    slug: &str,
+    stage: &str,
+    f: &PatchFlags,
+) -> Result<PatchAttempt, String> {
+    use serde_json::{json, Value};
+    let str_of = |v: &Value| v.as_str().map(String::from);
+    match (stage, f.gate, f.id) {
+        ("baseline", None, None) => Ok(PatchAttempt {
+            id: None,
+            by: f.by.unwrap_or("baseline").into(),
+            model: None,
+            meta: None,
+        }),
+        ("pr", Some(path), None) => {
+            let g = pipeline::read_claim(path)?;
+            if g["ok"] != Value::Bool(true) {
+                return Err(format!("{}: the gate did not pass", path.display()));
+            }
+            if g["slug"].as_str() != Some(slug) {
+                return Err(format!(
+                    "{}: the gate is for {}, not {slug}",
+                    path.display(),
+                    pipeline::esc(&g["slug"].to_string())
+                ));
+            }
+            if g["mode"].as_str() != Some("patch") {
+                return Err(format!("{}: not a patch-mode gate", path.display()));
+            }
+            let id = match g["submission"].as_str() {
+                Some(id) if patch::is_id(id) => id.to_string(),
+                _ => {
+                    return Err(format!(
+                        "{}: submission {} is not a valid id",
+                        path.display(),
+                        pipeline::esc(&g["submission"].to_string())
+                    ))
+                }
+            };
+            let d = &g["declaration"];
+            Ok(PatchAttempt {
+                id: Some(id),
+                by: f.by.ok_or("--by is required")?.into(),
+                model: str_of(&d["model"]),
+                meta: Some(json!({"builds_on": d["builds_on"], "summary": d["summary"],
+                                  "harness": d["harness"], "patch_sha": g["patch_sha"],
+                                  "tree": g["tree"], "pr": f.pr, "by_id": f.by_id})),
+            })
+        }
+        ("promotion", None, Some(id)) => {
+            if !patch::is_id(id) {
+                return Err(format!("--id {:?} is not a valid id", pipeline::esc(id)));
+            }
+            let spec = challenge::Spec::load(&root.join(slug))?;
+            let max = spec.patch_mode().map_or(0, |s| s.max_patch_bytes);
+            let file = root
+                .join(slug)
+                .join("submissions")
+                .join(format!("{id}.patch"));
+            let len = std::fs::metadata(&file)
+                .map_err(|e| format!("{}: {e}", file.display()))?
+                .len();
+            if len > max {
+                return Err(format!(
+                    "{}: {len} bytes, over max_patch_bytes",
+                    file.display()
+                ));
+            }
+            let text =
+                std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let (header, _, _) = patch::split(&text)
+                .map_err(|e| format!("{}: {}", file.display(), pipeline::esc(&e.join("; "))))?;
+            // The gate's patch_sha: the blob id. git runs in the submissions dir, so the file
+            // is named by its (validated) file name, whatever form `root` takes.
+            let name = format!("{id}.patch");
+            let subs = root.join(slug).join("submissions");
+            let sha = pipeline::git_str(&subs, &["hash-object", "--no-filters", "--", &name])?;
+            // The PR that landed these bytes, as recorded at stage pr.
+            let results = pipeline::read_results(root, slug)?;
+            let landed = results.iter().rev().find(|e| {
+                e["stage"] == "pr"
+                    && e["submission"].as_str() == Some(id)
+                    && e["patch_sha"].as_str() == Some(&sha)
+            });
+            let from_pr = |k: &str| landed.map_or(Value::Null, |e| e[k].clone());
+            Ok(PatchAttempt {
+                id: Some(id.into()),
+                by: f
+                    .by
+                    .map(String::from)
+                    .or_else(|| landed.and_then(|e| str_of(&e["by"])))
+                    .unwrap_or_else(|| "unknown".into()),
+                model: header.model.clone(),
+                meta: Some(
+                    json!({"builds_on": header.builds_on, "summary": header.summary,
+                                  "harness": header.harness, "patch_sha": sha,
+                                  "pr": f.pr.map_or_else(|| from_pr("pr"), Value::from),
+                                  "by_id": f.by_id.map_or_else(|| from_pr("by_id"), Value::from)}),
+                ),
+            })
+        }
+        ("baseline", _, _) => Err("stage baseline takes neither --gate nor --id".into()),
+        ("pr", _, _) => Err("patch mode: stage pr needs --gate (and not --id)".into()),
+        ("promotion", _, _) => {
+            Err("patch mode: stage promotion needs --id (and not --gate)".into())
+        }
+        _ => Err("stage: baseline, promotion or pr".into()),
+    }
+}
+
+/// `cb record` for a patch-mode challenge. Prints `{"entry", "remove"}`: `remove` is the patch
+/// to delete from main when a promotion was rejected.
+#[allow(clippy::too_many_arguments)]
+fn record_patch(
+    root: &Path,
+    slug: &str,
+    stage: &str,
+    runs: &[PathBuf],
+    f: &PatchFlags,
+    commit: &str,
+    model: &str,
+    at: &str,
+) -> Result<(), String> {
+    let p = patch_attempt(root, slug, stage, f)?;
+    let runs = runs
+        .iter()
+        .map(|p| pipeline::read_claim(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let a = pipeline::Attempt {
+        stage,
+        commit,
+        by: &p.by,
+        model: p.model.as_deref().unwrap_or(model),
+        at,
+        submission: p.id.as_deref(),
+        meta: p.meta.as_ref(),
+    };
+    let entry = pipeline::record(root, slug, &runs, &a)?;
+    let remove = match (&p.id, stage, entry["status"].as_str()) {
+        (Some(id), "promotion", Some("rejected")) => Some(
+            root.join(slug)
+                .join("submissions")
+                .join(format!("{id}.patch"))
+                .display()
+                .to_string(),
+        ),
+        _ => None,
+    };
+    println!("{}", serde_json::json!({"entry": entry, "remove": remove}));
+    Ok(())
+}
+
 fn fail(msg: &str) -> ExitCode {
     eprintln!("cb: {msg}");
     ExitCode::FAILURE
@@ -575,6 +805,228 @@ fn refusal(errors: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::patchgate::tests::patch_repo;
+    use serde_json::json;
+
+    fn gate_file(g: serde_json::Value) -> PathBuf {
+        let f = paths::scratch("gate-json");
+        std::fs::write(&f, g.to_string()).unwrap();
+        f
+    }
+
+    fn good_gate() -> serde_json::Value {
+        json!({"ok": true, "slug": "toy", "mode": "patch", "submission": "alice-first",
+               "declaration": {"challenge": "toy", "builds_on": "baseline", "summary": "s",
+                               "model": "m1", "harness": "h1"},
+               "patch_sha": "abc", "tree": "def"})
+    }
+
+    #[test]
+    fn a_pr_attempt_takes_its_identity_from_the_gate() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let g = gate_file(good_gate());
+        let p = patch_attempt(
+            &root,
+            "toy",
+            "pr",
+            &PatchFlags {
+                gate: Some(&g),
+                id: None,
+                by: Some("alice"),
+                pr: Some(7),
+                by_id: Some(99),
+            },
+        )
+        .unwrap();
+        assert_eq!(p.id.as_deref(), Some("alice-first"));
+        assert_eq!(p.by, "alice");
+        assert_eq!(p.model.as_deref(), Some("m1"));
+        let m = p.meta.unwrap();
+        assert_eq!(m["summary"], "s");
+        assert_eq!(m["harness"], "h1");
+        assert_eq!(m["patch_sha"], "abc");
+        assert_eq!(m["tree"], "def");
+        assert_eq!(m["pr"], 7);
+        assert_eq!(m["by_id"], 99);
+    }
+
+    #[test]
+    fn a_gate_that_did_not_pass_or_is_for_another_challenge_is_refused() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let refused = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut g = good_gate();
+            change(&mut g);
+            patch_attempt(
+                &root,
+                "toy",
+                "pr",
+                &PatchFlags {
+                    gate: Some(&gate_file(g)),
+                    id: None,
+                    by: Some("a"),
+                    pr: None,
+                    by_id: None,
+                },
+            )
+            .unwrap_err()
+        };
+        assert!(refused(&|g| g["ok"] = false.into()).contains("did not pass"));
+        assert!(refused(&|g| g["ok"] = "true".into()).contains("did not pass"));
+        assert!(refused(&|g| g["slug"] = "other\n::x".into()).contains("other\\n::x"));
+        assert!(refused(&|g| g["mode"] = "inplace".into()).contains("patch"));
+        assert!(refused(&|g| g["submission"] = "../x".into()).contains("not a valid id"));
+        // The wrong flag for the stage.
+        let g = gate_file(good_gate());
+        assert!(patch_attempt(
+            &root,
+            "toy",
+            "promotion",
+            &PatchFlags {
+                gate: Some(&g),
+                id: None,
+                by: None,
+                pr: None,
+                by_id: None
+            }
+        )
+        .is_err());
+        assert!(patch_attempt(
+            &root,
+            "toy",
+            "pr",
+            &PatchFlags {
+                gate: None,
+                id: Some("alice-first"),
+                by: Some("a"),
+                pr: None,
+                by_id: None
+            }
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_promotion_reads_the_landed_patch_and_defaults_from_its_pr_entry() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        // The blob id the gate records for the patch.
+        let sha = pipeline::git_str(
+            &dir,
+            &[
+                "rev-parse",
+                "HEAD:challenges/toy/submissions/alice-first.patch",
+            ],
+        )
+        .unwrap();
+        // No pr entry yet: by is unknown.
+        let p = patch_attempt(
+            &root,
+            "toy",
+            "promotion",
+            &PatchFlags {
+                gate: None,
+                id: Some("alice-first"),
+                by: None,
+                pr: None,
+                by_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(p.by, "unknown");
+        assert_eq!(p.model.as_deref(), Some("m1"));
+        let m = p.meta.unwrap();
+        assert_eq!(m["summary"], "a bit lower");
+        assert_eq!(m["builds_on"], "baseline");
+        assert_eq!(m["patch_sha"], sha.as_str());
+        assert!(m["pr"].is_null());
+        // A pr entry for the same patch supplies by, by_id and pr; the latest one wins, and one
+        // for other bytes is ignored.
+        let results = root.join("toy/results.jsonl");
+        let mut text = std::fs::read_to_string(&results).unwrap();
+        for (by, sha, pr) in [
+            ("alice", sha.as_str(), 6),
+            ("alice2", sha.as_str(), 7),
+            ("mallory", "0000", 8),
+        ] {
+            text += &format!(
+                "{}\n",
+                json!({"stage": "pr", "status": "valid_claim_better", "submission": "alice-first",
+                       "patch_sha": sha, "by": by, "by_id": 99, "pr": pr})
+            );
+        }
+        std::fs::write(&results, text).unwrap();
+        let p = patch_attempt(
+            &root,
+            "toy",
+            "promotion",
+            &PatchFlags {
+                gate: None,
+                id: Some("alice-first"),
+                by: None,
+                pr: None,
+                by_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(p.by, "alice2");
+        let m = p.meta.unwrap();
+        assert_eq!(m["pr"], 7);
+        assert_eq!(m["by_id"], 99);
+        // Flags override the defaults.
+        let p = patch_attempt(
+            &root,
+            "toy",
+            "promotion",
+            &PatchFlags {
+                gate: None,
+                id: Some("alice-first"),
+                by: Some("b"),
+                pr: Some(9),
+                by_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(p.by, "b");
+        assert_eq!(p.meta.unwrap()["pr"], 9);
+    }
+
+    #[test]
+    fn a_promotion_id_is_checked_before_any_path_is_built() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        for bad in ["../../etc/passwd", "A-b", "x"] {
+            let e = patch_attempt(
+                &root,
+                "toy",
+                "promotion",
+                &PatchFlags {
+                    gate: None,
+                    id: Some(bad),
+                    by: None,
+                    pr: None,
+                    by_id: None,
+                },
+            )
+            .unwrap_err();
+            assert!(e.contains("not a valid"), "{e}");
+        }
+        let e = patch_attempt(
+            &root,
+            "toy",
+            "promotion",
+            &PatchFlags {
+                gate: None,
+                id: Some("bob-none"),
+                by: None,
+                pr: None,
+                by_id: None,
+            },
+        )
+        .unwrap_err();
+        assert!(e.contains("bob-none"), "{e}");
+    }
 
     #[test]
     fn refusal_keeps_each_error_on_one_line() {
