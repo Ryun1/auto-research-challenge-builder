@@ -400,10 +400,6 @@ pub(crate) const CROWN: &str = "    ·      ✦      ·
  |___________________|";
 
 /// The footer's "cardano-pq" wordmark, when `site.toml` sets none.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pages draw the art from the next change on")
-)]
 pub(crate) const WORDMARK: &str = "┌─┐┌─┐┬─┐┌┬┐┌─┐┌┐┌┌─┐  ┌─┐┌─┐
 │  ├─┤├┬┘ ││├─┤││││ │──├─┘│─┼┐
 └─┘┴ ┴┴└──┴┘┴ ┴┘└┘└─┘  ┴  └─┘└";
@@ -416,7 +412,7 @@ mod tests {
     /// `frag` inside a page that passes `structure_problems` on its own.
     fn page(frag: &str) -> String {
         format!(
-            "<!doctype html>\n<html lang=\"en\"><head><title>Site</title></head><body><a href=\"#main\" class=\"skip\">Skip</a><header><a href=\"index.html\" class=\"site-title\">Site</a></header><main id=\"main\" tabindex=\"-1\"><h1>T</h1>{frag}</main></body></html>"
+            "<!doctype html>\n<html lang=\"en\"><head><title>Site</title></head><body><a href=\"#main\" class=\"skip\">Skip</a><header><a href=\"index.html\" class=\"brand\">Site</a></header><main id=\"main\" tabindex=\"-1\"><h1>T</h1>{frag}</main></body></html>"
         )
     }
 

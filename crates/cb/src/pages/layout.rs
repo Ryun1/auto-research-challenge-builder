@@ -11,8 +11,8 @@
 
 use super::config::SiteConfig;
 use super::html::{
-    a, a_attrs, blank_icon, csp_meta, el, json_script, link, lit, script, text, untrusted,
-    untrusted_plain, Href, Html, LinkRel, Mime, Repo,
+    a, a_attrs, blank_icon, csp_meta, el, json_script, link, lit, script, text, untrusted_plain,
+    Href, Html, LinkRel, Mime, Repo,
 };
 use serde_json::Value;
 #[cfg(test)]
@@ -32,6 +32,8 @@ const ENHANCE_JS: &str = "assets/enhance.js";
 /// What a page says about itself; `page` puts its `main` content inside.
 pub(crate) struct Shell<'a> {
     pub cfg: &'a SiteConfig,
+    /// The header's Challenges menu, from `menu_items` at this page's depth.
+    pub menu: &'a [MenuItem],
     /// Directories below the site root: 0 for `index.html`, 1 for `<slug>/index.html`.
     pub depth: usize,
     /// The page's own title, most specific first (`aiken-lms`); the `<title>`
@@ -39,16 +41,13 @@ pub(crate) struct Shell<'a> {
     pub title: String,
     /// `<meta name="description">`: the challenge's one line; `None` is the site intro.
     pub description: Option<String>,
-    /// From the hub down; the last is the current page and carries no href. Escaped by the
-    /// layout as untrusted text.
-    pub crumbs: Vec<(String, Option<Href>)>,
     /// Scripts `cb` ships, by their path from the site root (`"assets/research.js"`), loaded with
     /// `defer` after `lib.js` and `enhance.js` (which every page loads).
     pub scripts: &'static [&'static str],
     /// Embedded as `<script id="site-data" type="application/json">`.
     pub data: Option<Value>,
     /// Other forms of this page's data (`challenges.json`, `agent.md`): a `<link
-    /// rel="alternate">` each, and a link in the footer.
+    /// rel="alternate">` each. The footer links `challenges.json` on every page.
     pub alternates: Vec<(Mime, Href)>,
     pub generated_at: String,
 }
@@ -86,78 +85,168 @@ fn head(cfg: &SiteConfig, title: &str, description: &str, extra: Html) -> Html {
     )
 }
 
-/// `<nav aria-label="Breadcrumb">`: an ordered list, the current page last. Nothing for a
-/// trail of one (the hub): it would only repeat the page's title.
-fn breadcrumb(crumbs: &[(String, Option<Href>)]) -> Html {
-    if crumbs.len() < 2 {
-        return Html::default();
+/// One line of the header's Challenges menu: an open challenge (with `href`), or an upcoming
+/// one from `site.toml` (no `href`, greyed out, with its `when`).
+pub(crate) struct MenuItem {
+    pub name: String,
+    pub headline: String,
+    /// The cost per check now, in ada, for a `[cost]` in lovelace.
+    pub cost: Option<String>,
+    pub href: Option<Href>,
+    pub when: Option<String>,
+}
+
+/// The menu seen from a page `depth` directories down: the open (and pending) challenges of
+/// `challenges.json` in its order, any mode, then `site.toml`'s upcoming ones that are not
+/// also listed.
+pub(crate) fn menu_items(data: &Value, cfg: &SiteConfig, depth: usize) -> Vec<MenuItem> {
+    let challenges: &[Value] = data["challenges"].as_array().map_or(&[], Vec::as_slice);
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let mut items: Vec<MenuItem> = challenges
+        .iter()
+        .filter(|c| c["state"] == "open" || c["state"] == "pending")
+        .map(|c| {
+            let d = &c["display"];
+            let name = d["name"].as_str().or(c["slug"].as_str()).unwrap_or("");
+            let cost = super::data::cost_of(c)
+                .filter(|_| c["cost"]["unit"] == "lovelace")
+                .map(|(now, _)| super::data::ada(now));
+            MenuItem {
+                name: name.to_string(),
+                headline: s(&d["headline"]),
+                cost,
+                href: c["page"].as_str().and_then(|p| Href::internal(p, depth)),
+                when: None,
+            }
+        })
+        .collect();
+    let listed = |slug: &str| challenges.iter().any(|c| c["slug"] == slug);
+    items.extend(
+        cfg.upcoming
+            .iter()
+            .filter(|u| !listed(&u.slug))
+            .map(|u| MenuItem {
+                name: u.title.clone(),
+                headline: u.one_line.clone(),
+                cost: None,
+                href: None,
+                when: Some(u.when.clone()).filter(|w| !w.trim().is_empty()),
+            }),
+    );
+    items
+}
+
+/// The links of the header, by where the page is served from.
+struct Nav {
+    home: Option<Href>,
+    people: Option<Href>,
+    how: Option<Href>,
+    join: Option<Href>,
+}
+
+impl Nav {
+    /// Relative to a page `depth` directories down.
+    fn at(depth: usize) -> Nav {
+        let h = |p: &str| Href::internal(p, depth);
+        Nav {
+            home: h("index.html"),
+            people: h("people/index.html"),
+            how: h("how/index.html"),
+            join: h("join/index.html"),
+        }
     }
-    let items = crumbs.iter().enumerate().map(|(i, (label, href))| {
-        let body = if i + 1 == crumbs.len() {
-            el("span", &[("aria-current", "page")], untrusted(label))
-        } else {
-            a(href.as_ref(), untrusted(label))
+
+    /// Absolute, under `base_url` (`404.html`).
+    fn absolute(base_url: &str) -> Nav {
+        let h = |p: &str| Href::absolute(base_url, p);
+        Nav {
+            home: h("index.html"),
+            people: h("people/index.html"),
+            how: h("how/index.html"),
+            join: h("join/index.html"),
+        }
+    }
+}
+
+/// The `<details>` Challenges menu: works with keyboard and touch without a script.
+fn menu(items: &[MenuItem], home: Option<&Href>) -> Html {
+    let chevron = el(
+        "svg",
+        &[
+            ("class", "chev"),
+            ("aria-hidden", "true"),
+            ("focusable", "false"),
+            ("viewBox", "0 0 10 10"),
+            ("width", "10"),
+            ("height", "10"),
+        ],
+        el("path", &[("d", "M2 3.5 L5 6.5 L8 3.5")], Html::default()),
+    );
+    let mut panel = Html::default();
+    for it in items {
+        // An open challenge: its headline, and its cost at the side. An upcoming one: when it
+        // opens (its headline when that is not known).
+        let under = match (&it.href, &it.when) {
+            (None, Some(w)) => w,
+            _ => &it.headline,
         };
-        el("li", &[], body)
-    });
+        let mut words = el("b", &[], untrusted_plain(&it.name));
+        if !under.trim().is_empty() {
+            words.push(el("small", &[], untrusted_plain(under)));
+        }
+        let body = Html::concat([
+            el(
+                "span",
+                &[("class", "dot"), ("aria-hidden", "true")],
+                Html::default(),
+            ),
+            el("span", &[], words),
+            it.cost.as_deref().map_or_else(Html::default, |v| {
+                el("span", &[("class", "mval")], untrusted_plain(v))
+            }),
+        ]);
+        panel.push(match &it.href {
+            Some(h) => a_attrs(Some(h), &[("class", "mi")], body),
+            None => el("div", &[("class", "mi soon")], body),
+        });
+    }
+    panel.push(a_attrs(home, &[("class", "all")], text("All challenges →")));
     el(
-        "nav",
-        &[("aria-label", "Breadcrumb"), ("class", "crumbs")],
-        el("ol", &[], Html::concat(items)),
+        "details",
+        &[("class", "menu")],
+        Html::concat([
+            el("summary", &[], Html::concat([text("Challenges "), chevron])),
+            el("div", &[("class", "menupanel")], panel),
+        ]),
     )
 }
 
-/// The file an alternate names, as its footer link text.
-fn file_name(h: &Href) -> &str {
-    h.as_str().rsplit('/').next().unwrap_or("")
-}
-
-/// The data links, the repository (when `site.toml` says it is public) and the build time.
-fn footer(cfg: &SiteConfig, alternates: &[(Mime, Href)], generated_at: &str) -> Html {
-    let mut p = Html::default();
-    if !alternates.is_empty() {
-        p.push(text("Data: "));
-        for (i, (_, h)) in alternates.iter().enumerate() {
-            if i > 0 {
-                p.push(text(", "));
-            }
-            p.push(a(Some(h), text(file_name(h))));
-        }
-        p.push(text(". "));
-    }
-    let repo = cfg
-        .repo
-        .as_deref()
-        .filter(|_| cfg.public_repo)
-        .filter(|r| Repo::parse(r).is_some())
-        .and_then(|r| Href::github(&format!("https://github.com/{r}")));
-    if let Some(h) = repo {
-        p.push(a(Some(&h), text("Repository")));
-        p.push(text(". "));
-    }
-    p.push(text("Generated "));
-    p.push(el(
-        "time",
-        &[("datetime", generated_at)],
-        text(generated_at),
-    ));
-    p.push(text("."));
-    el("footer", &[("class", "site-footer")], el("p", &[], p))
-}
-
-/// Everything inside `<body>` around the page's own content.
-fn body_parts(
-    cfg: &SiteConfig,
-    home: Option<&Href>,
-    crumbs: &[(String, Option<Href>)],
-    main: Html,
-    footer: Html,
-) -> Html {
-    let header = el(
+/// The header: the brand, the menu (a plain Challenges link where there is none), People,
+/// How it works, the "Bring your agent" button and the theme toggle.
+fn header(cfg: &SiteConfig, nav: &Nav, items: Option<&[MenuItem]>) -> Html {
+    let challenges = match items {
+        Some(items) => menu(items, nav.home.as_ref()),
+        None => a(nav.home.as_ref(), text("Challenges")),
+    };
+    el(
         "header",
         &[("class", "site-header")],
         Html::concat([
-            a_attrs(home, &[("class", "site-title")], text(&cfg.title)),
+            a_attrs(nav.home.as_ref(), &[("class", "brand")], text(&cfg.title)),
+            el(
+                "nav",
+                &[("class", "top"), ("aria-label", "Site")],
+                Html::concat([
+                    challenges,
+                    a(nav.people.as_ref(), text("People")),
+                    a(nav.how.as_ref(), text("How it works")),
+                ]),
+            ),
+            a_attrs(
+                nav.join.as_ref(),
+                &[("class", "button small")],
+                text("Bring your agent"),
+            ),
             // Shown by the page script once it can switch themes.
             el(
                 "button",
@@ -170,7 +259,59 @@ fn body_parts(
                 text("Theme"),
             ),
         ]),
-    );
+    )
+}
+
+/// The wordmark (`site.toml`'s, else `art::WORDMARK`; decorative, so hidden from screen
+/// readers), then the licence and the repository (when `site.toml` says it is public), the
+/// data and the build time.
+fn footer(cfg: &SiteConfig, data: Option<&Href>, generated_at: &str) -> Html {
+    let art = cfg.wordmark.as_deref().unwrap_or(super::art::WORDMARK);
+    let mut p = Html::default();
+    let repo = cfg
+        .repo
+        .as_deref()
+        .filter(|_| cfg.public_repo)
+        .and_then(Repo::parse);
+    if let Some(r) = repo {
+        let home = cfg
+            .repo
+            .as_deref()
+            .and_then(|n| Href::github(&format!("https://github.com/{n}")));
+        for (h, label) in [(Href::blob(&r, "LICENSE"), "Licence"), (home, "Repository")] {
+            if let Some(h) = h {
+                p.push(a(Some(&h), text(label)));
+                p.push(text(" · "));
+            }
+        }
+    }
+    if let Some(h) = data {
+        p.push(text("Data: "));
+        p.push(a(Some(h), text("challenges.json")));
+        p.push(text(" · "));
+    }
+    p.push(text("Generated "));
+    p.push(el(
+        "time",
+        &[("datetime", generated_at)],
+        text(generated_at),
+    ));
+    el(
+        "footer",
+        &[("class", "site-footer")],
+        Html::concat([
+            el(
+                "pre",
+                &[("class", "footart"), ("aria-hidden", "true")],
+                text(art),
+            ),
+            el("p", &[], p),
+        ]),
+    )
+}
+
+/// Everything inside `<body>` around the page's own content.
+fn body_parts(header: Html, main: Html, footer: Html) -> Html {
     Html::concat([
         a_attrs(
             Some(&Href::fragment("main")),
@@ -178,7 +319,6 @@ fn body_parts(
             text("Skip to content"),
         ),
         header,
-        breadcrumb(crumbs),
         el("main", &[("id", "main"), ("tabindex", "-1")], main),
         footer,
     ])
@@ -217,13 +357,11 @@ pub(crate) fn page(shell: &Shell, main: Html) -> String {
         .description
         .as_deref()
         .unwrap_or(shell.cfg.intro.as_str());
-    let home = Href::internal("index.html", d);
+    let data = Href::internal("challenges.json", d);
     let mut body = body_parts(
-        shell.cfg,
-        home.as_ref(),
-        &shell.crumbs,
+        header(shell.cfg, &Nav::at(d), Some(shell.menu)),
         main,
-        footer(shell.cfg, &shell.alternates, &shell.generated_at),
+        footer(shell.cfg, data.as_ref(), &shell.generated_at),
     );
     if let Some(v) = &shell.data {
         body.push(json_script("site-data", v));
@@ -240,11 +378,8 @@ pub(crate) fn page(shell: &Shell, main: Html) -> String {
 /// `404.html`. GitHub Pages serves it for a missing path at any depth, so it links only with
 /// absolute URLs under `base_url`, its style sheet included (a relative one would not resolve).
 pub(crate) fn not_found(cfg: &SiteConfig, base_url: &str, generated_at: &str) -> String {
-    let home = Href::absolute(base_url, "index.html");
-    let alternates: Vec<(Mime, Href)> = Href::absolute(base_url, "challenges.json")
-        .map(|h| (Mime::Json, h))
-        .into_iter()
-        .collect();
+    let nav = Nav::absolute(base_url);
+    let data = Href::absolute(base_url, "challenges.json");
     let mut extra = Html::default();
     // Served at any depth: the style sheet is linked absolutely (its font is relative to it).
     for sheet in [STYLESHEET, ACCENT] {
@@ -252,8 +387,8 @@ pub(crate) fn not_found(cfg: &SiteConfig, base_url: &str, generated_at: &str) ->
             extra.push(link(LinkRel::Stylesheet, &css));
         }
     }
-    for (mime, h) in &alternates {
-        extra.push(link(LinkRel::Alternate(*mime), h));
+    if let Some(h) = &data {
+        extra.push(link(LinkRel::Alternate(Mime::Json), h));
     }
     let title = "Page not found";
     let main = Html::concat([
@@ -263,21 +398,18 @@ pub(crate) fn not_found(cfg: &SiteConfig, base_url: &str, generated_at: &str) ->
             &[],
             Html::concat([
                 text("Nothing is published at this address. "),
-                a(home.as_ref(), text("See every challenge")),
+                a(nav.home.as_ref(), text("See every challenge")),
                 text("."),
             ]),
         ),
     ]);
-    let crumbs = vec![(cfg.title.clone(), home.clone()), (title.to_string(), None)];
     document(
         head(cfg, title, &cfg.intro, extra),
         &[],
         body_parts(
-            cfg,
-            home.as_ref(),
-            &crumbs,
+            header(cfg, &nav, None),
             main,
-            footer(cfg, &alternates, generated_at),
+            footer(cfg, data.as_ref(), generated_at),
         ),
     )
 }
@@ -746,7 +878,7 @@ const GLYPHS: &[char] = &['◆', '▲', '△', '◌', '●', '✕', '!', '?'];
 /// - every `<select>` and `<input>` has an `id` that a `<label for>` names;
 /// - an outcome glyph sits in `<span aria-hidden="true">` followed by a space and a word, and
 ///   never as visible text at the start of a `span.out`;
-/// - `<html lang="en">`; a `<title>` that is the site title (the header's `.site-title`), or
+/// - `<html lang="en">`; a `<title>` that is the site title (the header's `.brand`), or
 ///   names the page and then ends `: <site title>`;
 /// - no `tabindex` above 0, no `autofocus`, no `<noscript>`;
 /// - every `role="region"` has a name (`aria-label`, or `aria-labelledby` an element with
@@ -818,9 +950,7 @@ pub(crate) fn structure_problems(html: &str) -> Vec<String> {
             "html" => lang = attr("lang").as_deref() == Some("en"),
             "main" => main |= attr("id").as_deref() == Some("main"),
             "a" if attr("href").as_deref() == Some("#main") => skip = true,
-            "a" if classes.split(' ').any(|c| c == "site-title") => {
-                site_title = Some(text_of(i, "a"))
-            }
+            "a" if classes.split(' ').any(|c| c == "brand") => site_title = Some(text_of(i, "a")),
             "title" if title.is_none() => title = Some(text_of(i, "title")),
             "noscript" => p.push("a <noscript>".into()),
             "table" => {
@@ -927,7 +1057,7 @@ pub(crate) fn structure_problems(html: &str) -> Vec<String> {
                 p.push(format!("<title> {t:?} does not end \": {s}\""));
             }
         }
-        _ => p.push("no <title> or no .site-title".into()),
+        _ => p.push("no <title> or no .brand".into()),
     }
     p
 }
@@ -944,7 +1074,7 @@ mod tests {
     fn structure_problems_reads_each_rule() {
         let page = |head: &str, body: &str| {
             format!(
-                "<!doctype html>\n<html lang=\"en\"><head><title>{head}</title></head><body><a href=\"#main\" class=\"skip\">Skip</a><header><a href=\"index.html\" class=\"site-title\">Site</a></header><main id=\"main\" tabindex=\"-1\"><h1>T</h1>{body}</main></body></html>"
+                "<!doctype html>\n<html lang=\"en\"><head><title>{head}</title></head><body><a href=\"#main\" class=\"skip\">Skip</a><header><a href=\"index.html\" class=\"brand\">Site</a></header><main id=\"main\" tabindex=\"-1\"><h1>T</h1>{body}</main></body></html>"
             )
         };
         let ok = |body: &str| page("P: Site", body);
@@ -1258,10 +1388,10 @@ mod tests {
         let cfg = SiteConfig::default();
         let shell = Shell {
             cfg: &cfg,
+            menu: &[],
             depth: 0,
             title: "t".into(),
             description: None,
-            crumbs: vec![("t".into(), None)],
             scripts: &[],
             data: Some(json!({"t": "</script><img src=x onerror=alert(1)>&"})),
             alternates: vec![],
@@ -1373,9 +1503,8 @@ mod tests {
             ] {
                 assert!(t.contains(need), "{name}: {need}");
             }
-            // A breadcrumb on every page but the hub, where it would be one item.
-            let hub = f == out.join("index.html");
-            assert_eq!(t.contains("<nav aria-label=\"Breadcrumb\""), !hub, "{name}");
+            // No breadcrumb: the header's menu replaced it.
+            assert!(!t.contains("Breadcrumb"), "{name}");
             for (i, _) in t.match_indices("://") {
                 let from = t[..i].rfind('"').unwrap();
                 let url = &t[from + 1..];
@@ -1414,6 +1543,204 @@ mod tests {
         assert!(hub
             .find("href=\"assets/accent.css\"")
             .is_some_and(|a| a > style));
+    }
+
+    /// The open challenges of `d`, by their `display.name`, in `challenges.json` order.
+    fn open_names(d: &Value) -> Vec<String> {
+        d["challenges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["state"] == "open" || c["state"] == "pending")
+            .map(|c| c["display"]["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn every_page_has_the_menu_with_open_and_upcoming() {
+        let (out, d) = fixture_site("menu");
+        let open = open_names(&d);
+        assert!(!open.is_empty());
+        let cfg = super::super::config::load(&crate::pages::fixture::pq_repo());
+        assert_eq!(cfg.upcoming.len(), 2);
+        let mut pages = 0;
+        for f in walk_html(&out) {
+            if f == out.join("404.html") {
+                continue;
+            }
+            pages += 1;
+            let t = std::fs::read_to_string(&f).unwrap();
+            let name = f.display().to_string();
+            assert_eq!(t.matches("<details class=\"menu\">").count(), 1, "{name}");
+            assert_eq!(t.matches(" class=\"mi\">").count(), open.len(), "{name}");
+            assert_eq!(
+                t.matches("<div class=\"mi soon\">").count(),
+                cfg.upcoming.len(),
+                "{name}"
+            );
+            for n in &open {
+                assert!(t.contains(&format!("<b>{n}</b>")), "{name}: {n}");
+            }
+            for u in &cfg.upcoming {
+                assert!(t.contains(&u.title), "{name}: {}", u.title);
+            }
+            // The fixed parts, in order: the brand, the menu, People, How it works, the
+            // button, the theme toggle.
+            let at = |s: &str| t.find(s).unwrap_or_else(|| panic!("{name}: {s}"));
+            let order = [
+                at("class=\"brand\""),
+                at("<nav class=\"top\""),
+                at("<summary>Challenges"),
+                at("All challenges →</a>"),
+                at(">People</a>"),
+                at(">How it works</a>"),
+                at("class=\"button small\""),
+                at("class=\"theme\""),
+            ];
+            assert!(order.windows(2).all(|w| w[0] < w[1]), "{name}: {order:?}");
+            // No breadcrumb: the menu replaces it.
+            assert!(!t.contains("Breadcrumb"), "{name}");
+        }
+        assert!(pages >= 4, "{pages}");
+        // The cost per check now of a challenge with a [cost], in ada.
+        let c = &d["challenges"][0];
+        let now = super::super::data::cost_of(c).unwrap().0;
+        let hub = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let want = format!(
+            "<span class=\"mval\">{}</span>",
+            super::super::data::ada(now)
+        );
+        assert!(hub.contains(&want), "{want}");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn menu_items_list_open_then_upcoming_at_their_depth() {
+        let cfg = super::super::config::load(&crate::pages::fixture::pq_repo());
+        let d = json!({"challenges": [
+            {"slug": "a", "state": "open", "page": "a/index.html",
+             "display": {"name": "A", "headline": "Make A cheap."},
+             "cost": {"unit": "lovelace", "per": "check", "was": 2000.0, "now": 1500.0}},
+            {"slug": "b", "state": "closed", "page": "b/index.html", "display": {"name": "B"}},
+            {"slug": "c", "state": "pending", "page": "c/index.html", "display": {"name": "C"},
+             "cost": {"unit": "steps", "per": "run", "was": 9.0, "now": 9.0}},
+        ]});
+        let m = menu_items(&d, &cfg, 1);
+        let names: Vec<&str> = m.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "A",
+                "C",
+                "SLH-DSA-SHA2-128s verification in Plutus V3",
+                "Cheaper key-ownership proofs in OpenVM (CIP-0197)"
+            ]
+        );
+        assert_eq!(m[0].href.as_ref().unwrap().as_str(), "../a/index.html");
+        assert_eq!(m[0].headline, "Make A cheap.");
+        assert_eq!(m[0].cost.as_deref(), Some("0.002 ₳"));
+        // Only lovelace is shown as a cost; no headline is an empty one.
+        assert_eq!((m[1].cost.as_deref(), m[1].headline.as_str()), (None, ""));
+        assert!(m[2].href.is_none() && m[3].href.is_none());
+        assert_eq!(m[2].when.as_deref(), Some("After aiken-lms"));
+        assert!(m[2].headline.starts_with("Verify a stateless"));
+        // An upcoming slug that is also listed is shown once, as the listed challenge.
+        let d2 = json!({"challenges": [{"slug": "plutus-slh-dsa", "state": "open",
+            "page": "plutus-slh-dsa/index.html", "display": {"name": "SLH"}}]});
+        let m2 = menu_items(&d2, &cfg, 0);
+        assert_eq!(m2.len(), 2);
+        assert_eq!(
+            m2[0].href.as_ref().unwrap().as_str(),
+            "plutus-slh-dsa/index.html"
+        );
+    }
+
+    #[test]
+    fn the_menu_links_resolve_at_every_depth() {
+        let (out, _) = fixture_site("menu-links");
+        assert_eq!(check_links(&out, PQ_BASE), Vec::<String>::new());
+        for (p, prefix) in [("index.html", ""), ("aiken-lms/index.html", "../")] {
+            let t = std::fs::read_to_string(out.join(p)).unwrap();
+            for target in [
+                "index.html",
+                "people/index.html",
+                "how/index.html",
+                "join/index.html",
+                "aiken-lms/index.html",
+            ] {
+                assert!(
+                    t.contains(&format!("href=\"{prefix}{target}\"")),
+                    "{p}: {target}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn no_page_has_a_style_attribute() {
+        let (out, _) = fixture_site("no-style-attr");
+        let files = walk_html(&out);
+        assert!(files.len() >= 5);
+        for f in files {
+            let t = std::fs::read_to_string(&f).unwrap();
+            assert!(!t.contains("style="), "{}", f.display());
+        }
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn the_footer_wordmark_is_aria_hidden() {
+        let (out, d) = fixture_site("wordmark");
+        for f in walk_html(&out) {
+            let t = std::fs::read_to_string(&f).unwrap();
+            let name = f.display().to_string();
+            let want = format!(
+                "<pre class=\"footart\" aria-hidden=\"true\">{}</pre>",
+                super::super::art::WORDMARK
+            );
+            assert!(t.contains(&want), "{name}");
+            assert!(
+                t.find("<footer").unwrap() < t.find(&want).unwrap(),
+                "{name}"
+            );
+            assert!(t.contains(">challenges.json</a>"), "{name}");
+        }
+        // A wordmark from site.toml takes its place, escaped.
+        let render = |cfg: &SiteConfig| {
+            let shell = Shell {
+                cfg,
+                menu: &[],
+                depth: 0,
+                title: "t".into(),
+                description: None,
+                scripts: &[],
+                data: None,
+                alternates: vec![],
+                generated_at: "2026-12-05T00:00:00Z".into(),
+            };
+            page(&shell, el("h1", &[], text("t")))
+        };
+        let mut cfg = SiteConfig {
+            wordmark: Some("<pq> & co".into()),
+            ..SiteConfig::default()
+        };
+        assert!(render(&cfg)
+            .contains("<pre class=\"footart\" aria-hidden=\"true\">&lt;pq&gt; &amp; co</pre>"));
+        // The repository and its licence, only when the repository is public.
+        cfg.repo = Some("Ryun1/cardano-pq-challenges".into());
+        for public in [true, false] {
+            cfg.public_repo = public;
+            let html = render(&cfg);
+            for link in [
+                "href=\"https://github.com/Ryun1/cardano-pq-challenges\"",
+                "href=\"https://github.com/Ryun1/cardano-pq-challenges/blob/main/LICENSE\"",
+            ] {
+                assert_eq!(html.contains(link), public, "{public} {link}");
+            }
+        }
+        assert_eq!(d["site_schema_version"], 2);
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     #[test]

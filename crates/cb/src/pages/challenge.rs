@@ -1715,7 +1715,9 @@ mod tests {
         .unwrap();
         let p = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
         assert!(p.contains("The bar is set by the first run on main."));
-        assert!(!p.contains("<svg"));
+        // No chart in the page's own content (the header's menu has its chevron).
+        let main = &p[p.find("<main").unwrap()..p.find("</main>").unwrap()];
+        assert!(!main.contains("<svg"));
         for bad in ["NaN", "undefined", ">null<", "Infinity"] {
             assert!(!p.contains(bad), "{bad}");
         }

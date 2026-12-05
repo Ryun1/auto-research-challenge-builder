@@ -37,6 +37,9 @@ For the test fixture (one patch-mode challenge, `aiken-lms`), the output is:
   agent.md                       the brief for coding agents: every challenge
   challenges.json                the data the pages are rendered from
   state.json                     a placeholder (see below)
+  people/index.html              People (the shell only, for now)
+  how/index.html                 How it works (the shell only, for now)
+  join/index.html                Bring your agent (the shell only, for now)
   assets/
     style.css                    the whole visual system
     accent.css                   the accent colours from site.toml
@@ -171,8 +174,8 @@ Lengths are counted in characters.
 | `intro` | At most 600 characters. | none |
 | `repo` | `owner/name` on GitHub: owner 1 to 39 of `A-Z a-z 0-9 -`, name 1 to 100 of `A-Z a-z 0-9 . _ -`. | none |
 | `public_repo` | `true` or `false`. | `true` |
-| `accent` | `#rrggbb` (either case; stored lower-case), at least 4.5:1 against the light paper `#F5F6F8` and the light surface `#FFFFFF`. | `#0f6b7a` |
-| `accent_dark` | `#rrggbb`, at least 4.5:1 against the dark paper `#161A21` and the dark surface `#1D222B`. | `#5cc3d1` |
+| `accent` | `#rrggbb` (either case; stored lower-case), at least 4.5:1 against the light paper `#F7F7F5` and the light surface `#FFFFFF`. | `#0f6b7a` |
+| `accent_dark` | `#rrggbb`, at least 4.5:1 against the dark paper `#0E1016` and the dark surface `#161922`. | `#5cc3d1` |
 | `setup` | At most 4 lines, each not blank, at most 120 characters, no control characters, and no `#`, `<` or `>` (each line is pasted into a shell). | none |
 | `headline` | Not blank; at most 120 characters; no control, bidi or zero-width character. | the hub's default headline |
 | `wordmark` | Not blank; at most 4 lines of at most 60 columns, of printable ASCII, `·` (U+00B7), `×` (U+00D7), arrows (U+2190–U+21FF), box drawing (U+2500–U+257F), blocks (U+2580–U+259F) and geometric shapes (U+25A0–U+25FF, such as `●`). | the default wordmark |
@@ -186,7 +189,7 @@ Lengths are counted in characters.
 
 What each key does:
 
-- `title`: the header of every page, the end of every `<title>`
+- `title`: the brand in the header of every page, the end of every `<title>`
   (`<page>: <title>`; the hub's is the title alone), the hub's heading and the
   heading of `agent.md`.
 - `intro`: the paragraph under the hub's heading, the
@@ -203,7 +206,8 @@ What each key does:
   `setup` and links) are published as written: if they name the repository, so
   does the site.
 - `public_repo`: with `repo` set and `public_repo` true, the pages link to the
-  repository: the footer's Repository link, the "Open pull requests on GitHub"
+  repository: the footer's Licence (its `LICENSE` on `main`) and Repository
+  links, the "Open pull requests on GitHub"
   link, pull-request and commit links, and the link to the
   full threat model. `challenges.json` then carries `site.repo` (`null` when
   `public_repo` is false), and the
@@ -218,7 +222,8 @@ What each key does:
   per line, in a patch-mode challenge's Enter commands (page and brief).
 - `headline`: the hub's headline, in place of the default.
 - `wordmark`: the text art in the footer of every page, in place of the
-  default. It is shown as text, hidden from screen readers.
+  default (a "cardano-pq" wordmark, `art::WORDMARK`). It is shown as text,
+  hidden from screen readers.
 - `join`: the repository's join script. With it, a patch-mode challenge's
   generated agent prompt and "By hand" commands run `<join> <slug>`; without
   it, they use the `setup` lines and `cb work`. `cb` does not check that the
@@ -372,12 +377,37 @@ workflows install has this support.
 
 ## The pages
 
+Every page but `404.html` has the same header and footer.
+
+**Header.** A sticky bar: the site title (`a.brand`, a link to the hub), then
+`nav.top` with the **Challenges** menu, People (`people/index.html`) and How it
+works (`how/index.html`), then the "Bring your agent" button
+(`join/index.html`) and the theme button. The menu is a `<details
+class="menu">`: its `<summary>` says "Challenges", and its panel lists each
+open or pending challenge of `challenges.json`, in its order and of any mode
+(`a.mi`: the `display.name`, the `display.headline`, and with a `[cost]` in
+lovelace the cost per check now in ada), then each upcoming challenge of
+`site.toml` that is not also listed (`div.mi.soon`, greyed out: its title and
+when it opens, or its one line when that is empty), then "All challenges →"
+to the hub. There is no breadcrumb: the menu and the brand take you anywhere a
+trail would.
+
+**Footer.** The wordmark (`pre.footart`, `site.toml`'s `wordmark` or the
+default, `aria-hidden`), then, when the repository is public, the Licence and
+Repository links, the "Data: challenges.json" link and the build time.
+
+People, How it works and Bring your agent are, for now, the shell around their
+title and a link back to the hub. A challenge whose slug is `people`, `how` or
+`join` (or `assets`, `feeds`, `diffs`) gets no page.
+
+`404.html` has the same header with absolute links under `--base-url` and a
+plain Challenges link to the hub in place of the menu, and the same footer.
+
 ### The hub
 
 `index.html`: the title and intro, "How entering works", the open challenges
 (each with its record or baseline and the bar), the upcoming ones from
-`site.toml`, the closed ones, and the recent activity. The hub has no
-breadcrumb: a trail of one item would only repeat its title.
+`site.toml`, the closed ones, and the recent activity.
 
 With no record yet, a challenge's line says what the first record needs: "No
 record yet: the first record needs ≥ 1.0100, 1% past the baseline." (without
@@ -790,6 +820,9 @@ the taxonomy. Times read as UTC (`2026-12-03 11:00 UTC`). The open pull
 requests are a link, "Open pull requests on GitHub", when the repository is
 public.
 
+The header's Challenges menu is a `<details>` element: it opens and closes by
+click, tap or keyboard (Enter or Space on its summary) with no script.
+
 What only the scripts add:
 
 - the theme button (system, light, dark; kept in `localStorage` under
@@ -828,12 +861,25 @@ challenges:
 - no `tabindex` above 0, no `autofocus`, no `<noscript>`;
 - every `role="region"` has a name, and no two on a page share it.
 
-Other tests hold every text colour of both schemes, and a configured accent, to
-at least 4.5:1 on the paper and the surface. Colour is never the only signal:
-each outcome has a glyph and a word. Focus shows as a 2 px outline in the
-accent. The only animation is the record line drawing once (the line has
-`pathLength="1"`, so the dash covers it whatever its length); under
-`prefers-reduced-motion: reduce` no animation or transition runs.
+Other tests hold every text colour of both schemes (`--ink`, `--dim`,
+`--good`, `--red`, `--bar` and the accent), and a configured accent, to at
+least 4.5:1 on the paper (`--bg`) and the surface (`--card`). `--faint` is for
+decoration only (the wordmark, an upcoming challenge's dot), never for words.
+Colour is never the only signal: each outcome has a glyph and a word. Focus
+shows as a 2 px outline in the accent, the menu's summary included.
+
+The header's Challenges menu is a `<details>`/`<summary>`: a button to
+assistive technology, opened with Enter or Space, its links in reading order;
+its chevron is an `aria-hidden` SVG. The art is decorative: the mesh and the
+shield are `aria-hidden` SVGs, and the footer's wordmark is an `aria-hidden`
+`<pre>`. A terminal window's lines are real text in a `<pre>`, so it reads
+whole; with motion allowed they appear one after another (0.35 s apart), then
+the cursor blinks.
+
+Two things move: the record line draws once (the line has `pathLength="1"`,
+so the dash covers it whatever its length), and a typed terminal shows its
+lines in turn. Under `prefers-reduced-motion: reduce` no animation or
+transition runs, and every terminal line shows at once.
 
 On a phone, the leaderboard, measured, attempts, activity and runs tables stack
 their cells, with the column name before each value. The stacked tables keep
@@ -847,7 +893,10 @@ page share one.
 
 What has been checked by hand, in headless Chrome only: the accessibility tree
 of a challenge page at desktop and phone width and of a submission page, the
-tab order, the focus rings, and reduced motion.
+tab order, the focus rings, and reduced motion. Those checks predate the redesigned
+header, menu and footer, which have been looked at only in headless Chromium
+screenshots (light and dark, 1280 and 390 px wide, the menu open and closed);
+their tab order and accessibility tree have not been checked by hand.
 
 What has **not** been checked:
 
@@ -912,7 +961,7 @@ then a missing `node` fails it. CI sets `CB_REQUIRE_NODE=1` on its `cargo test`
 step.
 
 The script scan (`pages::script_check`) and the byte budgets run with
-`cargo test` too. The budgets: `style.css` at most 24 KiB, `lib.js` and
+`cargo test` too. The budgets: `style.css` at most 32 KiB, `lib.js` and
 `enhance.js` together at most 16 KiB, `research.js` at most 34 KiB, the font at
 most 60 KiB and `accent.css` at most 256 bytes.
 

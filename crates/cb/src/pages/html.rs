@@ -946,6 +946,7 @@ impl Href {
         .then(|| Href::new(format!("#{id}"), Kind::Fragment))
     }
 
+    #[cfg(test)]
     pub fn as_str(&self) -> &str {
         &self.url
     }

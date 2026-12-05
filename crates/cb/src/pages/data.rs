@@ -473,20 +473,12 @@ pub(crate) fn budget(ctx: &Value, baseline: Option<&Value>, record: Option<&Valu
 }
 
 /// A challenge's cost `(now, was)` from its `cost`, when it has one with both.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pages show the cost from the next change on")
-)]
 pub(crate) fn cost_of(c: &Value) -> Option<(f64, f64)> {
     let cost = &c["cost"];
     Some((positive(&cost["now"])?, positive(&cost["was"])?))
 }
 
 /// Lovelace as ada, to three decimals: `184714.0` is `0.185 ₳`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pages show the cost from the next change on")
-)]
 pub(crate) fn ada(lovelace: f64) -> String {
     format!("{:.3} ₳", lovelace / 1e6)
 }

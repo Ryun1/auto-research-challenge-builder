@@ -10,12 +10,12 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub(crate) const FILE: &str = "site.toml";
-/// The page backgrounds the accents are checked against: the paper and the surface (tables,
-/// code, buttons) of each scheme, as `style.css` sets them.
-pub(crate) const PAPER_LIGHT: &str = "#F5F6F8";
-pub(crate) const PAPER_DARK: &str = "#161A21";
+/// The page backgrounds the accents are checked against: the paper (`--bg`) and the surface
+/// (`--card`: cards, tables, code, buttons) of each scheme, as `style.css` sets them.
+pub(crate) const PAPER_LIGHT: &str = "#F7F7F5";
+pub(crate) const PAPER_DARK: &str = "#0E1016";
 pub(crate) const SURFACE_LIGHT: &str = "#FFFFFF";
-pub(crate) const SURFACE_DARK: &str = "#1D222B";
+pub(crate) const SURFACE_DARK: &str = "#161922";
 /// (light, dark)
 pub(crate) const DEFAULT_ACCENT: (&str, &str) = ("#0F6B7A", "#5CC3D1");
 /// WCAG AA for normal text.
@@ -645,15 +645,15 @@ mod tests {
         );
         assert_eq!(contrast("#fff", "#000000"), None);
         // A dark accent is held on the dark surface too, which is lighter than the paper:
-        // #848484 is 4.66:1 on the paper and 4.27:1 on the surface.
+        // #7e7e7e is 4.68:1 on the paper and 4.32:1 on the surface.
         let toml = |dark: &str| {
             format!("[site]\ntitle = \"T\"\naccent = \"#0f6b7a\"\naccent_dark = \"{dark}\"\n")
         };
         assert!(parse(&toml("#5cc3d1")).is_ok());
-        let e = parse(&toml("#848484")).unwrap_err();
+        let e = parse(&toml("#7e7e7e")).unwrap_err();
         assert_eq!(
             e,
-            vec!["accent_dark: contrast 4.27:1 on #1D222B, at least 4.5:1".to_string()]
+            vec!["accent_dark: contrast 4.32:1 on #161922, at least 4.5:1".to_string()]
         );
     }
 }

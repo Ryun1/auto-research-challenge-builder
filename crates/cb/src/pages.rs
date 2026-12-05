@@ -1039,7 +1039,7 @@ pub(crate) fn out_ok(root: &Path, out: &Path) -> Result<(), String> {
 }
 
 /// Top-level names the site writes itself: a challenge with one of these slugs gets no page.
-const RESERVED: [&str; 3] = ["assets", "feeds", "diffs"];
+const RESERVED: [&str; 6] = ["assets", "feeds", "diffs", "people", "how", "join"];
 
 /// Whether a challenge gets `<slug>/`: its slug passes `challenge::is_slug` and is not one of
 /// the site's own top-level names. Prints why not.
@@ -1188,6 +1188,13 @@ pub fn write(
         };
         w(page, &challenge_page(c, &data, &cfg, generated_at, &base))?;
     }
+    for (dir, title) in SHELL_PAGES {
+        std::fs::create_dir_all(out.join(dir)).map_err(|e| format!("{dir}: {e}"))?;
+        w(
+            &format!("{dir}/index.html"),
+            &shell_page(&data, &cfg, generated_at, title),
+        )?;
+    }
     w("404.html", &layout::not_found(&cfg, &base, generated_at))?;
     w("index.html", &hub_page(&data, &cfg, generated_at))?;
     // A restricted attribute whose value failed its rule was left out: the page is still
@@ -1216,6 +1223,48 @@ fn title_of(c: &Value) -> &str {
         .unwrap_or_else(|| str_of(&c["slug"]))
 }
 
+/// The pages the header links besides the hub and the challenges: `<dir>/index.html` and its
+/// title. Each is the shell around its title only until its own change writes its body (How it
+/// works, People, Bring your agent).
+const SHELL_PAGES: [(&str, &str); 3] = [
+    ("people", "People"),
+    ("how", "How it works"),
+    ("join", "Bring your agent"),
+];
+
+/// One of `SHELL_PAGES`: the shell, its title and a pointer back to the hub.
+fn shell_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str, title: &str) -> String {
+    use html::{a, el, text, Href, Html};
+    let home = Href::internal("index.html", 1);
+    let main = Html::concat([
+        el("h1", &[], text(title)),
+        el(
+            "p",
+            &[],
+            Html::concat([
+                text("This page is on its way. "),
+                a(home.as_ref(), text("See every challenge")),
+                text("."),
+            ]),
+        ),
+    ]);
+    let menu = layout::menu_items(data, cfg, 1);
+    layout::page(
+        &layout::Shell {
+            cfg,
+            menu: &menu,
+            depth: 1,
+            title: title.to_string(),
+            description: None,
+            scripts: &[],
+            data: None,
+            alternates: Vec::new(),
+            generated_at: generated_at.to_string(),
+        },
+        main,
+    )
+}
+
 /// The hub, `index.html`: its `<main>` is `hub::hub`.
 fn hub_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
     use html::{Href, Mime};
@@ -1227,13 +1276,14 @@ fn hub_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> Strin
     .into_iter()
     .filter_map(|(m, p)| Some((m, Href::internal(p, 0)?)))
     .collect();
+    let menu = layout::menu_items(data, cfg, 0);
     layout::page(
         &layout::Shell {
             cfg,
+            menu: &menu,
             depth: 0,
             title: cfg.title.clone(),
             description: None,
-            crumbs: vec![(cfg.title.clone(), None)],
             scripts: &[],
             data: None,
             alternates,
@@ -1268,16 +1318,14 @@ fn challenge_page(
     if let Some(h) = c["agent"].as_str().and_then(|f| Href::internal(f, 1)) {
         alternates.push((Mime::Markdown, h));
     }
+    let menu = layout::menu_items(data, cfg, 1);
     layout::page(
         &layout::Shell {
             cfg,
+            menu: &menu,
             depth: 1,
             title: title_of(c).to_string(),
             description: summary.map(str::to_string),
-            crumbs: vec![
-                (cfg.title.clone(), Href::internal("index.html", 1)),
-                (title_of(c).to_string(), None),
-            ],
             scripts: if research {
                 &["assets/research.js"]
             } else {
@@ -1315,7 +1363,8 @@ mod tests {
 
     #[test]
     fn assets_stay_within_their_byte_budget() {
-        assert!(STYLE.len() <= 24 * 1024, "style.css {}", STYLE.len());
+        // 32 KiB: the redesign's cards, menu, art and terminal on top of every page's rules.
+        assert!(STYLE.len() <= 32 * 1024, "style.css {}", STYLE.len());
         // The one web font, Instrument Sans (wght 400–700, wdth 75–100): 57 236 bytes.
         assert!(
             FONT.len() <= 60 * 1024,
@@ -1369,8 +1418,9 @@ mod tests {
             ("light", css_vars(STYLE, ":root {")),
             ("dark", css_vars(STYLE, ":root[data-theme=dark] {")),
         ] {
-            for fg in ["--ink", "--muted", "--pass", "--fail", "--wait", "--accent"] {
-                for bg in ["--paper", "--surface"] {
+            // `--faint` is for decoration only (the wordmark, a greyed dot), never for words.
+            for fg in ["--ink", "--dim", "--good", "--red", "--bar", "--accent"] {
+                for bg in ["--bg", "--card"] {
                     let r = super::config::contrast(&vars[fg], &vars[bg]).unwrap();
                     assert!(r >= 4.5, "{scheme} {fg} on {bg}: {r:.2}");
                 }
@@ -1389,8 +1439,8 @@ mod tests {
             ),
         ] {
             let vars = css_vars(STYLE, scheme);
-            assert!(vars["--paper"].eq_ignore_ascii_case(paper), "{scheme}");
-            assert!(vars["--surface"].eq_ignore_ascii_case(surface), "{scheme}");
+            assert!(vars["--bg"].eq_ignore_ascii_case(paper), "{scheme}");
+            assert!(vars["--card"].eq_ignore_ascii_case(surface), "{scheme}");
         }
         // The accents accent.css sets by default are the style sheet's.
         let (l, d) = config::DEFAULT_ACCENT;
@@ -1449,6 +1499,14 @@ mod tests {
             let args = &include_str!("pages/lineage.rs")[i..];
             markup.insert(args.split('"').nth(3).unwrap().to_string());
         }
+        // Art's computed classes: a fill facet's `f0`…`f5`, and a typed line's `ln ln<i>`
+        // (i from 1 to 8).
+        let art = include_str!("pages/art.rs");
+        assert!(art.contains(r#"["f0", "f1", "f2", "f3", "f4", "f5"]"#));
+        assert!(art.contains(r#"format!("ln ln{} {class}", i + 1)"#));
+        markup.extend((0..6).map(|i| format!("f{i}")));
+        markup.extend((1..=8).map(|i| format!("ln{i}")));
+        markup.insert("ln".into());
         // An outcome's class is `out-` and the third word of its (glyph, word, class).
         for k in ["good", "bad", "wait", "warn", "plain", "base"] {
             assert!(
@@ -1564,13 +1622,7 @@ mod tests {
         // Classes a page carries without a rule of their own: script hooks (a script finds
         // the element by them) and names that say what an element is where the look comes
         // from its other class or its element. Each must still be written and still unstyled.
-        const NAMES: [&str; 22] = [
-            // art.rs: written, and styled by the new style sheet from the next change on
-            "term",
-            "cursor",
-            "shield",
-            "rim",
-            "shieldtext",
+        const NAMES: [&str; 17] = [
             // enhance.js: the theme button, <html>, the open-PR list
             "theme",
             "js",
