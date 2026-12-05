@@ -45,9 +45,11 @@ struct Series {
     now: i64,
 }
 
-/// Said in the chart's text when a hollow dot is a value claimed at the pull request.
+/// Said in the chart's text (its accessible description and the note under it) when a
+/// point is a value claimed at the pull request: such a point is drawn as a dashed hollow
+/// dot (`pt-claim`), and its tooltip says "(claim, not measured on main)".
 const CLAIM_NOTE: &str =
-    "A dot marked (claim) is a value claimed at the pull request, not measured on main.";
+    "A dashed dot is a value claimed at the pull request, not measured on main.";
 
 fn finite(v: &Value) -> Option<f64> {
     v.as_f64().filter(|x| x.is_finite())
@@ -689,7 +691,14 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
         pts.push(el(
             "circle",
             &[
-                ("class", "pt pt-try"),
+                (
+                    "class",
+                    if p.claim {
+                        "pt pt-try pt-claim"
+                    } else {
+                        "pt pt-try"
+                    },
+                ),
                 ("cx", &cx(x(p.t))),
                 ("cy", &cy(y(p.v))),
                 ("r", "3.5"),
@@ -1228,6 +1237,9 @@ mod tests {
             "{w}"
         );
         assert!(!w.contains("Rejected on main: 1.3000,"), "{w}");
+        // Its own mark: only e's dot is dashed (b's valid_not_promoted was measured on main).
+        assert_eq!(count(w, "pt-claim"), 1, "{w}");
+        assert!(w.contains("class=\"pt pt-try pt-claim\""), "{w}");
         assert!(w.contains(CLAIM_NOTE), "{w}");
         assert!(summary(&c).unwrap().contains(CLAIM_NOTE));
         assert!(
@@ -1256,6 +1268,18 @@ mod tests {
         );
         assert!(!page.contains("Rejected on main: 1.3601,"));
         assert!(page.contains(CLAIM_NOTE));
+        // The claims (erin's, and frank's PR claim while its runs on main are awaited), in
+        // the wide and the narrow chart, are dashed; every dashed dot's tooltip says claim,
+        // and every claim tooltip is on a dashed dot.
+        assert_eq!(page.matches("pt-claim").count(), 4);
+        for dot in page.split("<circle ").skip(1) {
+            let title = &dot[dot.find("<title>").unwrap()..dot.find("</title>").unwrap()];
+            assert_eq!(
+                dot.starts_with("class=\"pt pt-try pt-claim\""),
+                title.contains("(claim, not measured on main)"),
+                "{dot}"
+            );
+        }
         // Only decisions on main: no claim note.
         let c = ch(
             "maximise",
@@ -1280,6 +1304,9 @@ mod tests {
             ],
         );
         assert!(!summary(&c).unwrap().contains("claim"));
+        for w in check(&c) {
+            assert!(!w.contains("pt-claim") && !w.contains("dashed"), "{w}");
+        }
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
     }
 

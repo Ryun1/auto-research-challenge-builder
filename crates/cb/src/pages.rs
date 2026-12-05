@@ -17,9 +17,11 @@
 //!
 //! Diffs, `diffs/<slug>/<key>.patch`: in place, the change a scored commit (a promotion, or a
 //! PR that claimed a record) made to the editable paths, from the git history the site is
-//! built in; in patch mode, each submission's patch file, landed or (by its recorded blob id)
-//! from that history; for a research challenge, a builds-on submission's change from its
-//! parent. A commit or blob that isn't in that history gets no diff.
+//! built in (PR-stage diffs come from the fetched PR head commits; a commit that isn't in
+//! that history gets no diff); in patch mode, each submission's patch file, only the file in
+//! the tree whose blob id equals the entry's `patch_sha` (or with none recorded), never from
+//! the object store (ruling S21); for a research challenge, a builds-on submission's change
+//! from its parent.
 //!
 //! `state.json` (pipeline runs and open PRs, written by the deploy workflow; a placeholder
 //! until then) is fetched by `enhance.js` for a challenge's open pull requests; without it
@@ -487,6 +489,11 @@ pub fn challenge(
                 Some(_) => (r["stage"] != "baseline")
                     .then(|| data::submission_id(&r["submission"]))
                     .flatten()
+                    // An entry with no `patch_sha` takes the file as it is. This relies on the
+                    // pipeline recording `patch_sha` (the blob id gate rule 5 finds) on every
+                    // patch-mode entry it writes, so only entries older than the field reach
+                    // this branch; and on gate rule 4 refusing an id already used, so no PR
+                    // replaces a landed file under the same id.
                     .filter(|id| {
                         r["patch_sha"].is_null() || {
                             let blob = blob_ids.entry(id.to_string()).or_insert_with(|| {
@@ -523,7 +530,13 @@ pub fn challenge(
         .collect();
     // Patch mode: each submission's verdict, value and lineage.
     let patch_items = spec.patch_mode().map(|_| {
-        let landed = |id: &str| landed_patch(&dir, id).is_some();
+        // Landed means the file in the tree is the patch an entry recorded: the same test
+        // that gives an attempt its diff, so "Landed: yes" always comes with the diff.
+        let landed = |id: &str| {
+            attempts
+                .iter()
+                .any(|a| a["submission"] == id && a["diff"].is_string())
+        };
         let record_id = current_record(&results).and_then(|r| r["submission"].as_str());
         data::patches(slug, &attempts, &landed, record_id)
     });
@@ -1165,6 +1178,30 @@ mod tests {
         assert!(
             !STYLE.contains("http://") && !STYLE.contains("https://") && !STYLE.contains("@import")
         );
+    }
+
+    /// Found by eye (Task 16), each a page wider than the window:
+    /// - at 375 px a long URL or path in a context source widened the builder's ledger-cbor
+    ///   page to 445 px: any unbroken word in running text wraps where it would overflow
+    ///   (`break-word` leaves tables' min-content widths alone);
+    /// - from 720 to 1100 px a submission page scrolled sideways: the visually hidden copy of a
+    ///   grouped number (`.vh`, absolutely positioned) escaped its runs table's scroll box,
+    ///   whose `position: relative` now contains it;
+    /// - a 63-character id with a long unhyphenated part, and a 39-character login in the
+    ///   Author filter, set the minimum width of a flex row.
+    #[test]
+    fn a_long_word_wraps_instead_of_widening_the_page() {
+        let rule = |sel: &str| {
+            let r = &STYLE[STYLE
+                .find(&format!("\n{sel} {{"))
+                .unwrap_or_else(|| panic!("{sel}"))..];
+            r[..r.find('}').unwrap()].to_string()
+        };
+        assert!(rule("body").contains("overflow-wrap: break-word;"));
+        assert!(rule(".table-wrap").contains("position: relative;"));
+        assert!(rule(".sub-id code").contains("overflow-wrap: anywhere;"));
+        assert!(rule(".filters > *").contains("max-width: 100%;"));
+        assert!(rule("select, input").contains("max-width: 100%;"));
     }
 
     #[test]

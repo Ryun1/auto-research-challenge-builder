@@ -1363,6 +1363,11 @@ mod tests {
         let css = std::fs::read_to_string(out.join("assets/accent.css")).unwrap();
         assert!(css.contains(":root{--accent:#5b3fd1}") && css.contains("--accent:#b4a6ff"));
         assert!(css.len() <= 256, "accent.css {}", css.len());
+        // Found by eye in print preview (Task 16): the dark accent is for screens only, so a
+        // page printed from a dark-scheme system keeps the light accent on white paper.
+        for line in css.lines().filter(|l| l.contains("#b4a6ff")) {
+            assert!(line.starts_with("@media screen"), "{line}");
+        }
         let hub = std::fs::read_to_string(out.join("index.html")).unwrap();
         let style = hub.find("href=\"assets/style.css\"").unwrap();
         assert!(hub

@@ -64,7 +64,7 @@
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
   margin: 0; background: var(--paper); color: var(--ink);
-  font: 400 var(--t0)/1.55 var(--sans); font-stretch: 100%;
+  font: 400 var(--t0)/1.55 var(--sans); font-stretch: 100%; overflow-wrap: break-word;
 }
 h1, h2, h3 { font-weight: 650; line-height: 1.2; margin: 0; text-wrap: balance; }
 h1 { font-size: var(--t4); letter-spacing: -0.01em; overflow-wrap: anywhere; }
@@ -89,7 +89,7 @@ pre code { font-size: 1em; }
 .num, .bar-value, .rec-value, .activity td:last-child {
   font-stretch: 75%; font-weight: 650; font-variant-numeric: tabular-nums;
 }
-/* Thousands: a quarter-digit gap made by a margin, so the text stays plain digits */
+/* Thousands: a third-of-a-digit gap made by a margin, so the text stays plain digits */
 .grp { margin-left: .3ch; }
 time { font-variant-numeric: tabular-nums; }
 .empty, .note, .how-note, .enter-note, .lineage-note, .chart-note, .block-note,
@@ -105,10 +105,12 @@ button {
 button:hover { border-color: var(--accent); }
 select, input {
   background: var(--surface); border: 1px solid var(--rule); border-radius: 4px; padding: .3rem .5rem;
+  max-width: 100%;
 }
 label { font-size: var(--t-1); color: var(--muted); }
 .copy { margin: calc(-1 * var(--s1)) 0 var(--s2); }
 .filters { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); align-items: center; margin-bottom: var(--s2); }
+.filters > * { max-width: 100%; }
 .filters label { display: inline-flex; gap: var(--s1); align-items: center; }
 .filters p { margin: 0; font-size: var(--t-1); color: var(--muted); }
 #open-prs ul { padding-left: var(--s3); }
@@ -186,7 +188,7 @@ td time { white-space: nowrap; }
 /* The board reads one row a line: a name is not split at its hyphens */
 .board td { white-space: nowrap; min-width: 0; padding-right: .6rem; }
 .board thead th { white-space: normal; }
-.table-wrap { overflow-x: auto; margin-bottom: var(--s2); }
+.table-wrap { overflow-x: auto; position: relative; margin-bottom: var(--s2); }
 .table-wrap table { margin: 0; }
 
 /* Challenge page: the bar */
@@ -223,6 +225,7 @@ p.bar-value { font-size: var(--t-bar); line-height: 1; color: var(--accent); mar
 .pts .pt-rec { fill: var(--accent); }
 .pts .pt-base { fill: var(--ink); }
 .pts .pt-try { stroke: var(--muted); }
+.pts .pt-claim { stroke-dasharray: 2 1.7; }
 .fails { stroke: var(--fail); }
 .fails text { fill: var(--muted); }
 .chart-note { margin-top: var(--s1); }
@@ -272,6 +275,7 @@ dd { margin: 0; }
 
 /* Submission page */
 .sub-id { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); align-items: baseline; margin-top: var(--s2); }
+.sub-id code { overflow-wrap: anywhere; min-width: 0; }
 .verdict { font-size: var(--t1); font-weight: 500; }
 .raw { font-weight: 600; }
 .notes { white-space: pre-wrap; max-width: 68ch; font-size: var(--t-1); }

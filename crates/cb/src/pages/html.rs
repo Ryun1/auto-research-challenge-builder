@@ -772,14 +772,16 @@ pub(crate) fn csp_meta() -> Html {
 }
 
 /// The accent colours as `assets/accent.css`: three numbers each, in fixed CSS. Linked after
-/// `style.css`, so it overrides the style sheet's default accent.
+/// `style.css`, so it overrides the style sheet's default accent. The dark accent is for
+/// screens only, as style.css's dark tokens are: a page prints light, so a printed page never
+/// gets the pale dark-scheme accent on white paper.
 pub(crate) fn accent_css(light: Rgb, dark: Rgb) -> String {
     let hex = |Rgb([r, g, b]): Rgb| format!("#{r:02x}{g:02x}{b:02x}");
     let (l, d) = (hex(light), hex(dark));
     format!(
         ":root{{--accent:{l}}}\n\
-         @media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{--accent:{d}}}}}\n\
-         :root[data-theme=dark]{{--accent:{d}}}\n"
+         @media screen and (prefers-color-scheme: dark){{:root:not([data-theme=light]){{--accent:{d}}}}}\n\
+         @media screen{{:root[data-theme=dark]{{--accent:{d}}}}}\n"
     )
 }
 
@@ -1706,8 +1708,8 @@ mod tests {
         assert_eq!(
             accent_css(accent("#5b3fd1"), accent("#B4A6FF")),
             ":root{--accent:#5b3fd1}\n\
-             @media (prefers-color-scheme: dark){:root:not([data-theme=light]){--accent:#b4a6ff}}\n\
-             :root[data-theme=dark]{--accent:#b4a6ff}\n"
+             @media screen and (prefers-color-scheme: dark){:root:not([data-theme=light]){--accent:#b4a6ff}}\n\
+             @media screen{:root[data-theme=dark]{--accent:#b4a6ff}}\n"
         );
         assert_eq!(
             csp_meta().as_str(),

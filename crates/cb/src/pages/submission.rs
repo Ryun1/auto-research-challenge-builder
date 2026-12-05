@@ -353,6 +353,18 @@ fn patch_verdict(c: &Value, item: &Value, entries: &[(usize, &Value)]) -> Html {
     }
 }
 
+/// Whether the in-place entry at `newest` (a promotion) is the current record: nothing was
+/// promoted after it.
+fn holds_record(c: &Value, newest: usize) -> bool {
+    let Some(e) = arr(&c["attempts"]).get(newest) else {
+        return false;
+    };
+    !num::record_is_baseline(c)
+        && !str_of(&c["record"]["at"]).is_empty()
+        && c["record"]["at"] == e["at"]
+        && next_record(c, newest).is_none()
+}
+
 /// The verdict sentence of an in-place commit, from its newest entry's stage and status.
 fn inplace_verdict(c: &Value, newest: usize) -> Html {
     let Some(e) = arr(&c["attempts"]).get(newest) else {
@@ -361,11 +373,7 @@ fn inplace_verdict(c: &Value, newest: usize) -> Html {
     let reason = str_of(&e["reason"]);
     match (str_of(&e["stage"]), str_of(&e["status"])) {
         ("promotion", "promoted") => {
-            let holds = !num::record_is_baseline(c)
-                && !str_of(&c["record"]["at"]).is_empty()
-                && c["record"]["at"] == e["at"]
-                && next_record(c, newest).is_none();
-            if holds {
+            if holds_record(c, newest) {
                 record_sentence(c, Some(e))
             } else {
                 former_sentence(next_record(c, newest).and_then(|n| {
@@ -654,7 +662,14 @@ fn inplace_page(
     let mut main = el("h1", &[], h);
     let mut sub = el("code", &[], text(commit));
     sub.push(text(" "));
-    sub.push(outcome_badge(stage, status));
+    // A promotion that has since been beaten is a former record, as its sentence says.
+    sub.push(
+        if (stage, status) == ("promotion", "promoted") && !holds_record(c, newest) {
+            super::lineage::verdict_badge("former_record")
+        } else {
+            outcome_badge(stage, status)
+        },
+    );
     main.push(el("p", &[("class", "sub-id")], sub));
     main.push(verdict_section(inplace_verdict(c, newest)));
 
@@ -948,6 +963,33 @@ mod tests {
             super::submission_page(&c, &"1".repeat(40), &cfg(), &[]),
             None
         );
+    }
+
+    /// Found by eye (Task 16): a replaced in-place record's page said "Was the record until …"
+    /// under a "▲ Record" badge. Its badge says what its sentence says, as a patch's does.
+    #[test]
+    fn an_in_place_former_record_is_badged_as_one() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let row = |commit: &str, at: &str, v: f64| {
+            json!({"stage": "promotion", "status": "promoted", "commit": commit, "by": "u", "at": at,
+                   "value": v, "page": format!("t/s/{commit}.html"), "runs": []})
+        };
+        let c = json!({"slug": "t", "submission_mode": "inplace", "direction": "maximise", "metric": "speedup",
+            "min_improvement_bips": 100, "baseline": {"value": 1.0},
+            "record": {"value": 1.7, "at": "2026-11-02T00:00:00Z", "status": "promoted"},
+            "attempts": [row(&b, "2026-11-02T00:00:00Z", 1.7), row(&a, "2026-11-01T00:00:00Z", 1.6)]});
+        let old = render(&c, &a);
+        let badge = &old[old.find("class=\"sub-id\"").unwrap()..];
+        let badge = &badge[..badge.find("</p>").unwrap()];
+        assert!(
+            badge.contains("Former record") && !badge.contains("▲"),
+            "{badge}"
+        );
+        assert!(old.contains("Was the record until"), "{old}");
+        let new = render(&c, &b);
+        let badge = &new[new.find("class=\"sub-id\"").unwrap()..];
+        let badge = &badge[..badge.find("</p>").unwrap()];
+        assert!(badge.contains("▲") && !badge.contains("Former"), "{badge}");
     }
 
     /// One promotion-stage entry of `status` with `runs` and the step `bips` it recorded, in a

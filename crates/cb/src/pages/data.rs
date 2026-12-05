@@ -594,10 +594,20 @@ mod tests {
                 "toy",
                 &json!({"stage": "pr", "status": "rejected", "submission": "alice-first", "patch_sha": bad}),
             );
-            let (c, _) = build(&root, "toy");
+            let (c, patches) = build(&root, "toy");
             assert!(c["attempts"][0]["diff"].is_null(), "{bad}");
+            assert!(patches.is_empty(), "{bad}");
+            // Landed means the file is the recorded patch, not that a file exists: no
+            // "Landed: yes" beside "No patch file on main."
+            let item = c["patches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == "alice-first");
+            assert_eq!(item.unwrap()["landed"], false, "{bad}");
         }
-        for good in [json!(sha), Value::Null] {
+        let bad_entries = 6;
+        for (n, good) in [json!(sha), Value::Null].into_iter().enumerate() {
             append(
                 &root,
                 "toy",
@@ -612,6 +622,16 @@ mod tests {
                 patches,
                 vec![("diffs/toy/alice-first.patch".to_string(), text.clone())]
             );
+            // The older entries with a bad `patch_sha` stay without a diff.
+            for k in n + 1..=n + bad_entries {
+                assert!(c["attempts"][k]["diff"].is_null(), "{good} {k}");
+            }
+            let item = c["patches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == "alice-first");
+            assert_eq!(item.unwrap()["landed"], true, "{good}");
         }
     }
 
