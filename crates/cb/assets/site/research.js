@@ -1,7 +1,8 @@
 // A research challenge's trade-off map, direction tree and submission panel. Written by
 // `cb feed` (crates/cb/src/pages.rs) to assets/research.js and loaded only by a research
 // challenge's page, which embeds the data as #site-data and holds #research-app. Without
-// this script that page still lists every accepted submission.
+// this script that page still lists every accepted submission, the taxonomy and the
+// contracts, which cb writes, and says what only this script draws.
 //
 // Every string in the data comes from a pull request. The DOM is built only through el()
 // and svg() (element names from TAGS, class names checked), text through textContent, and
@@ -510,46 +511,7 @@
     }).catch(failed);
   }
 
-  // ---------- the rest of the challenge ----------
-  function taxSection() {
-    var t = c.taxonomy && typeof c.taxonomy === "object" ? c.taxonomy : {};
-    var s = section("research-taxonomy", "Taxonomy", "Axes of variation, with how many submissions use each value.");
-    var axes = list(t.axes).filter(function (a) { return a && typeof a === "object"; });
-    if (!axes.length) return add(s, empty("No taxonomy is defined."));
-    axes.forEach(function (a) {
-      add(s, el("h3", null, str(a.id)));
-      if (str(a.definition)) add(s, el("p", "tax-def", a.definition));
-      var ul = el("ul", "tax-values");
-      list(a.values).forEach(function (v) {
-        if (!v || typeof v !== "object") return;
-        var n = num(v.count) === null ? 0 : v.count;
-        var li = add(el("li"), el("code", null, str(v.id)), " ", el("span", "tax-count", n + (n === 1 ? " submission" : " submissions")));
-        if (v.proposed === true) add(li, " ", el("span", "outcome o-claim", "(proposed)"));
-        if (str(v.definition)) add(li, el("span", "tax-vdef", v.definition));
-        add(ul, li);
-      });
-      add(s, ul);
-    });
-    var rules = list(t.rules).filter(function (r) { return r && str(r.text); });
-    if (rules.length) {
-      var rl = el("ul", "tax-values");
-      rules.forEach(function (r) {
-        var li = add(el("li"), el("span", null, r.text));
-        if (str(r.reason)) add(li, el("span", "tax-vdef", r.reason));
-        add(rl, li);
-      });
-      add(s, el("h3", null, "Rules"), rl);
-    }
-    return s;
-  }
-  function deferredSection() {
-    var d = list(c.contracts).filter(function (k) { return k && k.status === "deferred"; });
-    if (!d.length) return null;
-    var s = section("research-deferred", "Deferred contracts", "Not open yet. Each says when it would be.");
-    var ul = el("ul", "deferred");
-    d.forEach(function (k) { add(ul, add(el("li"), el("code", null, str(k.id)), " — admits when: " + str(k.admits_when))); });
-    return add(s, ul);
-  }
+  // ---------- the counts ----------
   function researchStats() {
     var a = c.attempts && typeof c.attempts === "object" ? c.attempts : {};
     var dl = attr(el("dl", "stats"), "aria-label", "Counts");
@@ -563,7 +525,7 @@
   // ---------- mount ----------
   // Replaces the page's no-script sentence; the page's own heading and header stay as they are.
   app.textContent = "";
-  add(app, researchStats(), mapSection(), treeSection(), subPanel(), taxSection(), deferredSection());
+  add(app, researchStats(), mapSection(), treeSection(), subPanel());
   if (MAP) drawMap(MAP);
   var resizeTimer = null, lastW = window.innerWidth;
   window.addEventListener("resize", function () {

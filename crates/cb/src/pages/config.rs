@@ -10,9 +10,12 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub(crate) const FILE: &str = "site.toml";
-/// The page backgrounds the accents are checked against.
+/// The page backgrounds the accents are checked against: the paper and the surface (tables,
+/// code, buttons) of each scheme, as `style.css` sets them.
 pub(crate) const PAPER_LIGHT: &str = "#F5F6F8";
 pub(crate) const PAPER_DARK: &str = "#161A21";
+pub(crate) const SURFACE_LIGHT: &str = "#FFFFFF";
+pub(crate) const SURFACE_DARK: &str = "#1D222B";
 /// (light, dark)
 pub(crate) const DEFAULT_ACCENT: (&str, &str) = ("#0F6B7A", "#5CC3D1");
 /// WCAG AA for normal text.
@@ -37,9 +40,9 @@ pub(crate) struct SiteConfig {
     pub repo: Option<String>,
     /// Whether the repo can be linked to (the builder's own is private).
     pub public_repo: bool,
-    /// `#rrggbb`, lower-case, ≥ 4.5:1 on `PAPER_LIGHT`.
+    /// `#rrggbb`, lower-case, ≥ 4.5:1 on `PAPER_LIGHT` and `SURFACE_LIGHT`.
     pub accent: String,
-    /// `#rrggbb`, lower-case, ≥ 4.5:1 on `PAPER_DARK`.
+    /// `#rrggbb`, lower-case, ≥ 4.5:1 on `PAPER_DARK` and `SURFACE_DARK`.
     pub accent_dark: String,
     /// Commands a participant runs first, one per line.
     pub setup: Vec<String>,
@@ -202,18 +205,23 @@ fn accent(
     p: &mut Vec<String>,
     field: &str,
     v: Option<String>,
-    paper: &str,
+    backgrounds: [&str; 2],
     default: &str,
 ) -> String {
     let Some(v) = v else {
         return default.to_ascii_lowercase();
     };
-    match contrast(&v, paper) {
-        None => p.push(format!("{field}: #rrggbb")),
-        Some(r) if r < MIN_CONTRAST => p.push(format!(
-            "{field}: contrast {r:.2}:1 on {paper}, at least {MIN_CONTRAST}:1"
-        )),
-        Some(_) => {}
+    for bg in backgrounds {
+        match contrast(&v, bg) {
+            None => {
+                p.push(format!("{field}: #rrggbb"));
+                break;
+            }
+            Some(r) if r < MIN_CONTRAST => p.push(format!(
+                "{field}: contrast {r:.2}:1 on {bg}, at least {MIN_CONTRAST}:1"
+            )),
+            Some(_) => {}
+        }
     }
     v.to_ascii_lowercase()
 }
@@ -250,12 +258,18 @@ pub(crate) fn parse(src: &str) -> Result<SiteConfig, Vec<String>> {
             p.push("repo: owner/name, [A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}".into());
         }
     }
-    let accent_light = accent(&mut p, "accent", s.accent, PAPER_LIGHT, DEFAULT_ACCENT.0);
+    let accent_light = accent(
+        &mut p,
+        "accent",
+        s.accent,
+        [PAPER_LIGHT, SURFACE_LIGHT],
+        DEFAULT_ACCENT.0,
+    );
     let accent_dark = accent(
         &mut p,
         "accent_dark",
         s.accent_dark,
-        PAPER_DARK,
+        [PAPER_DARK, SURFACE_DARK],
         DEFAULT_ACCENT.1,
     );
     let setup = s.setup.unwrap_or_default();
@@ -407,5 +421,16 @@ mod tests {
                 && contrast("#b4a6ff", PAPER_DARK).unwrap() >= 4.5
         );
         assert_eq!(contrast("#fff", "#000000"), None);
+        // A dark accent is held on the dark surface too, which is lighter than the paper:
+        // #848484 is 4.66:1 on the paper and 4.27:1 on the surface.
+        let toml = |dark: &str| {
+            format!("[site]\ntitle = \"T\"\naccent = \"#0f6b7a\"\naccent_dark = \"{dark}\"\n")
+        };
+        assert!(parse(&toml("#5cc3d1")).is_ok());
+        let e = parse(&toml("#848484")).unwrap_err();
+        assert_eq!(
+            e,
+            vec!["accent_dark: contrast 4.27:1 on #1D222B, at least 4.5:1".to_string()]
+        );
     }
 }

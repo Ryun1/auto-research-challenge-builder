@@ -16,7 +16,10 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use super::config::SiteConfig;
-use super::html::{a, el, text, untrusted, Href, Html, Repo};
+use super::html::{
+    a, caption, el, stack_cell, stack_col, stack_note_row, stack_row, stack_row_head, stack_table,
+    table_wrap, text, untrusted, Href, Html, Repo,
+};
 use super::hub::{outcome_badge, time_html};
 use super::lineage::verdict_badge;
 use super::num;
@@ -453,24 +456,19 @@ fn metric_cell(c: &Value, key: &str, v: &Value) -> Html {
 fn runs_table(c: &Value, e: &Value) -> Html {
     let stage = str_of(&e["stage"]);
     let (_, word, _) = num::outcome(stage, str_of(&e["status"]));
-    let mut caption = stage_word(stage);
-    caption.push(text(", "));
-    caption.push(time_html(str_of(&e["at"])));
-    caption.push(text(&format!(": {word}")));
+    let mut cap = stage_word(stage);
+    cap.push(text(", "));
+    cap.push(time_html(str_of(&e["at"])));
+    cap.push(text(&format!(": {word}")));
     let runs = arr(&e["runs"]);
     let metrics = metric_columns(c, runs);
     let fixed = ["Run", "Value", "Seed", "Sandboxed", "Paired ratio"];
-    let mut head = Html::concat(fixed.iter().map(|h| el("th", &[("scope", "col")], text(h))));
+    let mut head = Html::concat(fixed.iter().map(|h| stack_col(text(h))));
     for (_, _, h) in &metrics {
-        head.push(el("th", &[("scope", "col")], h.clone()));
+        head.push(stack_col(h.clone()));
     }
-    let n_cols = (fixed.len() + metrics.len()).to_string();
     let body = if runs.is_empty() {
-        el(
-            "tr",
-            &[],
-            el("td", &[("colspan", &n_cols)], text("No runs recorded.")),
-        )
+        stack_note_row(fixed.len() + metrics.len(), text("No runs recorded."))
     } else {
         Html::concat(runs.iter().enumerate().map(|(i, r)| {
             let seed = str_of(&r["seed"]);
@@ -485,13 +483,11 @@ fn runs_table(c: &Value, e: &Value) -> Html {
                 None => "–",
             };
             let ratio = finite(&r["paired_ratio"]).map_or("–".into(), num::measure_text);
-            let num_td = |label: &str, body: Html| {
-                el("td", &[("class", "num"), ("data-label", label)], body)
-            };
-            let mut tr = el("th", &[("scope", "row")], text(&(i + 1).to_string()));
+            let num_td = |label: &str, body: Html| stack_cell(label, "num", body);
+            let mut tr = stack_row_head(text(&(i + 1).to_string()));
             tr.push(num_td("Value", text(&vt(c, finite(&r["value"])))));
-            tr.push(el("td", &[("data-label", "Seed")], seed));
-            tr.push(el("td", &[("data-label", "Sandboxed")], text(sandboxed)));
+            tr.push(stack_cell("Seed", "", seed));
+            tr.push(stack_cell("Sandboxed", "", text(sandboxed)));
             tr.push(num_td("Paired ratio", text(&ratio)));
             for (key, label, _) in &metrics {
                 tr.push(num_td(
@@ -499,13 +495,10 @@ fn runs_table(c: &Value, e: &Value) -> Html {
                     metric_cell(c, key, &r["metrics"][key.as_str()]),
                 ));
             }
-            el("tr", &[], tr)
+            stack_row(&[], tr)
         }))
     };
-    let mut t = el("caption", &[], caption);
-    t.push(el("thead", &[], el("tr", &[], head)));
-    t.push(el("tbody", &[], body));
-    el("table", &[("class", "runs stack")], t)
+    table_wrap(stack_table("runs", caption(cap, true), head, body))
 }
 
 fn runs_section(c: &Value, entries: &[(usize, &Value)]) -> Html {

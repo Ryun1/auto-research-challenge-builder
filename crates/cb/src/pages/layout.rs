@@ -32,7 +32,8 @@ pub(crate) struct Shell<'a> {
     pub cfg: &'a SiteConfig,
     /// Directories below the site root: 0 for `index.html`, 2 for `<slug>/s/<key>.html`.
     pub depth: usize,
-    /// The page's own title (the `<title>` adds the site's); escaped by the layout.
+    /// The page's own title, most specific first (`alice-unrolled: aiken-lms`); the `<title>`
+    /// adds `: <site title>`. Escaped by the layout.
     pub title: String,
     /// `<meta name="description">`: the challenge's one line; `None` is the site intro.
     pub description: Option<String>,
@@ -55,7 +56,7 @@ fn head(cfg: &SiteConfig, title: &str, description: &str, extra: Html) -> Html {
     let meta = |attrs: &[(&'static str, &str)]| el("meta", attrs, Html::default());
     let mut t = untrusted_plain(title);
     if title != cfg.title {
-        t.push(text(" · "));
+        t.push(text(": "));
         t.push(text(&cfg.title));
     }
     let description = if description.trim().is_empty() {
@@ -624,12 +625,388 @@ pub(crate) fn walk_html(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// One piece of a page as `structure_problems` reads it.
+#[cfg(test)]
+#[derive(Debug)]
+enum Tok {
+    /// A start tag: its name and attributes, both lower-case names.
+    Open(String, Vec<(String, String)>),
+    Close(String),
+    /// Text between tags, as written (escaped).
+    Text(String),
+}
+
+/// `cb`'s output as tags and text. Text is never read as markup: participant text is escaped
+/// (`&lt;table`), so only a real `<` starts a tag. The raw text of `<script>` and `<style>` is
+/// skipped, and comments and the doctype are dropped. `Err` for what cannot be parsed.
+#[cfg(test)]
+fn tokens(t: &str) -> Result<Vec<Tok>, String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let name_len = |s: &str| {
+        s.bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+            .count()
+    };
+    while i < t.len() {
+        let Some(off) = t[i..].find('<') else {
+            out.push(Tok::Text(t[i..].to_string()));
+            break;
+        };
+        if off > 0 {
+            out.push(Tok::Text(t[i..i + off].to_string()));
+        }
+        i += off;
+        let rest = &t[i..];
+        if let Some(r) = rest.strip_prefix("<!--") {
+            let e = r.find("-->").ok_or("an unclosed comment")?;
+            i += 4 + e + 3;
+            continue;
+        }
+        if rest.starts_with("<!") {
+            i += rest.find('>').ok_or("an unclosed doctype")? + 1;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix("</") {
+            let n = name_len(r);
+            let e = rest.find('>').ok_or("ends inside an end tag")?;
+            out.push(Tok::Close(r[..n].to_ascii_lowercase()));
+            i += e + 1;
+            continue;
+        }
+        let n = name_len(&rest[1..]);
+        if n == 0 || !rest.as_bytes()[1].is_ascii_alphabetic() {
+            return Err(format!("a `<` that starts no tag at byte {i}"));
+        }
+        let tag = rest[1..1 + n].to_ascii_lowercase();
+        let mut j = i + 1 + n;
+        let mut attrs = Vec::new();
+        loop {
+            j += t[j..]
+                .bytes()
+                .take_while(|b| b.is_ascii_whitespace())
+                .count();
+            let at = &t[j..];
+            if at.is_empty() {
+                return Err(format!("ends inside <{tag}>"));
+            }
+            if let Some(k) = ["/>", ">"].iter().find(|k| at.starts_with(**k)) {
+                j += k.len();
+                break;
+            }
+            let m = name_len(at);
+            if m == 0 {
+                return Err(format!("an attribute that cannot be parsed in <{tag}>"));
+            }
+            let name = at[..m].to_ascii_lowercase();
+            j += m;
+            let value = match t[j..].strip_prefix("=\"") {
+                Some(v) => {
+                    let e = v
+                        .find('"')
+                        .ok_or_else(|| format!("ends inside {name} in <{tag}>"))?;
+                    j += 2 + e + 1;
+                    v[..e].to_string()
+                }
+                None => String::new(),
+            };
+            attrs.push((name, value));
+        }
+        if tag == "script" || tag == "style" {
+            let close = format!("</{tag}");
+            j += t[j..]
+                .to_ascii_lowercase()
+                .find(&close)
+                .ok_or_else(|| format!("an unclosed <{tag}>"))?;
+        }
+        out.push(Tok::Open(tag, attrs));
+        i = j;
+    }
+    Ok(out)
+}
+
+/// The glyphs `num::outcome` and the lineage put before an outcome's word.
+#[cfg(test)]
+const GLYPHS: &[char] = &['◆', '▲', '△', '◌', '●', '✕', '!', '?'];
+
+/// Every way one generated page breaks the structure rules (accessibility, and working with
+/// scripts off); empty when there is none. The rules:
+/// - exactly one `<h1>`; heading levels never skip downward (the first heading is an `<h1>`);
+/// - `<main id="main">`, and a skip link to `#main`;
+/// - every `<table>` opens with a non-empty `<caption>`; every `<th>` has a `scope`;
+/// - every `<svg>` has `role="img"` and a non-empty `aria-label`, or `aria-hidden="true"`;
+/// - every `<button>` has text or an `aria-label`, and every `<button>` and `<form>` is
+///   `hidden` (nothing on a page submits or runs without a script; the script shows them);
+/// - every `<select>` and `<input>` has an `id` that a `<label for>` names;
+/// - an outcome glyph sits in `<span aria-hidden="true">` followed by a space and a word, and
+///   never as visible text at the start of a `span.out`;
+/// - `<html lang="en">`; a `<title>` that is the site title (the header's `.site-title`), or
+///   names the page and then ends `: <site title>`;
+/// - no `tabindex` above 0, no `autofocus`, no `<noscript>`.
+#[cfg(test)]
+pub(crate) fn structure_problems(html: &str) -> Vec<String> {
+    let toks = match tokens(html) {
+        Ok(t) => t,
+        Err(e) => return vec![e],
+    };
+    let mut p = Vec::new();
+    let get = |attrs: &[(String, String)], k: &str| -> Option<String> {
+        attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
+    };
+    // The text of the element whose start tag is at `i`, up to its own end tag.
+    let text_of = |i: usize, tag: &str| -> String {
+        let mut depth = 0;
+        let mut s = String::new();
+        for t in &toks[i + 1..] {
+            match t {
+                Tok::Open(n, _) if n == tag => depth += 1,
+                Tok::Close(n) if n == tag => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                Tok::Text(x) => s.push_str(x),
+                _ => {}
+            }
+        }
+        s
+    };
+    let (mut h1, mut level, mut main, mut skip, mut lang) = (0, 0, false, false, false);
+    let (mut title, mut site_title) = (None, None);
+    let (mut labels, mut controls) = (Vec::new(), Vec::new());
+    for (i, t) in toks.iter().enumerate() {
+        let Tok::Open(tag, attrs) = t else { continue };
+        let attr = |k: &str| get(attrs, k);
+        if let Some(n) = tag
+            .strip_prefix('h')
+            .and_then(|d| d.parse::<u32>().ok())
+            .filter(|n| (1..=6).contains(n))
+        {
+            if n == 1 {
+                h1 += 1;
+            }
+            if n > level + 1 {
+                p.push(format!("<h{n}> after <h{level}>: a level skipped"));
+            }
+            level = n;
+        }
+        if attr("tabindex").is_some_and(|v| v.parse::<i64>().map_or(true, |n| n > 0)) {
+            p.push(format!("<{tag}> with tabindex above 0"));
+        }
+        if attr("autofocus").is_some() {
+            p.push(format!("<{tag}> with autofocus"));
+        }
+        let classes = attr("class").unwrap_or_default();
+        match tag.as_str() {
+            "html" => lang = attr("lang").as_deref() == Some("en"),
+            "main" => main |= attr("id").as_deref() == Some("main"),
+            "a" if attr("href").as_deref() == Some("#main") => skip = true,
+            "a" if classes.split(' ').any(|c| c == "site-title") => {
+                site_title = Some(text_of(i, "a"))
+            }
+            "title" if title.is_none() => title = Some(text_of(i, "title")),
+            "noscript" => p.push("a <noscript>".into()),
+            "table" => {
+                let next = toks[i + 1..]
+                    .iter()
+                    .find(|t| !matches!(t, Tok::Text(x) if x.trim().is_empty()));
+                let ok = matches!(next, Some(Tok::Open(n, _)) if n == "caption")
+                    && !text_of(i + 1, "caption").trim().is_empty();
+                if !ok {
+                    p.push(format!("<table class={classes:?}> without a caption"));
+                }
+            }
+            "th" if attr("scope").is_none() => {
+                p.push(format!("<th> without scope: {:?}", text_of(i, "th").trim()))
+            }
+            "svg" => {
+                let named = attr("role").as_deref() == Some("img")
+                    && attr("aria-label").is_some_and(|l| !l.trim().is_empty());
+                if !named && attr("aria-hidden").as_deref() != Some("true") {
+                    p.push(format!("<svg class={classes:?}> neither named nor hidden"));
+                }
+            }
+            "button" | "form" => {
+                let words = text_of(i, tag);
+                if tag == "button"
+                    && words.trim().is_empty()
+                    && attr("aria-label").is_none_or(|l| l.trim().is_empty())
+                {
+                    p.push(format!("<button class={classes:?}> without a name"));
+                }
+                if attr("hidden").is_none() {
+                    p.push(format!(
+                        "<{tag} class={classes:?}> shown without a script: {:?}",
+                        words.trim()
+                    ));
+                }
+            }
+            "label" => labels.extend(attr("for")),
+            "select" | "input" => controls.push((tag.clone(), attr("id"))),
+            "span" if classes.split(' ').any(|c| c == "out") => match toks.get(i + 1) {
+                Some(Tok::Open(n, a)) if n == "span" => {
+                    let glyph = match toks.get(i + 2) {
+                        Some(Tok::Text(g)) => g.as_str(),
+                        _ => "",
+                    };
+                    let word = matches!(
+                        (toks.get(i + 3), toks.get(i + 4)),
+                        (Some(Tok::Close(_)), Some(Tok::Text(w)))
+                            if w.strip_prefix(' ')
+                                .and_then(|w| w.chars().next())
+                                .is_some_and(char::is_alphabetic)
+                    );
+                    if get(a, "aria-hidden").as_deref() != Some("true")
+                        || glyph.is_empty()
+                        || !glyph.chars().all(|c| GLYPHS.contains(&c))
+                        || !word
+                    {
+                        p.push(format!("an outcome glyph {glyph:?} not hidden then a word"));
+                    }
+                }
+                Some(Tok::Text(w)) if w.starts_with(GLYPHS) => {
+                    p.push(format!("an outcome glyph read aloud: {w:?}"))
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    if h1 != 1 {
+        p.push(format!("{h1} <h1> elements, not one"));
+    }
+    if !main {
+        p.push("no <main id=\"main\">".into());
+    }
+    if !skip {
+        p.push("no skip link to #main".into());
+    }
+    if !lang {
+        p.push("no <html lang=\"en\">".into());
+    }
+    for (tag, id) in controls {
+        if !id.as_ref().is_some_and(|id| labels.contains(id)) {
+            p.push(format!("<{tag} id={id:?}> without a <label for>"));
+        }
+    }
+    match (title, site_title) {
+        (Some(t), Some(s)) => {
+            let page = t.strip_suffix(&format!(": {s}"));
+            if t != s && !page.is_some_and(|x| !x.trim().is_empty()) {
+                p.push(format!("<title> {t:?} does not end \": {s}\""));
+            }
+        }
+        _ => p.push("no <title> or no .site-title".into()),
+    }
+    p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
     const PQ_BASE: &str = "https://ryun1.github.io/cardano-pq-challenges";
+
+    /// One passing and one failing snippet per rule, each inside an otherwise good page.
+    #[test]
+    fn structure_problems_reads_each_rule() {
+        let page = |head: &str, body: &str| {
+            format!(
+                "<!doctype html>\n<html lang=\"en\"><head><title>{head}</title></head><body><a href=\"#main\" class=\"skip\">Skip</a><header><a href=\"index.html\" class=\"site-title\">Site</a></header><main id=\"main\" tabindex=\"-1\"><h1>T</h1>{body}</main></body></html>"
+            )
+        };
+        let ok = |body: &str| page("P: Site", body);
+        assert_eq!(structure_problems(&ok("")), Vec::<String>::new());
+        assert_eq!(structure_problems(&page("Site", "")), Vec::<String>::new());
+        let good = [
+            "<h2>a</h2><h3>b</h3><h2>c</h2>",
+            "<table><caption class=\"vh\">Attempts</caption><tr><th scope=\"col\">a</th></tr></table>",
+            "<table>\n<caption>x</caption></table>",
+            "<svg role=\"img\" aria-label=\"A chart\"></svg>",
+            "<svg aria-hidden=\"true\"></svg>",
+            "<button type=\"button\" hidden=\"\">Copy</button>",
+            "<button type=\"button\" hidden=\"\" aria-label=\"Theme\"></button>",
+            "<form class=\"filters\" hidden=\"\"><label for=\"f\">By</label><select id=\"f\"></select></form>",
+            "<input id=\"q\"><label for=\"q\">Q</label>",
+            "<span class=\"out out-bad\"><span aria-hidden=\"true\">✕</span> Failed checks</span>",
+            "<span class=\"out out-wait\">this challenge</span>",
+            "<pre tabindex=\"0\">x</pre>",
+            // Participant text, escaped: never markup.
+            "<p>&lt;table&gt;&lt;h3&gt;&lt;button&gt;&lt;noscript&gt;&lt;svg&gt; tabindex=\"9\"</p>",
+            "<script type=\"application/json\">{\"x\":\"<h4><table><button>\"}</script>",
+        ];
+        for g in good {
+            assert_eq!(structure_problems(&ok(g)), Vec::<String>::new(), "{g}");
+        }
+        let bad = [
+            ("<h3>b</h3>", "a level skipped"),
+            ("<h1>again</h1>", "2 <h1>"),
+            (
+                "<table><tr><th scope=\"col\">a</th></tr></table>",
+                "without a caption",
+            ),
+            ("<table><caption> </caption></table>", "without a caption"),
+            (
+                "<table><caption>x</caption><tr><th>a</th></tr></table>",
+                "without scope",
+            ),
+            ("<svg role=\"img\"></svg>", "neither named nor hidden"),
+            ("<svg aria-label=\"x\"></svg>", "neither named nor hidden"),
+            (
+                "<button type=\"button\" hidden=\"\"> </button>",
+                "without a name",
+            ),
+            (
+                "<button type=\"button\">Copy</button>",
+                "shown without a script",
+            ),
+            ("<form class=\"filters\"></form>", "shown without a script"),
+            ("<select id=\"f\"></select>", "without a <label for>"),
+            (
+                "<label for=\"g\">G</label><input id=\"f\">",
+                "without a <label for>",
+            ),
+            (
+                "<span class=\"out\"><span>✕</span> Failed</span>",
+                "not hidden then a word",
+            ),
+            (
+                "<span class=\"out\"><span aria-hidden=\"true\">✕</span></span>",
+                "not hidden then a word",
+            ),
+            ("<span class=\"out\">✕ Failed</span>", "read aloud"),
+            ("<p tabindex=\"1\">x</p>", "tabindex above 0"),
+            (
+                "<input id=\"q\" autofocus><label for=\"q\">Q</label>",
+                "autofocus",
+            ),
+            ("<noscript>x</noscript>", "<noscript>"),
+            ("<p>1 < 2</p>", "starts no tag"),
+        ];
+        for (b, why) in bad {
+            let got = structure_problems(&ok(b));
+            assert!(
+                got.len() == 1 && got[0].contains(why),
+                "{b}: want {why:?}, got {got:?}"
+            );
+        }
+        for (html, why) in [
+            (page("Site · P", ""), "does not end"),
+            (page(": Site", ""), "does not end"),
+            (ok("").replace(" lang=\"en\"", ""), "lang"),
+            (
+                ok("").replace("href=\"#main\"", "href=\"#top\""),
+                "skip link",
+            ),
+            (ok("").replace("id=\"main\"", "id=\"content\""), "<main id"),
+            (ok("").replace("<h1>T</h1>", ""), "0 <h1>"),
+        ] {
+            let got = structure_problems(&html);
+            assert!(got.len() == 1 && got[0].contains(why), "{why}: {got:?}");
+        }
+    }
 
     #[test]
     fn every_link_resolves_under_a_sub_path() {
@@ -901,6 +1278,30 @@ mod tests {
     #[test]
     fn every_page_carries_the_policy_and_nothing_inline() {
         let (out, _) = fixture_site("policy");
+        assert_eq!(policy_problems(&out), Vec::<String>::new());
+        // The checker finds each thing it is for.
+        let probe = crate::paths::scratch("policy-probe");
+        std::fs::create_dir_all(&probe).unwrap();
+        let good = std::fs::read_to_string(out.join("index.html")).unwrap();
+        for (from, to) in [
+            ("<meta http-equiv", "<meta name=\"x\"><meta http-equiv"),
+            ("form-action 'none'", "form-action *"),
+            ("</head>", "<style>p{}</style></head>"),
+            ("</head>", "<script>alert(1)</script></head>"),
+            ("<main id", "<main onclick=\"x\" id"),
+            ("<main id", "<main style=\"x\" id"),
+            ("<main id", "<a href=\"javascript:x\">x</a><main id"),
+        ] {
+            std::fs::write(probe.join("index.html"), good.replacen(from, to, 1)).unwrap();
+            assert_eq!(policy_problems(&probe).len(), 1, "{to}");
+        }
+        let _ = std::fs::remove_dir_all(&probe);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn the_shell_has_every_landmark_and_no_third_party_request() {
+        let (out, _) = fixture_site("shell");
         assert_eq!(policy_problems(&out), Vec::<String>::new());
         for f in walk_html(&out) {
             let t = std::fs::read_to_string(&f).unwrap();

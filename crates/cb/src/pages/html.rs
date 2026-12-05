@@ -953,6 +953,84 @@ impl Href {
     }
 }
 
+// ---- Tables ----
+//
+// Every table opens with a `<caption>`. A `stack` table is one the style sheet turns into
+// labelled blocks on a phone (`display: block` on its rows and cells), which makes some
+// browsers (Safari) stop reading it as a table; so its parts carry the ARIA table roles, and
+// only these builders make them. Each cell's `data-label` is its column's heading, which the
+// style sheet shows before the value with alternative text `""`, so it is not read a second
+// time beside the column header.
+
+/// `<caption>`; `class="vh"` (read, not shown) when the section's heading already says it.
+pub(crate) fn caption(body: Html, shown: bool) -> Html {
+    if shown {
+        el("caption", &[], body)
+    } else {
+        el("caption", &[("class", "vh")], body)
+    }
+}
+
+/// A table too wide for a phone that keeps its layout: `<div class="table-wrap">` (which
+/// scrolls sideways) around `<table class="<class>">`, `caption` and then `rest`.
+pub(crate) fn wrapped_table(class: &str, caption: Html, rest: Html) -> Html {
+    let mut t = caption;
+    t.push(rest);
+    table_wrap(el("table", &[("class", class)], t))
+}
+
+/// `<div class="table-wrap">` around a table, so it scrolls sideways inside the column
+/// rather than changing its own `display`.
+pub(crate) fn table_wrap(table: Html) -> Html {
+    el("div", &[("class", "table-wrap")], table)
+}
+
+/// `<table class="<class> stack" role="table">`: `caption`, a head row of `cols` (from
+/// [`stack_col`]) and `rows` (from [`stack_row`]).
+pub(crate) fn stack_table(class: &str, caption: Html, cols: Html, rows: Html) -> Html {
+    let class = format!("{class} stack");
+    let mut t = caption;
+    t.push(el(
+        "thead",
+        &[("role", "rowgroup")],
+        el("tr", &[("role", "row")], cols),
+    ));
+    t.push(el("tbody", &[("role", "rowgroup")], rows));
+    el("table", &[("class", &class), ("role", "table")], t)
+}
+
+/// A column heading of a `stack` table.
+pub(crate) fn stack_col(heading: Html) -> Html {
+    el("th", &[("scope", "col"), ("role", "columnheader")], heading)
+}
+
+/// A row of a `stack` table, with the row's own attributes (`data-status`, …).
+pub(crate) fn stack_row(attrs: &[(&'static str, &str)], cells: Html) -> Html {
+    let mut attrs = attrs.to_vec();
+    attrs.push(("role", "row"));
+    el("tr", &attrs, cells)
+}
+
+/// The heading cell that starts a row of a `stack` table.
+pub(crate) fn stack_row_head(body: Html) -> Html {
+    el("th", &[("scope", "row"), ("role", "rowheader")], body)
+}
+
+/// A cell of a `stack` table: `label` is its column's heading; `class` is `""` or `"num"`.
+pub(crate) fn stack_cell(label: &str, class: &'static str, body: Html) -> Html {
+    let mut attrs = vec![("role", "cell"), ("data-label", label)];
+    if !class.is_empty() {
+        attrs.insert(0, ("class", class));
+    }
+    el("td", &attrs, body)
+}
+
+/// A `stack` table's one row when it has none: a cell across all `cols` columns.
+pub(crate) fn stack_note_row(cols: usize, body: Html) -> Html {
+    let n = cols.to_string();
+    stack_row(&[], el("td", &[("role", "cell"), ("colspan", &n)], body))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

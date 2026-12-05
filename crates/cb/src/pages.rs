@@ -1082,7 +1082,7 @@ fn submission_page(
         &layout::Shell {
             cfg,
             depth: 2,
-            title: format!("{} · {}", key_label(key), slug),
+            title: format!("{}: {}", key_label(key), slug),
             description: c["summary"].as_str().map(str::to_string),
             crumbs: vec![
                 (cfg.title.clone(), Href::internal("index.html", 2)),
@@ -1164,6 +1164,19 @@ mod tests {
         assert_eq!(sys, css_vars(STYLE, ":root[data-theme=dark] {"));
         // The accents accent.css sets by default are the style sheet's.
         let (l, d) = config::DEFAULT_ACCENT;
+        // The backgrounds site.toml's accents are checked against are the style sheet's.
+        for (scheme, paper, surface) in [
+            (":root {", config::PAPER_LIGHT, config::SURFACE_LIGHT),
+            (
+                ":root[data-theme=dark] {",
+                config::PAPER_DARK,
+                config::SURFACE_DARK,
+            ),
+        ] {
+            let vars = css_vars(STYLE, scheme);
+            assert!(vars["--paper"].eq_ignore_ascii_case(paper), "{scheme}");
+            assert!(vars["--surface"].eq_ignore_ascii_case(surface), "{scheme}");
+        }
         assert!(css_vars(STYLE, ":root {")["--accent"].eq_ignore_ascii_case(l));
         assert!(sys["--accent"].eq_ignore_ascii_case(d));
     }
@@ -2068,3 +2081,127 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
     }
 }
+
+    #[test]
+    fn every_page_meets_the_structure_rules() {
+        use layout::{fixture_site, structure_problems, walk_html};
+        use std::path::Path;
+        let (out, _) = fixture_site("a11y");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges");
+        let out2 = crate::paths::scratch("a11y-builder");
+        crate::feed::build(&root, &out2, "https://x", "2026-12-05T00:00:00Z").unwrap();
+        let mut problems = Vec::new();
+        for f in walk_html(&out).into_iter().chain(walk_html(&out2)) {
+            if f.ends_with("404.html") {
+                continue;
+            }
+            problems.extend(
+                structure_problems(&std::fs::read_to_string(&f).unwrap())
+                    .into_iter()
+                    .map(|p| format!("{}: {p}", f.display())),
+            );
+        }
+        assert_eq!(problems, Vec::<String>::new());
+        assert!(STYLE.contains("prefers-reduced-motion: reduce"));
+        // The page, then the challenge, then the site.
+        let read = |p: &str| std::fs::read_to_string(out.join(p)).unwrap();
+        assert!(read("aiken-lms/s/alice-unrolled.html")
+            .contains("<title>alice-unrolled: aiken-lms: Cardano post-quantum challenges</title>"));
+        assert!(read("aiken-lms/index.html").contains(
+            "<title>LMS signature verification in Plutus V3: Cardano post-quantum challenges</title>"
+        ));
+        assert!(read("index.html").contains("<title>Cardano post-quantum challenges</title>"));
+        // Without a script the research page still has its taxonomy and deferred contracts.
+        let coin = std::fs::read_to_string(out2.join("coin-select/index.html")).unwrap();
+        assert!(coin.contains("<section id=\"taxonomy\"><h2>Taxonomy</h2>"));
+        assert!(coin
+            .contains("<code>largest-first</code> <span class=\"tax-count\">4 submissions</span>"));
+        assert!(coin.contains("<dt>Deferred contracts</dt><dd><ul class=\"deferred\"><li><code>wallet-multiasset@0</code> — admits when: "));
+        let _ = std::fs::remove_dir_all(&out);
+        let _ = std::fs::remove_dir_all(&out2);
+    }
+
+    /// The controls that work only with a script are `hidden` in every page, and the scripts
+    /// show exactly those: enhance.js finds each by its selector and sets `hidden = false`
+    /// three times (the theme button, each copy button, the attempts filter); nothing else in
+    /// any script shows a hidden element. research.js makes its own controls, so none of its
+    /// controls is in the HTML to show.
+    #[test]
+    fn only_script_controls_are_hidden_and_the_scripts_show_them() {
+        // (the class in the HTML, the tag, enhance.js's selector)
+        const REVEALED: [(&str, &str, &str); 3] = [
+            ("theme", "button", "querySelector(\"button.theme\")"),
+            (
+                "copy",
+                "button",
+                "querySelectorAll(\"button.copy[data-copy]\")",
+            ),
+            ("filters", "form", "querySelector(\"form.filters\")"),
+        ];
+        assert_eq!(ENHANCE.matches(".hidden = false;").count(), 3);
+        // Rows are hidden by the filter only.
+        assert_eq!(ENHANCE.matches(".hidden = ").count(), 4);
+        assert!(ENHANCE.contains("r.hidden = !ok;"));
+        for (_, _, sel) in REVEALED {
+            assert_eq!(ENHANCE.matches(sel).count(), 1, "{sel}");
+        }
+        for js in [ENHANCE, RESEARCH, LIB] {
+            assert!(!js.contains("removeAttribute(\"hidden\")") && !js.contains("toggleAttribute"));
+        }
+        assert!(!RESEARCH.contains(".hidden") && !LIB.contains("hidden"));
+        let (out, _) = layout::fixture_site("revealed");
+        let t = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
+        for ((class, tag, _), n) in REVEALED.into_iter().zip([1, 2, 1]) {
+            let open = format!("<{tag} ");
+            let tags: Vec<&str> = t
+                .match_indices(&open)
+                .map(|(i, _)| &t[i..i + t[i..].find('>').unwrap()])
+                .filter(|s| s.contains(&format!("class=\"{class}\"")))
+                .collect();
+            assert_eq!(tags.len(), n, "{class}");
+            assert!(tags.iter().all(|s| s.contains(" hidden=\"\"")), "{tags:?}");
+        }
+        // Without a script the page still holds what the scripts add to: the static link to
+        // the open pull requests, and every attempt row shown.
+        let prs = &t[t.find("<div id=\"open-prs\"").unwrap()..];
+        assert!(prs[..prs.find("</div>").unwrap()]
+            .contains("<p><a href=\"https://github.com/Ryun1/cardano-pq-challenges/pulls\""));
+        assert!(!t.contains("<tr hidden") && !t.contains("data-by=\"bob\" hidden"));
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// A `stack` table, as the typed builders write it: the ARIA table roles on every part (a
+    /// stacked table changes `display`), a caption, and each cell labelled with its column.
+    #[test]
+    fn a_stack_table_keeps_its_table_roles() {
+        use html::{caption, stack_cell, stack_col, stack_row, stack_row_head, stack_table, text};
+        let mut cells = stack_row_head(text("1"));
+        cells.push(stack_cell("Value", "num", text("2")));
+        let t = stack_table(
+            "runs",
+            caption(text("Runs"), false),
+            stack_col(text("Run")),
+            stack_row(&[("data-by", "a")], cells),
+        );
+        assert_eq!(
+            t.as_str(),
+            "<table class=\"runs stack\" role=\"table\"><caption class=\"vh\">Runs</caption>\
+             <thead role=\"rowgroup\"><tr role=\"row\"><th scope=\"col\" role=\"columnheader\">Run</th></tr></thead>\
+             <tbody role=\"rowgroup\"><tr data-by=\"a\" role=\"row\"><th scope=\"row\" role=\"rowheader\">1</th>\
+             <td class=\"num\" role=\"cell\" data-label=\"Value\">2</td></tr></tbody></table>"
+        );
+        // The label the style sheet shows before a stacked cell is not read out again.
+        assert!(STYLE.contains("content: attr(data-label) / \"\";"));
+        // Every labelled (stacked) cell on the fixture's pages carries its role.
+        let (out, _) = layout::fixture_site("stack-roles");
+        for f in layout::walk_html(&out) {
+            let p = std::fs::read_to_string(&f).unwrap();
+            assert_eq!(
+                p.matches(" data-label=").count(),
+                p.matches(" role=\"cell\" data-label=").count(),
+                "{}",
+                f.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&out);
+    }

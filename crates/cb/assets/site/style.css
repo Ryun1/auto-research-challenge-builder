@@ -60,6 +60,7 @@
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
   margin: 0; background: var(--paper); color: var(--ink);
+.vh { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   font: 400 var(--t0)/1.55 var(--sans); font-stretch: 100%;
 }
 h1, h2, h3 { font-weight: 650; line-height: 1.2; margin: 0; text-wrap: balance; }
@@ -174,7 +175,6 @@ td.num, th.num, .activity td:last-child { text-align: right; white-space: nowrap
 td:last-child, th:last-child { padding-right: 0; }
 td { min-width: 4.5em; }
 td time { white-space: nowrap; }
-.runs, .targets, .research-subs, .measured { display: block; overflow-x: auto; }
 .runs thead th { white-space: normal; min-width: 6rem; }
 .table-wrap { overflow-x: auto; margin-bottom: var(--s2); }
 .table-wrap table { margin: 0; }
@@ -373,14 +373,7 @@ div.dl { white-space: pre; min-width: max-content; padding: 0 var(--s2) 0 calc(v
   #enter .cmds { font-size: .75rem; }
 }
 
-/* Phone: one column, the Enter box after the bar, tables stacked */
-@media (max-width: 1099.98px) {
-  main:has(> #bar) { display: flex; flex-direction: column; }
-  main:has(> #bar) > * { min-width: 0; }
-  main:has(> #bar) > section { order: 2; }
-  main:has(> #bar) > #bar { order: 0; }
-  main:has(> #bar) > #enter { order: 1; }
-}
+/* Phone: one column (Enter follows the bar in the page itself), tables stacked */
 @media (max-width: 719.98px) {
   :root { --t-bar: 2.5rem; }
   h1 { font-size: var(--t3); }
@@ -403,12 +396,13 @@ div.dl { white-space: pre; min-width: max-content; padding: 0 var(--s2) 0 calc(v
   .stack tr:last-child { border-bottom: 1px solid var(--rule); }
   .stack td, .stack tbody th, .stack td:last-child { border: 0; padding: .1rem 0; text-align: left; white-space: normal; }
   .stack td { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: var(--s1); }
-  .stack td::before { content: attr(data-label); color: var(--muted); font-size: var(--t-1); font-weight: 400; font-stretch: 100%; }
+  .stack td::before { content: attr(data-label); content: attr(data-label) / ""; color: var(--muted); font-size: var(--t-1); font-weight: 400; font-stretch: 100%; }
   .stack td.num { font-size: var(--t0); }
   .filters { gap: var(--s1); }
 }
 
-/* Motion: the record line draws once */
+/* Motion: the record line draws once, and nothing moves when motion is reduced */
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; scroll-behavior: auto !important } }
 @media (prefers-reduced-motion: no-preference) {
   .chart .rec-line { stroke-dasharray: 1200; stroke-dashoffset: 1200; animation: draw 900ms ease-out forwards; }
   @keyframes draw { to { stroke-dashoffset: 0; } }

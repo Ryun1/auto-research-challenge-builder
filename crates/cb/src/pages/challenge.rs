@@ -1,6 +1,6 @@
-//! A challenge's page (`<slug>/index.html`): the bar to beat, the progress chart, the
-//! leaderboard and the measured values; then how to enter, every attempt, the lineage, how it
-//! is judged and what that does not check, the context, reference points and data links.
+//! A challenge's page (`<slug>/index.html`): the bar to beat and how to enter, the progress
+//! chart, the leaderboard and the measured values; then every attempt, the lineage, how it is
+//! judged and what that does not check, the context, reference points and data links.
 //!
 //! Every string from a submission (login, id, model, harness, metric keys and string values
 //! from runs) goes in through `untrusted`; links only through `Href::internal` of a `page`
@@ -10,7 +10,10 @@ use serde_json::Value;
 
 use super::chart::{self, ChartSize};
 use super::config::SiteConfig;
-use super::html::{a, el, text, untrusted, untrusted_plain, Href, Html};
+use super::html::{
+    a, caption, el, stack_cell, stack_col, stack_row, stack_row_head, stack_table, text, untrusted,
+    untrusted_plain, wrapped_table, Href, Html,
+};
 use super::hub::time_html;
 use super::num;
 
@@ -45,14 +48,9 @@ fn td(body: Html) -> Html {
     el("td", &[], body)
 }
 
-/// A cell of a `stack` table: `data-label` is its column's heading, shown before the value
-/// when the stylesheet stacks the rows on a phone. `class` is `""` or `"num"`.
-fn tdl(label: &'static str, class: &'static str, body: Html) -> Html {
-    if class.is_empty() {
-        el("td", &[("data-label", label)], body)
-    } else {
-        el("td", &[("class", class), ("data-label", label)], body)
-    }
+/// The column headings of a `stack` table.
+fn stack_cols(cols: &[&str]) -> Html {
+    Html::concat(cols.iter().map(|c| stack_col(text(c))))
 }
 
 fn thead(cols: &[&str]) -> Html {
@@ -281,17 +279,17 @@ fn board_section(c: &Value) -> Option<Html> {
             .as_u64()
             .map_or("–".to_string(), |n| n.to_string());
         let gain = v.map_or("–".to_string(), |v| num::gain_text(c, v, base));
-        let mut tr = tdl("Rank", "", text(&rank));
-        tr.push(tdl("Value", "num", text(&vt(c, v))));
-        tr.push(tdl("On the baseline", "num", text(&gain)));
-        tr.push(tdl("Who", "", opt_text(&r["solver"])));
-        tr.push(tdl("Submission", "", submission_link(c, r)));
-        tr.push(tdl("Model", "", opt_text(&r["model"])));
-        tr.push(tdl("Harness", "", opt_text(&r["harness"])));
-        tr.push(tdl("Date", "", time_html(str_of(&r["at"]))));
-        el("tr", &[], tr)
+        let mut tr = stack_cell("Rank", "", text(&rank));
+        tr.push(stack_cell("Value", "num", text(&vt(c, v))));
+        tr.push(stack_cell("On the baseline", "num", text(&gain)));
+        tr.push(stack_cell("Who", "", opt_text(&r["solver"])));
+        tr.push(stack_cell("Submission", "", submission_link(c, r)));
+        tr.push(stack_cell("Model", "", opt_text(&r["model"])));
+        tr.push(stack_cell("Harness", "", opt_text(&r["harness"])));
+        tr.push(stack_cell("Date", "", time_html(str_of(&r["at"]))));
+        stack_row(&[], tr)
     }));
-    let mut table = thead(&[
+    let cols = stack_cols(&[
         "Rank",
         "Value",
         "On the baseline",
@@ -301,11 +299,11 @@ fn board_section(c: &Value) -> Option<Html> {
         "Harness",
         "Date",
     ]);
-    table.push(el("tbody", &[], body));
+    let cap = caption(text("Leaderboard"), false);
     Some(section(
         "board",
         "Leaderboard",
-        el("table", &[("class", "board stack")], table),
+        stack_table("board", cap, cols, body),
     ))
 }
 
@@ -413,23 +411,23 @@ fn measured_section(c: &Value) -> Option<Html> {
                 name.push(text(" "));
                 name.push(el("span", &[("class", "unit")], untrusted_plain(unit)));
             }
-            let mut tr = el("th", &[("scope", "row")], name);
-            tr.push(tdl("Baseline", "num", cell(&b)));
-            tr.push(tdl("Record", "num", cell(&r)));
-            tr.push(tdl("Change", "num", text(&change)));
+            let mut tr = stack_row_head(name);
+            tr.push(stack_cell("Baseline", "num", cell(&b)));
+            tr.push(stack_cell("Record", "num", cell(&r)));
+            tr.push(stack_cell("Change", "num", text(&change)));
             let better = match better {
                 "higher" | "lower" => better,
                 _ => "–",
             };
-            tr.push(tdl("Better", "", text(better)));
-            Some(el("tr", &[], tr))
+            tr.push(stack_cell("Better", "", text(better)));
+            Some(stack_row(&[], tr))
         });
-        let mut table = thead(&["Measure", "Baseline", "Record", "Change", "Better"]);
-        table.push(el("tbody", &[], Html::concat(rows)));
+        let cols = stack_cols(&["Measure", "Baseline", "Record", "Change", "Better"]);
+        let cap = caption(text("Measured on the baseline and the record"), false);
         return Some(section(
             "measured",
             "Measured",
-            el("table", &[("class", "measured stack")], table),
+            stack_table("measured", cap, cols, Html::concat(rows)),
         ));
     }
     let first = [rec, base]
@@ -451,7 +449,8 @@ fn measured_section(c: &Value) -> Option<Html> {
     let mut table = thead(&["Measure", "Value"]);
     table.push(el("tbody", &[], Html::concat(rows)));
     let mut details = el("summary", &[], text("All measured values"));
-    details.push(el("table", &[("class", "measured")], table));
+    let cap = caption(text("All measured values"), false);
+    details.push(wrapped_table("measured", cap, table));
     Some(section("measured", "Measured", el("details", &[], details)))
 }
 
@@ -473,6 +472,9 @@ pub(crate) fn challenge_page(
         main.push(el("p", &[("class", "summary")], untrusted_plain(s)));
     }
     main.push(bar_section(c));
+    // Enter straight after the bar, where the wide layout shows it beside the bar and the
+    // phone layout under it: reading order, tab order and the DOM agree.
+    main.push(enter_section(c, cfg, base_url));
     for part in [
         progress_section(c, generated_at),
         board_section(c),
@@ -483,7 +485,7 @@ pub(crate) fn challenge_page(
     {
         main.push(part);
     }
-    main.push(second_half(c, cfg, base_url));
+    main.push(second_half(c, cfg));
     main
 }
 
@@ -810,20 +812,24 @@ fn attempts_section(c: &Value, cfg: &SiteConfig) -> Html {
             None => text("–"),
         };
         let value = finite(&r["value"]);
-        let mut tr = tdl("When", "", time_html(str_of(&r["at"])));
-        tr.push(tdl("Who", "", opt_text(&r["by"])));
-        tr.push(tdl("Submission", "", sub));
-        tr.push(tdl("Stage", "", stage_html(stage)));
-        tr.push(tdl("Outcome", "", super::hub::outcome_badge(stage, status)));
-        tr.push(tdl("Value", "num", value_html(c, value)));
-        tr.push(tdl(
+        let mut tr = stack_cell("When", "", time_html(str_of(&r["at"])));
+        tr.push(stack_cell("Who", "", opt_text(&r["by"])));
+        tr.push(stack_cell("Submission", "", sub));
+        tr.push(stack_cell("Stage", "", stage_html(stage)));
+        tr.push(stack_cell(
+            "Outcome",
+            "",
+            super::hub::outcome_badge(stage, status),
+        ));
+        tr.push(stack_cell("Value", "num", value_html(c, value)));
+        tr.push(stack_cell(
             "Why",
             "",
             opt_text(&Value::String(tidy(str_of(&r["reason"])))),
         ));
-        el("tr", &attrs, tr)
+        stack_row(&attrs, tr)
     }));
-    let mut table = thead(&[
+    let cols = stack_cols(&[
         "When",
         "Who",
         "Submission",
@@ -832,8 +838,8 @@ fn attempts_section(c: &Value, cfg: &SiteConfig) -> Html {
         "Value",
         "Why",
     ]);
-    table.push(el("tbody", &[], trs));
-    body.push(el("table", &[("class", "attempts stack")], table));
+    let cap = caption(text("Attempts, newest first"), false);
+    body.push(stack_table("attempts", cap, cols, trs));
     section("attempts", "Attempts", body)
 }
 
@@ -1185,7 +1191,8 @@ fn targets_section(c: &Value) -> Option<Html> {
         &[("class", "block-note")],
         text("Outside results, for context. Never ranked with submissions."),
     );
-    body.push(el("table", &[("class", "targets")], table));
+    let cap = caption(text("Reference points"), false);
+    body.push(wrapped_table("targets", cap, table));
     let notes = Html::concat(ts.iter().map(|t| {
         let mut li = el(
             "strong",
@@ -1232,11 +1239,10 @@ fn data_section(c: &Value) -> Html {
     )
 }
 
-/// The second half of a challenge's page, in order: `#enter`, `#attempts`, `#lineage`,
+/// The second half of a challenge's page, in order: `#attempts`, `#lineage`,
 /// `#judging`, `#not-checked`, `#why`, `#targets`, `#data`.
-pub(crate) fn second_half(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
-    let mut out = enter_section(c, cfg, base_url);
-    out.push(attempts_section(c, cfg));
+pub(crate) fn second_half(c: &Value, cfg: &SiteConfig) -> Html {
+    let mut out = attempts_section(c, cfg);
     for part in [
         lineage_section(c),
         Some(judging_section(c)),
@@ -1258,8 +1264,9 @@ pub(crate) fn second_half(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
 // The page is complete without script: the state, the accepted submissions as a table, how to
 // enter, why it matters, the reference points and the data. `#research-app` holds a sentence
 // and a link to the data until `research.js` replaces it with the trade-off map, the direction
-// tree, a submission's panel, the taxonomy and the deferred contracts. Every field of an
-// accepted submission (id, direction, parent, login) comes from a pull request: `untrusted`.
+// tree and a submission's panel. The taxonomy and the deferred contracts are written here.
+// Every field of an accepted submission (id, direction, parent, login) comes from a pull
+// request: `untrusted`.
 
 /// The data `research.js` draws from, embedded as `site-data`: only the research fields.
 pub(crate) fn research_data(c: &Value) -> Value {
@@ -1332,7 +1339,11 @@ fn research_subs_section(c: &Value) -> Html {
     section(
         "submissions",
         "Accepted submissions",
-        el("table", &[("class", "research-subs")], table),
+        wrapped_table(
+            "research-subs",
+            caption(text("Accepted submissions"), false),
+            table,
+        ),
     )
 }
 
@@ -1383,7 +1394,8 @@ fn research_targets_section(c: &Value) -> Option<Html> {
         &[("class", "block-note")],
         text("Outside results, for context. Never ranked with submissions."),
     );
-    body.push(el("table", &[("class", "targets")], table));
+    let cap = caption(text("Reference points"), false);
+    body.push(wrapped_table("targets", cap, table));
     let notes = Html::concat(ts.iter().map(|t| {
         let note = str_of(&t["note"]);
         let mut li = el(
@@ -1448,6 +1460,23 @@ fn research_rules_section(c: &Value) -> Html {
     let runner = str_of(&c["runner"]);
     let mut dl = dl_row("Axes", axes);
     dl.push(dl_row("Open contracts", contracts));
+    let deferred: Vec<Html> = arr(&c["contracts"])
+        .iter()
+        .filter(|k| k["status"] == "deferred")
+        .filter_map(|k| {
+            let mut li = el("code", &[], untrusted_plain(k["id"].as_str()?));
+            if let Some(w) = k["admits_when"].as_str().filter(|w| !w.trim().is_empty()) {
+                li.push(untrusted_plain(&format!(" — admits when: {w}")));
+            }
+            Some(el("li", &[], li))
+        })
+        .collect();
+    if !deferred.is_empty() {
+        dl.push(dl_row(
+            "Deferred contracts",
+            el("ul", &[("class", "deferred")], Html::concat(deferred)),
+        ));
+    }
     dl.push(dl_row(
         "Runner",
         if runner.trim().is_empty() {
@@ -1461,6 +1490,61 @@ fn research_rules_section(c: &Value) -> Html {
         "Rules at a glance",
         el("dl", &[("class", "facts")], dl),
     )
+}
+
+/// `#taxonomy`: each axis of variation with its values and how many accepted submissions use
+/// each, then the taxonomy's rules. None when the challenge defines none.
+fn research_taxonomy_section(c: &Value) -> Option<Html> {
+    let t = &c["taxonomy"];
+    let axes: Vec<&Value> = arr(&t["axes"])
+        .iter()
+        .filter(|a| a["id"].as_str().is_some_and(|i| !i.trim().is_empty()))
+        .collect();
+    if axes.is_empty() {
+        return None;
+    }
+    let mut body = el(
+        "p",
+        &[("class", "block-note")],
+        text("Axes of variation, with how many accepted submissions use each value."),
+    );
+    let note = |class: &'static str, s: &str| el("span", &[("class", class)], untrusted_plain(s));
+    for a in axes {
+        body.push(el("h3", &[], untrusted_plain(str_of(&a["id"]))));
+        if let Some(d) = a["definition"].as_str().filter(|d| !d.trim().is_empty()) {
+            body.push(el("p", &[("class", "tax-def")], untrusted_plain(d)));
+        }
+        let values = arr(&a["values"]).iter().filter_map(|v| {
+            let mut li = el("code", &[], untrusted_plain(v["id"].as_str()?));
+            let n = v["count"].as_u64().unwrap_or(0);
+            let s = if n == 1 { "" } else { "s" };
+            li.push(text(" "));
+            li.push(note("tax-count", &format!("{n} submission{s}")));
+            if v["proposed"] == true {
+                li.push(text(" (proposed)"));
+            }
+            if let Some(d) = v["definition"].as_str().filter(|d| !d.trim().is_empty()) {
+                li.push(note("tax-vdef", d));
+            }
+            Some(el("li", &[], li))
+        });
+        body.push(el("ul", &[("class", "tax-values")], Html::concat(values)));
+    }
+    let rules: Vec<Html> = arr(&t["rules"])
+        .iter()
+        .filter_map(|r| {
+            let mut li = untrusted_plain(r["text"].as_str().filter(|x| !x.trim().is_empty())?);
+            if let Some(why) = r["reason"].as_str().filter(|x| !x.trim().is_empty()) {
+                li.push(note("tax-vdef", why));
+            }
+            Some(el("li", &[], li))
+        })
+        .collect();
+    if !rules.is_empty() {
+        body.push(el("h3", &[], text("Rules")));
+        body.push(el("ul", &[("class", "tax-values")], Html::concat(rules)));
+    }
+    Some(section("taxonomy", "Taxonomy", body))
 }
 
 /// `#research-app`: what `research.js` replaces, a sentence and a link to the same data.
@@ -1508,6 +1592,9 @@ pub(crate) fn research_page(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html
     main.push(research_app(c));
     main.push(research_subs_section(c));
     main.push(research_rules_section(c));
+    if let Some(t) = research_taxonomy_section(c) {
+        main.push(t);
+    }
     main.push(enter_section(c, cfg, base_url));
     for part in [
         why_section(c),
@@ -1545,7 +1632,7 @@ mod tests {
             p.contains("class=\"chart chart-wide\"") && p.contains("class=\"chart chart-narrow\"")
         );
         assert!(p.contains("failed checks"));
-        assert!(p.contains("<th scope=\"col\">Measure</th>"));
+        assert!(p.contains("<th scope=\"col\" role=\"columnheader\">Measure</th>"));
         assert!(p.contains("Script size") && p.contains("1852") && p.contains("1672"));
         assert!(p.contains("Fits one transaction") && p.contains(">yes<"));
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
@@ -1606,11 +1693,13 @@ mod tests {
             "Date",
         ] {
             assert!(
-                board.contains(&format!("<th scope=\"col\">{col}</th>")),
+                board.contains(&format!(
+                    "<th scope=\"col\" role=\"columnheader\">{col}</th>"
+                )),
                 "{col}"
             );
         }
-        assert_eq!(board.matches("<tr>").count(), 4);
+        assert_eq!(board.matches("<tr role=\"row\">").count(), 4);
         assert!(
             board.contains("+20.03%")
                 && board.contains("<bdi>gpt-6</bdi>")
@@ -1620,7 +1709,7 @@ mod tests {
         let m = &p[at("id=\"measured\"")..];
         assert!(m.contains("3\u{202F}383\u{202F}000\u{202F}000"), "{m}");
         assert!(
-            m.contains("<td class=\"num\" data-label=\"Baseline\">1852</td><td class=\"num\" data-label=\"Record\">1672</td><td class=\"num\" data-label=\"Change\">+9.72%</td>"),
+            m.contains("<td class=\"num\" role=\"cell\" data-label=\"Baseline\">1852</td><td class=\"num\" role=\"cell\" data-label=\"Record\">1672</td><td class=\"num\" role=\"cell\" data-label=\"Change\">+9.72%</td>"),
             "{m}"
         );
         // mallory's declared parent is shown as text in the lineage; never in an attribute.
@@ -1679,10 +1768,10 @@ mod tests {
             // measured: the record column is a dash, so is every change; the own metric
             // prints as the bar does
             assert!(
-                s.contains("<th scope=\"row\">Fee ratio</th><td class=\"num\" data-label=\"Baseline\">1.0000</td><td class=\"num\" data-label=\"Record\">–</td><td class=\"num\" data-label=\"Change\">–</td>"),
+                s.contains("<th scope=\"row\" role=\"rowheader\">Fee ratio</th><td class=\"num\" role=\"cell\" data-label=\"Baseline\">1.0000</td><td class=\"num\" role=\"cell\" data-label=\"Record\">–</td><td class=\"num\" role=\"cell\" data-label=\"Change\">–</td>"),
                 "{s}"
             );
-            assert!(s.contains("<td class=\"num\" data-label=\"Baseline\">1852</td><td class=\"num\" data-label=\"Record\">–</td>"));
+            assert!(s.contains("<td class=\"num\" role=\"cell\" data-label=\"Baseline\">1852</td><td class=\"num\" role=\"cell\" data-label=\"Record\">–</td>"));
             assert!(!s.contains("±0.00%"));
             // closed with no record
             let mut closed = c.clone();
@@ -1716,10 +1805,10 @@ mod tests {
                                     {"key": "n", "label": "En", "better": "", "unit": ""}]}});
         let s = render(&c);
         assert!(
-            s.contains("<th scope=\"row\">En</th><td class=\"num\" data-label=\"Baseline\">5</td><td class=\"num\" data-label=\"Record\">7</td><td class=\"num\" data-label=\"Change\">–</td><td data-label=\"Better\">–</td>"),
+            s.contains("<th scope=\"row\" role=\"rowheader\">En</th><td class=\"num\" role=\"cell\" data-label=\"Baseline\">5</td><td class=\"num\" role=\"cell\" data-label=\"Record\">7</td><td class=\"num\" role=\"cell\" data-label=\"Change\">–</td><td role=\"cell\" data-label=\"Better\">–</td>"),
             "{s}"
         );
-        assert!(s.contains("<td class=\"num\" data-label=\"Baseline\">−2.0000</td><td class=\"num\" data-label=\"Record\">−3.5000</td><td class=\"num\" data-label=\"Change\">+75.00%</td>"), "{s}");
+        assert!(s.contains("<td class=\"num\" role=\"cell\" data-label=\"Baseline\">−2.0000</td><td class=\"num\" role=\"cell\" data-label=\"Record\">−3.5000</td><td class=\"num\" role=\"cell\" data-label=\"Change\">+75.00%</td>"), "{s}");
         assert!(
             s.contains("<p class=\"bar-value\">&lt; −3.6000</p>")
                 || s.contains("<p class=\"bar-value\">< −3.6000</p>"),
@@ -1759,8 +1848,8 @@ mod tests {
             "href=\"../g/s/c365181c62898e047ecbeb19f803bac3da8fe6d7.html\"><bdi>c365181</bdi>"
         ));
         assert!(
-            s.contains("<td data-label=\"Model\"><span>—</span></td>")
-                || s.contains("<td data-label=\"Model\">—</td>"),
+            s.contains("<td role=\"cell\" data-label=\"Model\"><span>—</span></td>")
+                || s.contains("<td role=\"cell\" data-label=\"Model\">—</td>"),
             "{s}"
         );
         assert!(
@@ -1921,18 +2010,18 @@ mod tests {
             "{a}"
         );
         assert!(
-            a.contains("<tr data-status=\"bad\" data-by=\"bob\">")
-                && a.contains("<tr data-status=\"warn\" data-by=\"eve\">"),
+            a.contains("<tr data-status=\"bad\" data-by=\"bob\" role=\"row\">")
+                && a.contains("<tr data-status=\"warn\" data-by=\"eve\" role=\"row\">"),
             "{a}"
         );
         assert!(
-            a.contains("<td data-label=\"Stage\">PR check</td>")
-                && a.contains("<td data-label=\"Stage\">Decision on main</td>"),
+            a.contains("<td role=\"cell\" data-label=\"Stage\">PR check</td>")
+                && a.contains("<td role=\"cell\" data-label=\"Stage\">Decision on main</td>"),
             "{a}"
         );
         assert!(
             a.contains("<bdi>verify failed</bdi>")
-                && a.contains("<td class=\"num\" data-label=\"Value\">–</td>"),
+                && a.contains("<td class=\"num\" role=\"cell\" data-label=\"Value\">–</td>"),
             "{a}"
         );
         // An unknown pair, a hostile login and stage: words, not markup; no data-by.
@@ -1942,8 +2031,9 @@ mod tests {
         );
         let a = att(&s);
         assert!(
-            a.contains("<tr data-status=\"plain\"><td data-label=\"When\">")
-                && a.contains("Unrecognised"),
+            a.contains(
+                "<tr data-status=\"plain\" role=\"row\"><td role=\"cell\" data-label=\"When\">"
+            ) && a.contains("Unrecognised"),
             "{a}"
         );
         assert!(

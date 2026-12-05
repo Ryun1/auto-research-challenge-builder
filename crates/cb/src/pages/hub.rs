@@ -8,7 +8,10 @@
 use serde_json::Value;
 
 use super::config::SiteConfig;
-use super::html::{a, el, text, untrusted, untrusted_plain, Href, Html};
+use super::html::{
+    a, caption, el, stack_cell, stack_col, stack_row, stack_table, text, untrusted,
+    untrusted_plain, Href, Html,
+};
 use super::num;
 
 /// Patch mode: how an entry goes from a fork to a record.
@@ -313,7 +316,7 @@ fn page_label<'a>(slug: &str, page: &'a str) -> Option<&'a str> {
 /// The recent-activity table; empty when there is none.
 fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
     const HEAD: [&str; 6] = ["When", "Challenge", "Who", "Submission", "Outcome", "Value"];
-    let head = HEAD.iter().map(|h| el("th", &[("scope", "col")], text(h)));
+    let head = HEAD.iter().map(|h| stack_col(text(h)));
     let body = rows.iter().map(|r| {
         let slug = str_of(&r["slug"]);
         let c = challenges
@@ -349,21 +352,22 @@ fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
             outcome_badge(str_of(&r["stage"]), str_of(&r["status"])),
             text(&num::value_text(c, r["value"].as_f64())),
         ];
-        el(
-            "tr",
+        stack_row(
             &[],
-            // `data-label`: the column's heading, shown when a phone stacks the rows.
             Html::concat(
                 cells
                     .into_iter()
                     .zip(HEAD)
-                    .map(|(h, l)| el("td", &[("data-label", l)], h)),
+                    .map(|(h, l)| stack_cell(l, "", h)),
             ),
         )
     });
-    let mut t = el("thead", &[], el("tr", &[], Html::concat(head)));
-    t.push(el("tbody", &[], Html::concat(body)));
-    el("table", &[("class", "activity stack")], t)
+    stack_table(
+        "activity",
+        caption(text("Recent activity, newest first"), false),
+        Html::concat(head),
+        Html::concat(body),
+    )
 }
 
 /// The hub's `<main>` content from `challenges.json`'s data.
@@ -517,7 +521,9 @@ mod tests {
         // Activity: newest first, with the outcome glyphs as hidden text beside their word.
         for col in ["When", "Challenge", "Who", "Submission", "Outcome", "Value"] {
             assert!(
-                h.contains(&format!("<th scope=\"col\">{col}</th>")),
+                h.contains(&format!(
+                    "<th scope=\"col\" role=\"columnheader\">{col}</th>"
+                )),
                 "{col}"
             );
         }
@@ -529,8 +535,8 @@ mod tests {
             h.contains("<a href=\"aiken-lms/s/frank-w-batch.html\"><bdi>frank-w-batch</bdi></a>")
         );
         assert!(
-            h.contains("<td data-label=\"Value\">1.3600</td>")
-                && h.contains("<td data-label=\"Value\">–</td>")
+            h.contains("<td role=\"cell\" data-label=\"Value\">1.3600</td>")
+                && h.contains("<td role=\"cell\" data-label=\"Value\">–</td>")
         );
         assert!(h.contains("<p class=\"when\">Not open yet. Later</p>"));
         // The hostile fixture submission is text.
@@ -636,7 +642,7 @@ mod tests {
         );
         assert!(!h.contains("javascript:"));
         // Activity: an unknown challenge and missing fields read as dashes; a commit page by 7 digits.
-        assert!(h.contains("<td data-label=\"When\">–</td><td data-label=\"Challenge\"><bdi>gone</bdi></td><td data-label=\"Who\">–</td><td data-label=\"Submission\">–</td><td data-label=\"Outcome\"><span class=\"out out-plain\"><span aria-hidden=\"true\">?</span> Unrecognised</span></td><td data-label=\"Value\">–</td>"));
+        assert!(h.contains("<td role=\"cell\" data-label=\"When\">–</td><td role=\"cell\" data-label=\"Challenge\"><bdi>gone</bdi></td><td role=\"cell\" data-label=\"Who\">–</td><td role=\"cell\" data-label=\"Submission\">–</td><td role=\"cell\" data-label=\"Outcome\"><span class=\"out out-plain\"><span aria-hidden=\"true\">?</span> Unrecognised</span></td><td role=\"cell\" data-label=\"Value\">–</td>"));
         assert!(h.contains("<a href=\"noholder/s/0123456789abcdef0123456789abcdef01234567.html\"><bdi>0123456</bdi></a>"));
         let sections = [
             "id=\"how\"",
