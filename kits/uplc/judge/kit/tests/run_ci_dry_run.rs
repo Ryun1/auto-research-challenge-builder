@@ -122,6 +122,20 @@ fn generate_reports(probes: &[Probe], work: &Path, reports: &Path) {
 /// a stand-in judge, and the fake for the script's direct runs. Returns
 /// (script, stand-in judge, direct fake, its sha256).
 fn layout(d: &Path, probes: &[Probe], agreement: &[Probe]) -> (PathBuf, PathBuf, PathBuf, String) {
+    // run-ci.sh needs at least one divergence probe: a scenario without one
+    // gets a placeholder, "unknown" (it never changes the exit).
+    let placeholder = [probe(
+        4,
+        "4-placeholder",
+        VALUE,
+        ok_with("(con integer 7)"),
+        "unknown",
+    )];
+    let probes = if probes.is_empty() {
+        &placeholder[..]
+    } else {
+        probes
+    };
     let copy = d.join("differential");
     for sub in ["divergence", "programs", "probes", "sample"] {
         std::fs::create_dir_all(copy.join(sub)).unwrap();
@@ -285,14 +299,8 @@ fn every_branch_of_the_divergence_probes_and_the_log() {
             ok_with("(con integer 7)"),
             "unknown",
         ),
-        // Ours errors, Haskell returns a value, but rust-laxer was expected.
-        probe(
-            1,
-            "1-stricter",
-            ERROR,
-            ok_with("(con integer 1)"),
-            "rust-laxer",
-        ),
+        // Ours errors, Haskell returns a value, but agree was expected.
+        probe(1, "1-stricter", ERROR, ok_with("(con integer 1)"), "agree"),
         // Ours returns, Haskell fails.
         probe(1, "1-laxer", VALUE, FAILED_EVALUATED, "unknown"),
         // Both return, different values.
@@ -373,7 +381,7 @@ fn every_branch_of_the_divergence_probes_and_the_log() {
     ));
     assert!(probe_line("5 5-same-value").contains("haskell value (con integer 7) (cpu "));
     assert!(probe_line("5 5-same-value").ends_with("| observed agree | expect unknown"));
-    assert!(probe_line("1 1-stricter").ends_with("| observed rust-stricter | expect rust-laxer"));
+    assert!(probe_line("1 1-stricter").ends_with("| observed rust-stricter | expect agree"));
     assert!(probe_line("1 1-laxer").contains("rust value int 7 | haskell failed (evaluated"));
     assert!(probe_line("1 1-laxer").ends_with("| observed rust-laxer | expect unknown"));
     assert!(probe_line("2 2-mismatch")
@@ -398,7 +406,18 @@ fn every_branch_of_the_divergence_probes_and_the_log() {
         probes.iter().filter(|p| p.expect == "unknown").count()
     );
     assert!(line(log, "::error title=Divergence row 1::1-stricter")
-        .contains("observed rust-stricter, expected rust-laxer"));
+        .contains("observed rust-stricter, expected agree"));
+    // An observed rust-laxer is an ::error:: even when "unknown" (the exit
+    // is unchanged by it): the judge ranks what the node rejects.
+    assert!(
+        line(log, "::error title=Divergence row 1: rust-laxer::1-laxer").contains("add a guard")
+    );
+    assert_eq!(
+        log.lines()
+            .filter(|l| l.starts_with("::error title=Divergence row 1: rust-laxer::"))
+            .count(),
+        1
+    );
     assert!(
         line(log, "::error title=Divergence row 6::6-unparsed").contains("observed not-compared")
     );
@@ -425,9 +444,21 @@ fn every_branch_of_the_divergence_probes_and_the_log() {
     assert_eq!(div["contradicted"], 1);
     assert_eq!(div["uncheckable"], 2);
     assert_eq!(div["stopped_early"], true);
+    assert_eq!(
+        div["observed"],
+        serde_json::json!({"agree": 2, "rust-stricter": 2, "rust-laxer": 1, "mismatch": 1, "not-compared": 4})
+    );
 
-    // Only an uncheckable expectation: exit 2.
+    // Only uncheckable expectations: exit 2. Ours fails and Haskell exits 0
+    // with output that cannot be read: not-compared, never rust-stricter.
     probes.retain(|p| p.label == "6-unparsed");
+    probes.push(probe(
+        1,
+        "1-error-unparsed",
+        ERROR,
+        "echo nothing; exit 0",
+        "rust-stricter",
+    ));
     let d2 = Dir::new("uncheckable");
     let (script, judge, direct, sha) = layout(&d2.0, &probes, &agreement);
     let r = run_script(&d2.0, &script, &judge, &direct, &sha);
@@ -437,6 +468,90 @@ fn every_branch_of_the_divergence_probes_and_the_log() {
         "{}",
         r.log
     );
+    let l = line(&r.log, "divergence row 1 1-error-unparsed");
+    assert!(l.contains("rust error error-term | haskell "), "{l}");
+    assert!(line(&r.log, "divergence row 1 1-error-unparsed")
+        .ends_with("| observed not-compared | expect rust-stricter"));
+    assert_eq!(r.summary["divergence"]["uncheckable"], 2);
+}
+
+#[test]
+fn a_judge_that_misbehaves_is_uncheckable_never_a_verdict() {
+    // One probe per way the judge's answer can be unusable, each expected
+    // "agree": an import that fails, a differential that prints no JSON, a
+    // report without "ours", and report.pl failing on the answer. Each is
+    // not-compared (uncheckable, exit 2), and the next probe still runs.
+    let d = Dir::new("misbehaves");
+    let ok = vec![probe(4, "4-agrees", ERROR, FAILED_EVALUATED, "agree")];
+    let agree = vec![probe(1, "agrees", VALUE, ok_with("(con integer 7)"), "")];
+    let (script, judge, direct, sha) = layout(&d.0, &ok, &agree);
+    let copy = script.parent().unwrap();
+    let mut list = String::from("4 4-agrees agree\n");
+    for (row, label, text) in [
+        (1, "1-import-fails", "(program 1.1.0 (con integer"),
+        (2, "2-not-json", VALUE),
+        (3, "3-no-ours", VALUE),
+        (5, "5-report-fails", VALUE),
+    ] {
+        std::fs::write(copy.join(format!("divergence/{label}.uplc")), text).unwrap();
+        list.push_str(&format!("{row} {label} agree\n"));
+    }
+    list.push_str("6 6-after agree\n");
+    std::fs::write(copy.join("divergence/6-after.uplc"), ERROR).unwrap();
+    std::fs::copy(
+        d.0.join("reports/4-agrees.json"),
+        d.0.join("reports/6-after.json"),
+    )
+    .unwrap();
+    std::fs::write(copy.join("divergence-probes.txt"), list).unwrap();
+    // The stand-in judge, with three of the answers wired in by label.
+    let reports = d.0.join("reports");
+    let no_ours = r#"{"ran":true,"cases":[{"id":"probe","haskell":{"ok":true,"cpu":1,"mem":1,"result":"(con integer 7)","raw":"stdout:\n(con integer 7)"},"agree":true}]}"#;
+    std::fs::write(reports.join("3-no-ours.json"), no_ours).unwrap();
+    std::fs::write(
+        reports.join("2-not-json.json"),
+        "segfault at 0x0 (not JSON)",
+    )
+    .unwrap();
+    std::fs::write(reports.join("5-report-fails.json"), no_ours).unwrap();
+    for l in ["2-not-json", "3-no-ours", "5-report-fails", "6-after"] {
+        std::fs::write(reports.join(format!("{l}.exit")), "0").unwrap();
+    }
+    // report.pl fails for one probe, and only in divergence mode.
+    std::fs::rename(copy.join("report.pl"), copy.join("report-real.pl")).unwrap();
+    std::fs::write(
+        copy.join("report.pl"),
+        "use FindBin;\n\
+         exit 5 if $ARGV[0] eq 'divergence' && $ARGV[2] eq '5-report-fails';\n\
+         exec $^X, \"$FindBin::Bin/report-real.pl\", @ARGV or die;\n",
+    )
+    .unwrap();
+    let r = run_script(&d.0, &script, &judge, &direct, &sha);
+    let log = &r.log;
+    assert!(line(log, "divergence row 4 4-agrees").ends_with("| observed agree | expect agree"));
+    let l = line(log, "divergence row 1 1-import-fails");
+    assert!(l.contains("observed not-compared | expect agree"), "{l}");
+    let l = line(log, "divergence row 2 2-not-json");
+    assert!(
+        l.contains("the judge printed no JSON report: segfault at 0x0"),
+        "{l}"
+    );
+    assert!(l.contains("observed not-compared"), "{l}");
+    let l = line(log, "divergence row 3 3-no-ours");
+    assert!(l.contains("rust no result |"), "{l}");
+    assert!(l.ends_with("| observed not-compared | expect agree"), "{l}");
+    assert_eq!(
+        line(log, "divergence row 5 5-report-fails"),
+        "divergence row 5 5-report-fails: report.pl failed on the judge's output"
+    );
+    assert!(line(log, "divergence row 6 6-after").ends_with("| observed agree | expect agree"));
+    assert_eq!((r.code, &r.summary["exit"]), (2, &Value::from(2)), "{log}");
+    let div = &r.summary["divergence"];
+    assert_eq!(
+        (&div["as_expected"], &div["uncheckable"]),
+        (&Value::from(2), &Value::from(4))
+    );
+    assert_eq!(div["observed"]["not-compared"], 4);
 }
 
 #[test]
@@ -536,10 +651,11 @@ fn the_divergence_list_matches_the_probe_files_rows_4_and_5_first() {
     assert_eq!(files, listed);
     for (row, label, expect) in &rows {
         assert!(label.starts_with(&format!("{row}-")), "{label}");
-        assert!(["unknown", "agree", "rust-stricter", "rust-laxer"].contains(&expect.as_str()));
+        // rust-laxer is never recorded: it needs a guard (Ruling K16).
+        assert!(["unknown", "agree", "rust-stricter"].contains(&expect.as_str()));
     }
-    // Every row of THREAT_MODEL's table has a probe on each side of its boundary.
-    for row in 1..=6 {
+    // Every row has a probe on each side of its boundary.
+    for row in 1..=14 {
         let r = row.to_string();
         assert!(
             rows.iter().any(|x| x.0 == r && !x.1.ends_with("-control")),
@@ -550,7 +666,255 @@ fn the_divergence_list_matches_the_probe_files_rows_4_and_5_first() {
             "row {row}"
         );
     }
+    // And every bound, by name: (bound, the probe just inside, the probe just
+    // outside). Ruling K16 (2): each bounded numeric argument at the node's
+    // bounds, and rows 1-6 at the bounds the sources gave.
+    let row_of = |label: &str| {
+        rows.iter()
+            .find(|r| r.1 == label)
+            .unwrap_or_else(|| panic!("no probe {label}"))
+            .0
+            .clone()
+    };
+    for (bound, inside, outside) in BOUNDS {
+        // Both exist (row 3's lower controls are outside row 7's bound).
+        row_of(inside);
+        row_of(outside);
+        assert_ne!(inside, outside, "{bound}");
+    }
+    // Every probe is on one side of a named bound.
+    for (_, label, _) in &rows {
+        assert!(
+            BOUNDS.iter().any(|(_, i, o)| i == label || o == label),
+            "{label} is in no bound"
+        );
+    }
 }
+
+/// (bound, the probe just inside it, the probe just outside it).
+const BOUNDS: &[(&str, &str, &str)] = &[
+    (
+        "constrData tag >= 0",
+        "1-constrdata-tag-0-control",
+        "1-constrdata-tag-minus-1",
+    ),
+    (
+        "constrData tag < 2^64",
+        "1-constrdata-tag-2p64-minus-1-control",
+        "1-constrdata-tag-2p64",
+    ),
+    (
+        "expMod base < 2^8191",
+        "2-expmod-base-2p8191-minus-1-control",
+        "2-expmod-base-2p8191",
+    ),
+    (
+        "expMod base >= -2^8191",
+        "2-expmod-base-minus-2p8191-control",
+        "2-expmod-base-minus-2p8191-minus-1",
+    ),
+    (
+        "expMod exponent < 2^8191",
+        "2-expmod-exponent-2p8191-minus-1-control",
+        "2-expmod-exponent-2p8191",
+    ),
+    (
+        "expMod exponent >= -2^8191",
+        "2-expmod-exponent-minus-2p8191-control",
+        "2-expmod-exponent-minus-2p8191-minus-1",
+    ),
+    (
+        "slice start < 2^64 (crate)",
+        "3-slice-start-2p64-minus-1-control",
+        "3-slice-start-2p64",
+    ),
+    (
+        "slice length < 2^64 (crate)",
+        "3-slice-length-2p64-minus-1-control",
+        "3-slice-length-2p64",
+    ),
+    (
+        "slice start > -2^64 (crate)",
+        "3-slice-start-minus-2p64-control",
+        "7-slice-start-minus-2p63-minus-1",
+    ),
+    (
+        "slice length > -2^64 (crate)",
+        "3-slice-length-minus-2p64-control",
+        "7-slice-length-minus-2p63-minus-1",
+    ),
+    (
+        "shift Int max",
+        "4-shift-2p63-minus-1-control",
+        "4-shift-2p63",
+    ),
+    (
+        "shift Int min",
+        "4-shift-minus-2p63-control",
+        "4-shift-minus-2p63-minus-1",
+    ),
+    (
+        "rotate Int max",
+        "4-rotate-2p63-minus-1-control",
+        "4-rotate-2p63",
+    ),
+    (
+        "rotate Int min",
+        "4-rotate-minus-2p63-control",
+        "4-rotate-minus-2p63-minus-1",
+    ),
+    (
+        "expMod modulus < 2^8191",
+        "5-expmod-modulus-2p8191-minus-1-control",
+        "5-expmod-modulus-2p8191",
+    ),
+    (
+        "indexByteString < 2^127 (crate)",
+        "6-index-2p127-minus-1-control",
+        "6-index-2p127",
+    ),
+    (
+        "indexByteString >= -2^127 (crate)",
+        "6-index-minus-2p127-control",
+        "6-index-minus-2p127-minus-1",
+    ),
+    (
+        "slice start Int max",
+        "7-slice-start-2p63-minus-1-control",
+        "7-slice-start-2p63",
+    ),
+    (
+        "slice start Int min",
+        "7-slice-start-minus-2p63-control",
+        "7-slice-start-minus-2p63-minus-1",
+    ),
+    (
+        "slice length Int max",
+        "7-slice-length-2p63-minus-1-control",
+        "7-slice-length-2p63",
+    ),
+    (
+        "slice length Int min",
+        "7-slice-length-minus-2p63-control",
+        "7-slice-length-minus-2p63-minus-1",
+    ),
+    (
+        "indexByteString in the bytestring",
+        "8-index-0-control",
+        "8-index-2p63-minus-1",
+    ),
+    (
+        "indexByteString Int max",
+        "8-index-2p63-minus-1",
+        "8-index-2p63",
+    ),
+    (
+        "indexByteString Int min",
+        "8-index-minus-2p63",
+        "8-index-minus-2p63-minus-1",
+    ),
+    (
+        "consByteString Word8 max",
+        "9-cons-255-control",
+        "9-cons-256",
+    ),
+    (
+        "consByteString Word8 min",
+        "9-cons-0-control",
+        "9-cons-minus-1",
+    ),
+    (
+        "readBit < 8 * length",
+        "10-readbit-7-control",
+        "10-readbit-8",
+    ),
+    ("readBit >= 0", "10-readbit-0-control", "10-readbit-minus-1"),
+    (
+        "readBit Int max",
+        "10-readbit-2p63-minus-1",
+        "10-readbit-2p63",
+    ),
+    (
+        "readBit Int min",
+        "10-readbit-minus-2p63",
+        "10-readbit-minus-2p63-minus-1",
+    ),
+    (
+        "writeBits < 8 * length",
+        "11-writebits-7-control",
+        "11-writebits-8",
+    ),
+    (
+        "writeBits >= 0",
+        "11-writebits-7-control",
+        "11-writebits-minus-1",
+    ),
+    (
+        "writeBits past Int max",
+        "11-writebits-7-control",
+        "11-writebits-2p63",
+    ),
+    (
+        "replicateByte size <= 8192",
+        "12-replicate-size-8192-control",
+        "12-replicate-size-8193",
+    ),
+    (
+        "replicateByte size >= 0",
+        "12-replicate-size-0-control",
+        "12-replicate-size-minus-1",
+    ),
+    (
+        "replicateByte size past Int max",
+        "12-replicate-size-8192-control",
+        "12-replicate-size-2p63",
+    ),
+    (
+        "replicateByte byte Word8 max",
+        "12-replicate-byte-255-control",
+        "12-replicate-byte-256",
+    ),
+    (
+        "replicateByte byte Word8 min",
+        "12-replicate-byte-255-control",
+        "12-replicate-byte-minus-1",
+    ),
+    (
+        "integerToByteString size <= 8192",
+        "13-i2b-size-8192-control",
+        "13-i2b-size-8193",
+    ),
+    (
+        "integerToByteString size >= 0",
+        "13-i2b-size-0-control",
+        "13-i2b-size-minus-1",
+    ),
+    (
+        "integerToByteString size past Int max",
+        "13-i2b-size-8192-control",
+        "13-i2b-size-2p63",
+    ),
+    (
+        "dropList count, costed literally, below the cap",
+        "14-droplist-1-control",
+        "14-droplist-2p63-minus-1",
+    ),
+    (
+        "dropList count past Int max",
+        "14-droplist-1-control",
+        "14-droplist-2p63",
+    ),
+    (
+        "dropList count past Word64 max",
+        "14-droplist-1-control",
+        "14-droplist-2p64",
+    ),
+    (
+        "dropList negative count",
+        "14-droplist-minus-1-control",
+        "14-droplist-minus-2p63-minus-1",
+    ),
+];
 
 #[test]
 fn a_broken_expectations_file_is_exit_2_before_anything_runs() {
@@ -592,7 +956,9 @@ fn a_broken_expectations_file_is_exit_2_before_anything_runs() {
         ("4 4-x maybe\n", false, "expects 'maybe'"),
         ("4 4-x\n", false, "expects ''"),
         ("4 4-x unknown extra\n", false, "more than 3 columns"),
-        ("7 7-x unknown\n", false, "row 7 is not 1-6"),
+        ("15 15-x unknown\n", false, "row 15 is not 1-14"),
+        ("0 0-x unknown\n", false, "row 0 is not 1-14"),
+        ("# only comments\n\n", false, "lists no probe"),
         ("5 4-x unknown\n", false, "does not start with 5-"),
         ("4 4-x unknown\n4 4-x agree\n", false, "listed twice"),
         (
@@ -606,6 +972,10 @@ fn a_broken_expectations_file_is_exit_2_before_anything_runs() {
         assert_eq!(code, 2, "{text:?}: {detail}");
         assert!(detail.contains(want), "{text:?}: {detail}");
     }
+    // "rust-laxer" is never an expectation: exit 1, add a guard instead.
+    let (code, detail) = attempt("4 4-x rust-laxer\n", false);
+    assert_eq!(code, 1, "{detail}");
+    assert!(detail.contains("add a guard"), "{detail}");
     // The real pin's sha256 is never accepted as a stand-in's.
     std::fs::write(&list, "4 4-x unknown\n").unwrap();
     let _ = std::fs::remove_file(&extra);

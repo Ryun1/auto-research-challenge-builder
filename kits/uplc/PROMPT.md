@@ -87,14 +87,15 @@ lovelace to run plus 285 for its bytes. `λa b. a + b` (14 bytes) gets
   or more than 90 s of wall time in one case. A verify run may take at most
   60 s + 0.8 s per case, and when scoring, your program gets its own 60 s +
   0.8 s per workload case. [KIT-TOY]
-- Running out of budget, an evaluator panic (`evaluator-panic`) and
-  `overflow` are failures even where an error is expected. Stay away from
-  the edges where the judge's evaluator is known or believed to differ from
-  the node (listed in `challenges/@SLUG@/THREAT_MODEL.md`, "Known divergences
-  from the node"): `constrData` with a tag below 0 or of 2^64 or more,
+- Running out of budget, an evaluator panic (`evaluator-panic`), `overflow`
+  and `node-rejects` (a call the node would reject) are failures even where
+  an error is expected. Stay away from the edges where the judge's evaluator
+  is known to differ from the node (listed in
+  `challenges/@SLUG@/THREAT_MODEL.md`, "Known divergences from the node",
+  which is not a complete list): `constrData` with a tag below 0 or of 2^64 or more,
   `expModInteger` with a base or exponent outside [−2^8191, 2^8191 − 1] or
-  a modulus above 2^8191 − 1, `sliceByteString` with a start or a length of 2^64
-  or more, `indexByteString` with an index outside [−2^127, 2^127 − 1], and
+  a modulus above 2^8191 − 1, `sliceByteString` with a start or a length
+  outside [−2^63, 2^63 − 1], `indexByteString` with an index outside [−2^127, 2^127 − 1], and
   `shiftByteString` or `rotateByteString` by an amount outside
   [−2^63, 2^63 − 1].
 

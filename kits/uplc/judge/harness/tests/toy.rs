@@ -537,7 +537,7 @@ fn an_evaluator_panic_is_never_an_expected_error() {
 #[test] // Ruling K13
 fn the_evaluators_own_overflow_is_never_an_expected_error() {
     // constrData with tag -1: the crate's "overflow" (a tag must fit a u64);
-    // the node is believed to build the constr.
+    // the node fails too (PR #125, run 47484665294), with another error.
     let src = "(program 1.1.0 (lam a (lam b \
                [[(builtin constrData) (con integer -1)] (con (list data) [])])))";
     let p = uplc::parser::program(src).unwrap().to_debruijn().unwrap();

@@ -32,11 +32,13 @@
 #   1 an agreement case disagrees or a program was refused, or a divergence
 #     probe's observed outcome contradicts its expectation;
 #   2 usage, I/O, import or infra failure, the executable is not the pinned one,
-#     a broken divergence-probes.txt, or a divergence probe with an expectation
-#     that could not be compared;
+#     a broken divergence-probes.txt (exit 1 when it expects "rust-laxer": that
+#     needs a guard, not an expectation), or a divergence probe with an
+#     expectation that could not be compared;
 #   3 not run (no pinned executable for this platform), or nothing was compared.
 # A divergence probe expected "unknown" never changes the exit: it prints a
-# ::warning:: with what was observed (and a row in the job summary).
+# ::warning:: with what was observed (and a row in the job summary). An
+# observed "rust-laxer" prints an ::error:: whatever the expectation.
 # Agreement success needs at least one program run and every run to exit 0
 # with "ran": true. The first agreement run that exits 2 (a timeout, a crash,
 # the wrong executable) ends the agreement section: the rest would most likely
@@ -46,9 +48,10 @@
 # Duration. Each evaluation takes milliseconds; the bounds below are reached
 # only if every run ends just under its timeout. The judge kills a case at
 # 120 s and a direct run here is killed at DIRECT_LIMIT = 30 s. Section 1:
-# 30 s; section 2: 2 x 30 s; section 3: 30 probes x (120 s + 30 s), 75 min;
+# 30 s; section 2: 2 x 30 s; section 3: 80 probes x (120 s + 30 s), 200 min;
 # section 4: 6 programs x 5 cases + 6 probes = 36 cases x 120 s, 72 min. In
-# all about 2.5 h, so the CI job's 30-minute timeout is the real bound. A
+# all about 4.5 h, so the CI job's 30-minute timeout is the real bound (the
+# first timeout in section 3 ends it, so in practice 150 s there). A
 # looping program costs one timeout in section 3 (it ends the section) and
 # one per agreement run in section 4 (the first ends the section).
 set -euo pipefail
@@ -87,15 +90,21 @@ n_div=0
 while read -r row label expect extra; do
   case $row in '' | '#'*) continue ;; esac
   [ -z "${extra:-}" ] || fail "divergence-probes.txt: more than 3 columns for $label"
-  case $row in [1-6]) ;; *) fail "divergence-probes.txt: row $row is not 1-6" ;; esac
+  case $row in [1-9] | 1[0-4]) ;; *) fail "divergence-probes.txt: row $row is not 1-14" ;; esac
   case $label in
     "$row"-*) ;;
     *) fail "divergence-probes.txt: label $label does not start with $row-" ;;
   esac
   case $label in *[!A-Za-z0-9-]*) fail "divergence-probes.txt: bad label $label" ;; esac
   case ${expect:-} in
-    unknown | agree | rust-stricter | rust-laxer) ;;
-    *) fail "divergence-probes.txt: $label expects '${expect:-}', not unknown, agree, rust-stricter or rust-laxer" ;;
+    unknown | agree | rust-stricter) ;;
+    rust-laxer)
+      # The judge would rank a program the node rejects: that needs a guard
+      # (kit/src/eval.rs GUARDS), never a recorded expectation.
+      printf '{"ok": false, "detail": "%s"}\n' "divergence-probes.txt: $label expects rust-laxer: the judge returns a value where the node fails; add a guard (Ruling K16) instead of recording it"
+      exit 1
+      ;;
+    *) fail "divergence-probes.txt: $label expects '${expect:-}', not unknown, agree or rust-stricter" ;;
   esac
   case " $probe_labels " in *" $label "*) fail "divergence-probes.txt: $label is listed twice" ;; esac
   [ -f "$here/divergence/$label.uplc" ] || fail "divergence-probes.txt: missing divergence/$label.uplc"
@@ -104,6 +113,7 @@ while read -r row label expect extra; do
 "
   n_div=$((n_div + 1))
 done < "$expectations"
+[ "$n_div" -ge 1 ] || fail "divergence-probes.txt lists no probe"
 for f in "$here"/divergence/*.uplc; do
   [ -f "$f" ] || continue
   label=$(basename "$f" .uplc)
@@ -230,29 +240,45 @@ div_as_expected=0
 div_contradicted=0
 div_uncheckable=0
 div_stopped=0
-# record_div <status>: 1 > 2 > 0.
+# Observed outcomes, counted for the summary.
+obs_agree=0
+obs_rust_stricter=0
+obs_rust_laxer=0
+obs_mismatch=0
+obs_not_compared=0
+# record_div <status>: 1 > 2 > 3 > 0.
 record_div() {
   case $1 in
     1) div_worst=1 ;;
     2) [ "$div_worst" = 1 ] || div_worst=2 ;;
+    3) [ "$div_worst" != 0 ] || div_worst=3 ;;
   esac
 }
 # The list is read on fd 3: nothing in the loop can consume it.
 while read -r row label expect <&3; do
+  judge_status=0
   if [ "$div_stopped" = 1 ]; then
     out='{"ran": true, "cases": [{"id": "probe", "haskell": null, "agree": null, "why": "not run: an earlier divergence probe timed out"}]}'
   elif ! out=$("$judge" import "$here/divergence/$label.uplc" --out "$tmp/$label.hex"); then
     : # import's own JSON error is the report
   else
-    out=$("$judge" differential --raw --program "$tmp/$label.hex" --cases "$tmp/probe-cases.json" --uplc "$uplc") || true
+    out=$("$judge" differential --raw --program "$tmp/$label.hex" --cases "$tmp/probe-cases.json" --uplc "$uplc") ||
+      judge_status=$?
   fi
   if ! lines=$(report divergence "$row" "$label" "$expect" <<< "$out"); then
-    lines="uncheckable 0 0
+    lines="uncheckable 0 0 not-compared
 divergence row $row $label: report.pl failed on the judge's output"
   fi
   first=${lines%%$'\n'*}
   printf '%s\n' "${lines#*$'\n'}"
-  read -r verdict probe_timed_out run_direct <<< "$first"
+  read -r verdict probe_timed_out run_direct observed <<< "$first"
+  case ${observed:-} in
+    agree) obs_agree=$((obs_agree + 1)) ;;
+    rust-stricter) obs_rust_stricter=$((obs_rust_stricter + 1)) ;;
+    rust-laxer) obs_rust_laxer=$((obs_rust_laxer + 1)) ;;
+    mismatch) obs_mismatch=$((obs_mismatch + 1)) ;;
+    *) obs_not_compared=$((obs_not_compared + 1)) ;;
+  esac
   case $verdict in
     unknown) div_unknown=$((div_unknown + 1)) ;;
     as-expected) div_as_expected=$((div_as_expected + 1)) ;;
@@ -262,7 +288,9 @@ divergence row $row $label: report.pl failed on the judge's output"
       ;;
     *)
       div_uncheckable=$((div_uncheckable + 1))
-      record_div 2
+      # The judge's exit 3: no pinned executable for this platform. Not
+      # run, not an infra failure.
+      if [ "$judge_status" = 3 ]; then record_div 3; else record_div 2; fi
       ;;
   esac
   [ "$probe_timed_out" = 0 ] || div_stopped=1
@@ -377,11 +405,13 @@ fi
 case $div_worst in
   1) worst=1 ;;
   2) [ "$worst" = 1 ] || worst=2 ;;
+  3) [ "$worst" != 0 ] || worst=3 ;;
 esac
 ok=false
 [ "$worst" != 0 ] || ok=true
-printf '{"ok": %s, "runs": %d, "agreed": %d, "stopped_early": %s, "divergence": {"probes": %d, "unknown": %d, "as_expected": %d, "contradicted": %d, "uncheckable": %d, "stopped_early": %s}, "exit": %d}\n' \
+printf '{"ok": %s, "runs": %d, "agreed": %d, "stopped_early": %s, "divergence": {"probes": %d, "unknown": %d, "as_expected": %d, "contradicted": %d, "uncheckable": %d, "observed": {"agree": %d, "rust-stricter": %d, "rust-laxer": %d, "mismatch": %d, "not-compared": %d}, "stopped_early": %s}, "exit": %d}\n' \
   "$ok" "$runs" "$agreed" "$([ "$stopped" = 1 ] && echo true || echo false)" \
   "$n_div" "$div_unknown" "$div_as_expected" "$div_contradicted" "$div_uncheckable" \
+  "$obs_agree" "$obs_rust_stricter" "$obs_rust_laxer" "$obs_mismatch" "$obs_not_compared" \
   "$([ "$div_stopped" = 1 ] && echo true || echo false)" "$worst"
 exit "$worst"

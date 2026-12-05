@@ -139,8 +139,12 @@ fn run_ci_never_reports_success_without_a_comparison() {
     assert_eq!(out.status.code(), Some(want), "{summary}");
     assert_eq!(summary["exit"], want);
     assert_eq!(summary["agreed"], 0);
-    assert_eq!(summary["divergence"]["probes"], 30);
-    assert_eq!(summary["divergence"]["unknown"], 30);
+    // 80 probes: 30 with a recorded expectation that cannot be checked here
+    // (uncheckable; off Linux the judge's exit 3 keeps the run's exit at 3),
+    // 50 still "unknown".
+    assert_eq!(summary["divergence"]["probes"], 80);
+    assert_eq!(summary["divergence"]["unknown"], 50);
+    assert_eq!(summary["divergence"]["uncheckable"], 30);
     // /bin/sh is never run directly: it is not the pinned executable.
     let log = String::from_utf8(out.stdout.clone()).unwrap();
     assert!(
@@ -155,7 +159,18 @@ fn run_ci_never_reports_success_without_a_comparison() {
     std::fs::copy(&script, d.0.join("run-ci.sh")).unwrap();
     std::fs::copy(differential_dir().join("report.pl"), d.0.join("report.pl")).unwrap();
     std::fs::copy(differential_dir().join("uplc.pin"), d.0.join("uplc.pin")).unwrap();
-    std::fs::write(d.0.join("divergence-probes.txt"), "# none\n").unwrap();
+    // One divergence probe ("unknown": it never changes the exit).
+    std::fs::create_dir_all(d.0.join("divergence")).unwrap();
+    std::fs::copy(
+        differential_dir().join("divergence/4-shift-2p63.uplc"),
+        d.0.join("divergence/4-shift-2p63.uplc"),
+    )
+    .unwrap();
+    std::fs::write(
+        d.0.join("divergence-probes.txt"),
+        "4 4-shift-2p63 unknown\n",
+    )
+    .unwrap();
     std::fs::copy(
         differential_dir().join("toy-cases.json"),
         d.0.join("toy-cases.json"),
@@ -184,11 +199,19 @@ fn run_ci_never_reports_success_without_a_comparison() {
 fn run_ci_exit_status_follows_the_most_serious_run() {
     // A stand-in for uplc-judge: imports succeed; every differential run
     // prints a report and exits with $FAKE_EXIT, and with $FAKE_RAN in it.
+    // A divergence probe (its program is "<row>-<label>.hex") gets a report
+    // in which both evaluators fail: "agree", what every recorded
+    // expectation in divergence-probes.txt says.
     let d = Dir::new("fakejudge");
     let judge = d.0.join("uplc-judge");
     std::fs::write(
         &judge,
         "#!/bin/sh\ncase \"$1\" in import) echo '{\"ok\":true}'; exit 0;; esac\n\
+         prog=''\n\
+         while [ $# -gt 0 ]; do case $1 in --program) prog=$2; shift;; esac; shift; done\n\
+         case $(basename \"$prog\") in [0-9]*-*) \
+         echo '{\"ran\":true,\"cases\":[{\"id\":\"probe\",\"ours\":{\"code\":\"error-term\"},\
+         \"haskell\":{\"ok\":false,\"cpu\":1,\"mem\":1},\"agree\":true}]}'; exit 0;; esac\n\
          echo \"{\\\"ran\\\":$FAKE_RAN}\"; exit $FAKE_EXIT\n",
     )
     .unwrap();
@@ -224,7 +247,7 @@ fn run_ci_exit_status_follows_the_most_serious_run() {
     let (code, summary, n) = run("1", "true");
     assert_eq!((code, n), (1, 14), "{summary}");
     // The first agreement run that exits 2 ends the agreement section (the
-    // 30 divergence probes before it all ran).
+    // 80 divergence probes before it all ran).
     let (code, summary, n) = run("2", "true");
     assert_eq!(
         (code, n, &summary["stopped_early"]),

@@ -1,16 +1,22 @@
-# Divergence probes (Ruling K15): run-ci.sh runs them in this order, before
-# the agreement runs. Each probe is the program divergence/<label>.uplc, a row
-# of THREAT_MODEL.md "Known divergences from the node" (or a control beside
-# it, label ending "-control"), run through both evaluators with no arguments.
+# Divergence probes (Rulings K15, K16): run-ci.sh runs them in this order,
+# before the agreement runs. Each probe is the program divergence/<label>.uplc,
+# a row of THREAT_MODEL.md "Known divergences from the node" (or a control
+# beside it, label ending "-control"), run through both evaluators with no
+# arguments.
 #
 # Columns, separated by spaces: <row> <label> <expect>
-#   row     1-6, the THREAT_MODEL row; the label starts with "<row>-".
-#   expect  unknown | agree | rust-stricter | rust-laxer
+#   row     1-14, the THREAT_MODEL row; the label starts with "<row>-".
+#           Rows 1-6 are the divergences found by reading the sources; rows
+#           7-14 probe each builtin argument the node bounds (Int, Word8,
+#           NumBytesCostedAsNumWords, IntegerCostedLiterally...) on both
+#           sides of each bound.
+#   expect  unknown | agree | rust-stricter
 #
 # What run-ci.sh observes for a probe:
 #   agree          both evaluators fail, or both return the same value with the
-#                  same budget;
-#   rust-stricter  ours (the pinned Rust evaluator) fails, Haskell returns a value;
+#                  same budget (ours out of budget where Haskell's cost is
+#                  above the cap also counts: the node fails too);
+#   rust-stricter  ours (the judge) fails, Haskell returns a value;
 #   rust-laxer     ours returns a value, Haskell fails;
 #   mismatch       both return a value, but the values or budgets differ;
 #   not-compared   no answer: not run, infra failure, or Haskell output that
@@ -19,37 +25,99 @@
 # "rust-stricter" in those rows means the judge is LAXER than the node for a
 # case that expects an error (THREAT_MODEL's closing paragraph).
 #
+# "rust-laxer" is never an expectation: it means the judge ranks a program
+# the node would reject, and the answer is a guard (kit/src/eval.rs GUARDS,
+# Ruling K16), not a recorded outcome. run-ci.sh exits 1 if this file
+# contains it, and prints an ::error:: whenever it is observed, whatever the
+# expectation.
+#
 # "unknown" never fails the run: it prints a ::warning:: with the observed
 # outcome. Any other expectation is a regression check: an observed outcome
 # that differs fails the run (exit 1; exit 2 when it was not-compared).
-# After the first CI run, replace each "unknown" with what that run observed.
-4 4-shift-2p63                                 unknown
-4 4-shift-minus-2p63-minus-1                   unknown
-4 4-shift-2p63-minus-1-control                 unknown
-4 4-shift-minus-2p63-control                   unknown
-4 4-rotate-2p63                                unknown
-4 4-rotate-minus-2p63-minus-1                  unknown
-4 4-rotate-2p63-minus-1-control                unknown
-4 4-rotate-minus-2p63-control                  unknown
-5 5-expmod-modulus-2p8191                      unknown
-5 5-expmod-modulus-2p8191-minus-1-control      unknown
-1 1-constrdata-tag-minus-1                     unknown
-1 1-constrdata-tag-2p64                        unknown
-1 1-constrdata-tag-0-control                   unknown
-1 1-constrdata-tag-2p64-minus-1-control        unknown
-2 2-expmod-base-2p8191                         unknown
-2 2-expmod-base-minus-2p8191-minus-1           unknown
-2 2-expmod-exponent-2p8191                     unknown
-2 2-expmod-exponent-minus-2p8191-minus-1       unknown
-2 2-expmod-base-2p8191-minus-1-control         unknown
-2 2-expmod-exponent-minus-2p8191-control       unknown
-3 3-slice-start-2p64                           unknown
-3 3-slice-length-2p64                          unknown
-3 3-slice-start-2p64-minus-1-control           unknown
-3 3-slice-length-2p64-minus-1-control          unknown
-3 3-slice-start-minus-2p64-control             unknown
-3 3-slice-length-minus-2p64-control            unknown
-6 6-index-2p127                                unknown
-6 6-index-minus-2p127-minus-1                  unknown
-6 6-index-2p127-minus-1-control                unknown
-6 6-index-minus-2p127-control                  unknown
+#
+# Recorded from the first run (PR #125, run 47484665294, Haskell uplc
+# 1.65.0.0): every row 1-6 probe but the four row-3 controls, as observed.
+# The four row-3 controls (observed rust-laxer there, before the guard) are
+# set to "agree" as a PREDICTION: the guard now fails them as node-rejects.
+# The next run checks it. Rows 7-14 are new: "unknown" until a run records
+# them.
+4 4-shift-2p63                                  agree
+4 4-shift-minus-2p63-minus-1                    agree
+4 4-shift-2p63-minus-1-control                  agree
+4 4-shift-minus-2p63-control                    agree
+4 4-rotate-2p63                                 agree
+4 4-rotate-minus-2p63-minus-1                   agree
+4 4-rotate-2p63-minus-1-control                 agree
+4 4-rotate-minus-2p63-control                   agree
+5 5-expmod-modulus-2p8191                       agree
+5 5-expmod-modulus-2p8191-minus-1-control       agree
+1 1-constrdata-tag-minus-1                      agree
+1 1-constrdata-tag-2p64                         agree
+1 1-constrdata-tag-0-control                    agree
+1 1-constrdata-tag-2p64-minus-1-control         agree
+2 2-expmod-base-2p8191                          agree
+2 2-expmod-base-minus-2p8191-minus-1            agree
+2 2-expmod-exponent-2p8191                      agree
+2 2-expmod-exponent-minus-2p8191-minus-1        agree
+2 2-expmod-base-2p8191-minus-1-control          agree
+2 2-expmod-exponent-minus-2p8191-control        agree
+3 3-slice-start-2p64                            agree
+3 3-slice-length-2p64                           agree
+3 3-slice-start-2p64-minus-1-control            agree
+3 3-slice-length-2p64-minus-1-control           agree
+3 3-slice-start-minus-2p64-control              agree
+3 3-slice-length-minus-2p64-control             agree
+6 6-index-2p127                                 agree
+6 6-index-minus-2p127-minus-1                   agree
+6 6-index-2p127-minus-1-control                 agree
+6 6-index-minus-2p127-control                   agree
+2 2-expmod-base-minus-2p8191-control            unknown
+2 2-expmod-exponent-2p8191-minus-1-control      unknown
+7 7-slice-start-2p63-minus-1-control            unknown
+7 7-slice-start-2p63                            unknown
+7 7-slice-start-minus-2p63-control              unknown
+7 7-slice-start-minus-2p63-minus-1              unknown
+7 7-slice-length-2p63-minus-1-control           unknown
+7 7-slice-length-2p63                           unknown
+7 7-slice-length-minus-2p63-control             unknown
+7 7-slice-length-minus-2p63-minus-1             unknown
+8 8-index-0-control                             unknown
+8 8-index-2p63-minus-1                          unknown
+8 8-index-2p63                                  unknown
+8 8-index-minus-2p63                            unknown
+8 8-index-minus-2p63-minus-1                    unknown
+9 9-cons-255-control                            unknown
+9 9-cons-256                                    unknown
+9 9-cons-0-control                              unknown
+9 9-cons-minus-1                                unknown
+10 10-readbit-0-control                          unknown
+10 10-readbit-7-control                          unknown
+10 10-readbit-8                                  unknown
+10 10-readbit-2p63-minus-1                       unknown
+10 10-readbit-2p63                               unknown
+10 10-readbit-minus-1                            unknown
+10 10-readbit-minus-2p63                         unknown
+10 10-readbit-minus-2p63-minus-1                 unknown
+11 11-writebits-7-control                        unknown
+11 11-writebits-8                                unknown
+11 11-writebits-2p63                             unknown
+11 11-writebits-minus-1                          unknown
+12 12-replicate-size-8192-control                unknown
+12 12-replicate-size-8193                        unknown
+12 12-replicate-size-0-control                   unknown
+12 12-replicate-size-minus-1                     unknown
+12 12-replicate-size-2p63                        unknown
+12 12-replicate-byte-255-control                 unknown
+12 12-replicate-byte-256                         unknown
+12 12-replicate-byte-minus-1                     unknown
+13 13-i2b-size-8192-control                      unknown
+13 13-i2b-size-8193                              unknown
+13 13-i2b-size-0-control                         unknown
+13 13-i2b-size-minus-1                           unknown
+13 13-i2b-size-2p63                              unknown
+14 14-droplist-1-control                         unknown
+14 14-droplist-minus-1-control                   unknown
+14 14-droplist-2p63-minus-1                      unknown
+14 14-droplist-2p63                              unknown
+14 14-droplist-minus-2p63-minus-1                unknown
+14 14-droplist-2p64                              unknown

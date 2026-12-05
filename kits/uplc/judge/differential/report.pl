@@ -4,10 +4,12 @@
 #   report.pl show <title> <file> <lines>
 #       The file's size, then at most <lines> lines of its first 4 KiB.
 #   report.pl divergence <row> <label> <expect>     (a report on stdin)
-#       First line, for run-ci.sh only: "<verdict> <timed-out> <run-direct>",
-#       verdict = unknown | as-expected | contradicted | uncheckable, the other
-#       two 0 or 1. Then the probe's line, the Haskell output, and a
-#       ::warning:: (unknown) or ::error:: (contradicted, uncheckable).
+#       First line, for run-ci.sh only: "<verdict> <timed-out> <run-direct>
+#       <observed>", verdict = unknown | as-expected | contradicted |
+#       uncheckable, the next two 0 or 1, observed the outcome below. Then the
+#       probe's line, the Haskell output, and a ::warning:: (unknown)
+#       or ::error:: (contradicted, uncheckable, or rust-laxer whatever the
+#       expectation: the judge returned a value where the node fails).
 #   report.pl agreement <name>                      (a report on stdin)
 #       One line per case; the Haskell output of every case that did not agree.
 #
@@ -102,6 +104,17 @@ sub unparsed {
     return !evaluated($h) || ($h->{ok} && !defined $h->{result});
 }
 
+# What ours did: "error", "value", or undef when the report does not say.
+sub ours_kind {
+    my ($o) = @_;
+    return undef unless ref $o eq 'HASH';
+    return 'error' if defined $o->{code};
+    for my $k (qw(int bool unit bytes cbor digest term)) {
+        return 'value' if exists $o->{$k};
+    }
+    return undef;
+}
+
 sub ours_text {
     my ($o) = @_;
     return 'no result' unless ref $o eq 'HASH';
@@ -149,15 +162,25 @@ if ($mode eq 'divergence') {
             $direct = 1 if $infra =~ /exited with status|killed by signal/;
         } else {
             $haskell = haskell_text($h);
-            my $ours_failed = ref $case->{ours} eq 'HASH' && defined $case->{ours}{code};
-            if ($ours_failed) {
-                $observed = $h->{ok} ? 'rust-stricter' : evaluated($h) ? 'agree' : 'not-compared';
-            } elsif (!$h->{ok}) {
-                $observed = evaluated($h) ? 'rust-laxer' : 'not-compared';
-            } elsif (unparsed($h)) {
+            my $ours = ours_kind($case->{ours});
+            my $a = $case->{agree};
+            # An outcome is recorded only from Haskell output that was read
+            # (both budget lines, and the result on success).
+            if (!defined $ours || unparsed($h)) {
                 $observed = 'not-compared';
+            } elsif ($ours eq 'error') {
+                if (!$h->{ok}) {
+                    $observed = 'agree';
+                } elsif ($case->{ours}{budget_exceeded} && defined $a && $a) {
+                    # Ours ran out of budget, Haskell succeeded above the cap:
+                    # the judge's verdict is agreement (the node fails too).
+                    $observed = 'agree';
+                } else {
+                    $observed = 'rust-stricter';
+                }
+            } elsif (!$h->{ok}) {
+                $observed = 'rust-laxer';
             } else {
-                my $a = $case->{agree};
                 $observed = !defined $a ? 'not-compared' : $a ? 'agree' : 'mismatch';
             }
         }
@@ -166,13 +189,16 @@ if ($mode eq 'divergence') {
       : $observed eq $expect ? 'as-expected'
       : $observed eq 'not-compared' ? 'uncheckable'
       : 'contradicted';
-    print "$verdict $timed_out $direct\n";
+    print "$verdict $timed_out $direct $observed\n";
     my $line = "divergence row $row $label: rust $rust | haskell $haskell | observed $observed | expect $expect";
     $line .= ' | ' . published($case->{why}, 120)
       if $observed eq 'mismatch' && ref $case eq 'HASH' && defined $case->{why};
     print published($line, $LONG_LINE), "\n";
     raw_lines($h->{raw}, $RAW_LINES, 1) if ref $h eq 'HASH' && defined $h->{raw};
     my $title = "Divergence row $row";
+    if ($observed eq 'rust-laxer') {
+        print "::error title=${title}: rust-laxer::", command_text("$label: the judge returned a value where the node fails (add a guard, Ruling K16); expect $expect"), "\n";
+    }
     if ($verdict eq 'unknown') {
         print "::warning title=${title}::", command_text("$label: observed $observed (rust $rust; haskell $haskell); expect unknown"), "\n";
     } elsif ($verdict ne 'as-expected') {

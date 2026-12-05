@@ -136,3 +136,18 @@ fn rust_scaffold_is_the_kit_on_disk_plus_the_generic_files() {
     assert_eq!(files_under(&dir), want);
     let _ = std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap());
 }
+
+/// No kit file names a path on the machine it was written on: a scaffold is
+/// published with the challenge.
+#[test]
+fn no_kit_file_names_a_local_home_directory() {
+    for kit in ["rust", "uplc"] {
+        let (src, files) = kit_on_disk(kit);
+        for rel in &files {
+            let text = String::from_utf8_lossy(&std::fs::read(src.join(rel)).unwrap()).into_owned();
+            for home in ["/Users/", "/home/"] {
+                assert!(!text.contains(home), "kits/{kit}/{rel} names {home}");
+            }
+        }
+    }
+}

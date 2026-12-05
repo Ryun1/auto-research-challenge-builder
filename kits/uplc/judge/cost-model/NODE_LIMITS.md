@@ -7,12 +7,13 @@ checks. This file lists each rule, the plutus source it comes from, the refusal
 code and the test that pins it.
 
 The source is plutus at tag `1.65.0.0` (cardano-node 11.1.0–11.1.2). Node
-11.1.3 uses plutus 1.70.0.0, and consensus requires it to agree at PV11. Local
-copies live in the spike, under
-`/Users/ryan/auto-research/aiken-lms-spike/cost-model-research/src/`. They are
-named `<Module>_1.65.hs` there. Files marked † are not among the local copies.
-They were read with
-`gh api 'repos/IntersectMBO/plutus/contents/<path>?ref=1.65.0.0'`.
+11.1.3 uses plutus 1.70.0.0, and consensus requires it to agree at PV11. Every
+file below is in the repository `IntersectMBO/plutus` at tag `1.65.0.0`, at
+the path in the table, e.g.
+`https://github.com/IntersectMBO/plutus/blob/1.65.0.0/plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs`,
+or `gh api 'repos/IntersectMBO/plutus/contents/<path>?ref=1.65.0.0'`. Files
+marked † were read only that way; the others were also read from local copies
+named `<Module>_1.65.hs`.
 
 Short names:
 

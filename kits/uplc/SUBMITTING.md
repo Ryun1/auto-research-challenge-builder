@@ -95,10 +95,11 @@ per case, and when scoring, your program gets its own 60 s plus 0.8 s per
 workload case (the reference is timed separately). Running out of any of
 these fails the submission. [KIT-TOY]
 
-Running out of budget, an evaluator panic and `overflow` never count as an
-expected error. `THREAT_MODEL.md`, "Known divergences from the node", lists
-the inputs where the judge's evaluator is known or believed to differ from
-the node; keep away from them.
+Running out of budget, an evaluator panic, `overflow` and `node-rejects` (a
+call the node would reject) never count as an expected error.
+`THREAT_MODEL.md`, "Known divergences from the node", lists the inputs where
+the judge's evaluator is known to differ from the node (not a complete list);
+keep away from them.
 
 ## How it is scored
 

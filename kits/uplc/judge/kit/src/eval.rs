@@ -281,7 +281,13 @@ fn run(p: Program<DeBruijn>, protocol: u16, params: &[i64], cap: ExUnits) -> Eva
     };
     let p: Program<NamedDeBruijn> = p.into();
     let r = p.eval_as_with_protocol(&Language::PlutusV3, protocol, params, Some(&budget));
-    let cost = r.cost();
+    // Not r.cost(): a step costed near i64::MAX (dropList's literally-costed
+    // count) leaves `remaining` so far below zero that initial - remaining
+    // overflows (a panic in a debug build, a negative cost in release). It
+    // is past the cap either way: i64::MAX.
+    let spent = |initial: i64, remaining: i64| initial.checked_sub(remaining).unwrap_or(i64::MAX);
+    let cpu = spent(r.initial_budget.cpu, r.remaining_budget.cpu);
+    let mem = spent(r.initial_budget.mem, r.remaining_budget.mem);
     // Converting a successful result is separate from evaluating: a failure
     // while converting or rendering it can never turn it into an error.
     let outcome = match &r.result {
@@ -297,10 +303,7 @@ fn run(p: Program<DeBruijn>, protocol: u16, params: &[i64], cap: ExUnits) -> Eva
     };
     Evaluation {
         outcome,
-        used: ExUnits {
-            cpu: cost.cpu,
-            mem: cost.mem,
-        },
+        used: ExUnits { cpu, mem },
     }
 }
 
@@ -2106,6 +2109,40 @@ mod tests {
             assert_eq!(g.used, u.used, "cost comes from the unguarded run: {src}");
         }
         assert!(!EVALUATION_ERROR_CODES.contains(&NODE_REJECTS));
+    }
+
+    #[test] // dropList at a count near 2^63 (divergence row 14)
+    fn a_step_costed_past_i64_max_reports_i64_max_not_a_negative_cost() {
+        for n in [
+            "9223372036854775807",
+            "-9223372036854775809",
+            "18446744073709551616",
+        ] {
+            let src = format!(
+                "(program 1.1.0 [(force (builtin nullList)) [[(force (builtin dropList)) \
+                 (con integer {n})] (con (list integer) [1, 2, 3])]])"
+            );
+            let e = eval_src(&src);
+            assert!(
+                matches!(
+                    e.outcome,
+                    Outcome::Error {
+                        budget_exceeded: true,
+                        ..
+                    }
+                ),
+                "{n}: {:?}",
+                e.outcome
+            );
+            assert_eq!(e.used.cpu, i64::MAX, "{n}");
+            assert!(e.used.mem >= 0, "{n}: {:?}", e.used);
+        }
+        // A small count still costs what it costs.
+        let e = eval_src(
+            "(program 1.1.0 [(force (builtin nullList)) [[(force (builtin dropList)) \
+             (con integer 1)] (con (list integer) [1, 2, 3])]])",
+        );
+        assert_eq!((e.used.cpu, e.used.mem), (337_201, 1_036));
     }
 
     #[test] // Ruling K16: no twin without the builtin, nor after an error

@@ -63,8 +63,10 @@ while any is left.
      evaluation error whose fixed code is in `EVALUATION_ERROR_CODES`
      (`judge/kit/src/eval.rs`). Running out of budget (`out-of-budget`), a
      panic in the evaluator (`evaluator-panic`), an unknown kind of error
-     (`evaluation-error`) and `overflow` (raised at the pinned evaluator's
-     own representation limits) never count as the expected error. A code is
+     (`evaluation-error`), `overflow` (raised at the pinned evaluator's
+     own representation limits) and `node-rejects` (a call the node would
+     reject, caught by the judge's guarded twin run) never count as the
+     expected error. A code is
      accepted only if the evaluator raises it exactly where the node fails.
    - `TIME_LIMITS` (below) is also set here.
 2. `judge/harness/tests/toy.rs`: replace it with tests of your adapter.
