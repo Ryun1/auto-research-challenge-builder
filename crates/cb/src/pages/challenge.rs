@@ -287,9 +287,10 @@ pub(crate) fn person(login: &str, crowned: bool) -> Html {
 
 /// The board beside the hero's words (`#stands`): the standing result as one big figure, then
 /// the record holder and the bar to take the crown (while open). With a `[cost]` in lovelace
-/// and a record the figure is how many times cheaper one check is than at the start ("3.48×
-/// cheaper", from 0.643 ₳ to 0.185 ₳); without a record, what one check costs; without a
-/// `[cost]`, the score. None while pending or without a baseline (the lead sentence says why).
+/// the figure is what one check costs now ("0.185 ₳ per signature check"), and with a record
+/// the line under it is the cost at the start and how many times cheaper ("was 0.643 ₳ ·
+/// 3.48× cheaper"); without a `[cost]`, the score. None while pending or without a baseline
+/// (the lead sentence says why).
 fn board(c: &Value) -> Option<Html> {
     let state = str_of(&c["state"]);
     let base = finite(&c["baseline"]["value"]);
@@ -299,13 +300,14 @@ fn board(c: &Value) -> Option<Html> {
         return Some(el("div", &[("id", "stands"), ("class", "board")], body));
     }
     let rec = finite(&c["record"]["value"]).filter(|_| has_record(c));
-    // The big figure, and under it the plain sentence (`stands_lead`) unless the figure is
-    // the times-cheaper one, whose line is the cost then and now.
+    // The big figure, and under it the plain sentence (`stands_lead`) unless there is a
+    // record under a `[cost]`: then the cost at the start and how many times cheaper.
     let (big, unit, sub) = match (rec, ada_cost(c)) {
         (Some(_), Some((now, was))) => {
-            let mut sub = text(&format!("{} → {} per ", ada(was), ada(now)));
-            sub.push(per(c));
-            (times(was / now), text("cheaper"), sub)
+            let mut unit = text("per ");
+            unit.push(per(c));
+            let sub = text(&format!("was {} · {} cheaper", ada(was), times(was / now)));
+            (ada(now), unit, sub)
         }
         (None, Some((_, was))) => {
             let mut unit = text("per ");
@@ -562,17 +564,17 @@ fn record_row(c: &Value, r: &Value, crowned: bool, repo: Option<&super::html::Re
     let what = set(&r["summary"]).map_or_else(|| text("–"), untrusted);
     let v = finite(&r["value"]);
     let score_text = num::minus(&num::value_by_bar(c, v));
-    // With a `[cost]`: how many times cheaper, then the cost and the score under it.
+    // With a `[cost]`: the cost per check, then how many times cheaper and the score under it.
     let mut score = match (ada_cost(c), v.filter(|v| *v > 0.0)) {
         (Some((_, was)), Some(v)) => {
             let mut s = el(
                 "b",
                 &[("class", "now")],
-                text(&format!("{} cheaper", times(v))),
+                text(&format!("{} per check", ada(was / v))),
             );
             s.push(mini(text(&format!(
-                "{} per check · score {score_text}",
-                ada(was / v)
+                "{} cheaper · score {score_text}",
+                times(v)
             ))));
             s
         }
@@ -1603,10 +1605,10 @@ mod tests {
         assert!(hero.contains("href=\"../how/index.html\""), "{hero}");
         let st = &hero[hero.find("id=\"stands\"").unwrap()..hero.find("id=\"progress\"").unwrap()];
         assert!(
-            st.contains("<span class=\"big-n\">3.48×</span> <span class=\"big-u\">cheaper</span>"),
+            st.contains("<span class=\"big-n\">0.185 ₳</span> <span class=\"big-u\">per signature check</span>"),
             "{st}"
         );
-        assert!(st.contains("0.643 ₳ → 0.185 ₳ per signature check"), "{st}");
+        assert!(st.contains("was 0.643 ₳ · 3.48× cheaper"), "{st}");
         for k in ["Record holder", "To take the crown"] {
             assert!(st.contains(&format!("<dt>{k}</dt>")), "{k}: {st}");
         }
@@ -1822,7 +1824,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
     }
 
-    /// The board, on the fixture: how many times cheaper, the cost then and now, the holder
+    /// The board, on the fixture: the cost now, the cost then and how many times cheaper, the holder
     /// with the time they took it, the bar with its step, the counts.
     #[test]
     fn where_it_stands_states_the_bar_and_the_holder() {
@@ -1830,9 +1832,9 @@ mod tests {
         let p = read(&out, "aiken-lms/index.html");
         let st = &p[p.find("id=\"stands\"").unwrap()..p.find("id=\"progress\"").unwrap()];
         assert!(st.contains("6 records</p>"), "{st}");
-        assert!(st.contains("<span class=\"big-n\">3.48×</span>"), "{st}");
+        assert!(st.contains("<span class=\"big-n\">0.185 ₳</span>"), "{st}");
         assert!(
-            st.contains("<p class=\"big-sub\">0.643 ₳ → 0.185 ₳ per signature check</p>"),
+            st.contains("<p class=\"big-sub\">was 0.643 ₳ · 3.48× cheaper</p>"),
             "{st}"
         );
         assert!(
@@ -2101,7 +2103,7 @@ mod tests {
         let e = &e[..e.find("</section>").unwrap()];
         // In order: the prompt and its button, By hand, the rules, the links.
         let order = [
-            "<pre class=\"code\" id=\"prompt-aiken-lms\" tabindex=\"0\">Join the aiken-lms challenge on Cardano post-quantum challenges: LMS signatures in Plutus V3.\nMy GitHub login is &lt;your-github-login&gt;.\n",
+            "<pre class=\"code\" id=\"prompt-aiken-lms\" tabindex=\"0\">Join the aiken-lms challenge on Cardano post-quantum challenges: LMS signatures in Plutus V3.\n",
             "<button type=\"button\" class=\"copy\" data-copy=\"prompt-aiken-lms\" hidden=\"\">Copy prompt</button>",
             "<details class=\"byhand\"><summary>By hand</summary>",
             "<pre class=\"code\" id=\"byhand-aiken-lms\" tabindex=\"0\">scripts/get-cb.sh\nexport PATH=&quot;$PWD/bin:$PATH&quot;\ngit switch -c yourlogin-short-name\ncb work aiken-lms\ncb score aiken-lms\ncb submit aiken-lms --summary &quot;what you changed&quot;</pre>",

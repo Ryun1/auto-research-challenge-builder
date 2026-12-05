@@ -169,6 +169,31 @@ impl Nav {
     }
 }
 
+/// One of the theme button's icons: a 24-unit stroked SVG of `shapes`, each a tag and its
+/// attributes as `name=value` words (no value holds a space but a path's `d`, which is last).
+fn theme_icon(class: &'static str, shapes: &[(&'static str, &'static str)]) -> Html {
+    let mut body = Html::default();
+    for (tag, attrs) in shapes {
+        let pairs: Vec<(&'static str, &'static str)> = match attrs.strip_prefix("d=") {
+            Some(d) => vec![("d", d)],
+            None => attrs.split(' ').filter_map(|w| w.split_once('=')).collect(),
+        };
+        body.push(el(tag, &pairs, Html::default()));
+    }
+    el(
+        "svg",
+        &[
+            ("class", class),
+            ("aria-hidden", "true"),
+            ("focusable", "false"),
+            ("viewBox", "0 0 24 24"),
+            ("width", "18"),
+            ("height", "18"),
+        ],
+        body,
+    )
+}
+
 /// The `<details>` Challenges menu: works with keyboard and touch without a script.
 fn menu(items: &[MenuItem], home: Option<&Href>) -> Html {
     let chevron = el(
@@ -243,7 +268,7 @@ fn header(cfg: &SiteConfig, nav: &Nav, items: Option<&[MenuItem]>) -> Html {
         "header",
         &[("class", "site-header")],
         Html::concat([
-            a_attrs(nav.home.as_ref(), &[("class", "brand")], text(&cfg.title)),
+            brand(cfg, nav.home.as_ref()),
             el(
                 "nav",
                 &[("class", "top"), ("aria-label", "Site")],
@@ -258,7 +283,8 @@ fn header(cfg: &SiteConfig, nav: &Nav, items: Option<&[MenuItem]>) -> Html {
                 &[("class", "button small")],
                 text("Bring your agent"),
             ),
-            // Shown by the page script once it can switch themes.
+            // Shown by the page script once it can switch themes: an icon for the mode it is
+            // in (its `data-theme`, set by the script; system until then).
             el(
                 "button",
                 &[
@@ -266,11 +292,39 @@ fn header(cfg: &SiteConfig, nav: &Nav, items: Option<&[MenuItem]>) -> Html {
                     ("class", "theme"),
                     ("hidden", ""),
                     ("aria-label", "Theme: switch light or dark"),
+                    ("title", "Theme"),
                 ],
-                text("Theme"),
+                Html::concat([
+                    theme_icon("ti ti-system", &[
+                        ("rect", "x=3 y=4 width=18 height=12 rx=2"),
+                        ("path", "d=M8 20h8M12 16v4"),
+                    ]),
+                    theme_icon("ti ti-light", &[
+                        ("circle", "cx=12 cy=12 r=4"),
+                        ("path", "d=M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"),
+                    ]),
+                    theme_icon("ti ti-dark", &[("path", "d=M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z")]),
+                ]),
             ),
         ]),
     )
+}
+
+/// The header's link home: `site.toml`'s wordmark as small text art (hidden from screen
+/// readers, the link named by `aria-label` with the site title), else the site title.
+fn brand(cfg: &SiteConfig, home: Option<&Href>) -> Html {
+    match cfg.wordmark.as_deref() {
+        Some(w) => a_attrs(
+            home,
+            &[("class", "brand brand-art"), ("aria-label", &cfg.title)],
+            el(
+                "span",
+                &[("class", "brandart"), ("aria-hidden", "true")],
+                text(w),
+            ),
+        ),
+        None => a_attrs(home, &[("class", "brand")], text(&cfg.title)),
+    }
 }
 
 /// `site.toml`'s wordmark (art, so hidden from screen readers; the header's brand already
@@ -1002,7 +1056,9 @@ pub(crate) fn structure_problems(html: &str) -> Vec<String> {
             "html" => lang = attr("lang").as_deref() == Some("en"),
             "main" => main |= attr("id").as_deref() == Some("main"),
             "a" if attr("href").as_deref() == Some("#main") => skip = true,
-            "a" if classes.split(' ').any(|c| c == "brand") => site_title = Some(text_of(i, "a")),
+            "a" if classes.split(' ').any(|c| c == "brand") => {
+                site_title = Some(attr("aria-label").unwrap_or_else(|| text_of(i, "a")));
+            }
             "title" if title.is_none() => title = Some(text_of(i, "title")),
             "noscript" => p.push("a <noscript>".into()),
             "table" => {
