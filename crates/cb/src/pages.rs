@@ -1,14 +1,16 @@
-//! The public status site written by `cb feed` beside the feeds: one static
-//! page (`index.html` + `assets/`) and `challenges.json`, the data it shows.
+//! The public status site written by `cb feed` beside the feeds: static pages
+//! (a hub `index.html`, `<slug>/index.html` per listed challenge,
+//! `<slug>/s/<key>.html` per submission, `404.html`; see `layout`), `assets/`
+//! and `challenges.json`, the data they show.
 //!
 //! Public although the repo is private, so it carries only what the feeds
 //! already expose (results.jsonl), `challenge.toml` metadata, a short README
 //! excerpt, the steps from SUBMITTING.md, the participant prompt (PROMPT.md,
 //! written to be published), the challenge's context.toml (also written to be
 //! published, #101) and a candidate's title. Nothing else
-//! from `candidates/` is read. The page renders every string with
-//! `textContent`; the data is embedded as JSON with `<`, `>` and `&` escaped,
-//! so no file content can close the script element.
+//! from `candidates/` is read. Pages are rendered through `html`, which
+//! escapes every string; a research challenge's page still embeds its data
+//! (`html::json_script`) for `app.js`, which renders with `textContent`.
 //!
 //! Each scored submission on the record history (a promotion, or a PR that
 //! claimed a record) also gets its diff, `diffs/<slug>/<commit>.patch`: the
@@ -30,6 +32,7 @@ mod data;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod html;
+mod layout;
 mod num;
 
 pub const SITE_SCHEMA_VERSION: u32 = 1;
@@ -703,31 +706,6 @@ pub fn slugs(root: &Path) -> Result<Vec<String>, String> {
     Ok(slugs)
 }
 
-/// JSON safe inside `<script type="application/json">`.
-fn embed(v: &Value) -> String {
-    serde_json::to_string(v)
-        .unwrap()
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026")
-}
-
-pub fn index_html(data: &Value) -> String {
-    format!(
-        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <meta name=\"color-scheme\" content=\"light dark\"><link rel=\"icon\" href=\"data:,\">\
-         <title>Auto-research challenges</title>\
-         <link rel=\"preload\" href=\"assets/instrument-sans.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\
-         <link rel=\"stylesheet\" href=\"assets/style.css\"></head><body>\
-         <div id=\"app\"><noscript><p class=\"noscript\">This page needs JavaScript. \
-         The data is in <a href=\"challenges.json\">challenges.json</a>.</p></noscript></div>\
-         <script id=\"site-data\" type=\"application/json\">{}</script>\
-         <script src=\"assets/app.js\"></script></body></html>\n",
-        embed(data)
-    )
-}
-
 /// True for a diff's output path: `diffs/` then non-empty segments, none `.` or `..`, no
 /// backslash or NUL, not absolute.
 pub(crate) fn diff_path_ok(rel: &str) -> bool {
@@ -824,8 +802,9 @@ fn add_page_fields(c: &mut Value, root: &Path) {
     }
 }
 
-/// Writes `index.html`, `assets/`, `challenges.json`, `agent.md` and each listed challenge's
-/// `<slug>/agent.md` into `out`. `base_url` is where `out` is served; `cb feed` fails if
+/// Writes `index.html`, `404.html`, `assets/`, `challenges.json`, `agent.md` and, for each
+/// listed challenge with a page, `<slug>/index.html`, `<slug>/agent.md` and a page per
+/// submission, `<slug>/s/<key>.html`, into `out`. `base_url` is where `out` is served; `cb feed` fails if
 /// `base_url` refuses it.
 pub fn write(
     root: &Path,
@@ -901,6 +880,14 @@ pub fn write(
             "{\"generated_at\": null, \"runs\": [], \"pulls\": []}\n",
         )?;
     }
+    // Each challenge's directory is rewritten whole: a submission page whose row left the
+    // results goes, and so does the directory of an upcoming challenge (it has no page yet).
+    let upcoming_slugs = cfg.upcoming.iter().map(|u| u.slug.as_str());
+    for slug in listed_slugs.iter().copied().chain(upcoming_slugs) {
+        if crate::challenge::is_slug(slug) && !RESERVED.contains(&slug) {
+            let _ = std::fs::remove_dir_all(out.join(slug));
+        }
+    }
     for c in data["challenges"].as_array().into_iter().flatten() {
         let Some(rel) = c["agent"].as_str() else {
             continue;
@@ -910,7 +897,183 @@ pub fn write(
         w(rel, &brief::challenge_brief(c, &cfg, &base))?;
     }
     w("agent.md", &brief::site_brief(&data, &cfg, &base))?;
-    w("index.html", &index_html(&data))
+    for c in data["challenges"].as_array().into_iter().flatten() {
+        let Some(page) = c["page"].as_str() else {
+            continue;
+        };
+        w(page, &challenge_page(c, &cfg, generated_at))?;
+        let pages = submission_pages(c);
+        if !pages.is_empty() {
+            let dir = out.join(str_of(&c["slug"])).join("s");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        for (page, key) in pages {
+            w(&page, &submission_page(c, &key, &cfg, generated_at))?;
+        }
+    }
+    w("404.html", &layout::not_found(&cfg, &base, generated_at))?;
+    w("index.html", &hub_page(&data, &cfg, generated_at))
+}
+
+/// A challenge's title: its candidate or README title, else its slug.
+fn title_of(c: &Value) -> &str {
+    c["title"]
+        .as_str()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| str_of(&c["slug"]))
+}
+
+/// How a submission page names its key: a patch id as is, a commit by its first 7 digits.
+fn key_label(key: &str) -> &str {
+    if data::is_commit(key) {
+        &key[..7]
+    } else {
+        key
+    }
+}
+
+/// `(page, key)` for each distinct submission page of challenge `c`: the `page` of its
+/// attempts and patches, kept only when it is `<slug>/s/<key>.html` with a key
+/// `attempt_page` makes (a patch id or a full commit), so nothing is written outside it.
+fn submission_pages(c: &Value) -> Vec<(String, String)> {
+    let slug = str_of(&c["slug"]);
+    let mut out: Vec<(String, String)> = Vec::new();
+    let rows = ["attempts", "patches"]
+        .iter()
+        .flat_map(|k| c[*k].as_array().into_iter().flatten());
+    for page in rows.filter_map(|r| r["page"].as_str()) {
+        let key = page
+            .strip_prefix(slug)
+            .and_then(|p| p.strip_prefix("/s/"))
+            .and_then(|p| p.strip_suffix(".html"))
+            .filter(|k| data::submission_id(&json!(k)).is_some() || data::is_commit(k));
+        match key {
+            Some(k) if !out.iter().any(|(p, _)| p == page) => {
+                out.push((page.to_string(), k.to_string()))
+            }
+            Some(_) => {}
+            None => eprintln!("site: {slug}: not writing a page to {page:?}"),
+        }
+    }
+    out
+}
+
+/// The hub, until Task 7: the site title and intro, and each listed challenge as a link with
+/// its record holder.
+fn hub_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
+    use html::{a, el, text, untrusted, Href, Html, Mime};
+    let items = data["challenges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let href = c["page"].as_str().and_then(|p| Href::internal(p, 0));
+            let mut li = a(href.as_ref(), text(title_of(c)));
+            if let Some(by) = c["record"]["by"].as_str().filter(|b| !b.is_empty()) {
+                li.push(text(": record by "));
+                li.push(untrusted(by));
+            }
+            el("li", &[], li)
+        });
+    let mut main = el("h1", &[], text(&cfg.title));
+    if !cfg.intro.is_empty() {
+        main.push(el("p", &[], text(&cfg.intro)));
+    }
+    main.push(el("ul", &[("class", "challenges")], Html::concat(items)));
+    let alternates = [
+        (Mime::Json, "challenges.json"),
+        (Mime::Markdown, "agent.md"),
+    ]
+    .into_iter()
+    .filter_map(|(m, p)| Some((m, Href::internal(p, 0)?)))
+    .collect();
+    layout::page(
+        &layout::Shell {
+            cfg,
+            depth: 0,
+            title: cfg.title.clone(),
+            description: None,
+            crumbs: vec![(cfg.title.clone(), None)],
+            scripts: &[],
+            data: None,
+            alternates,
+            generated_at: generated_at.to_string(),
+        },
+        main,
+    )
+}
+
+/// A challenge's page, until Tasks 8-10: its title and summary; for a research challenge,
+/// today's app on its data; otherwise a link to each submission page.
+fn challenge_page(c: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
+    use html::{a, el, text, untrusted, Href, Html, Mime};
+    let summary = c["summary"].as_str().filter(|s| !s.trim().is_empty());
+    let mut main = el("h1", &[], text(title_of(c)));
+    if let Some(s) = summary {
+        main.push(el("p", &[], text(s)));
+    }
+    let research = c["type"] == "research";
+    if research {
+        main.push(el("div", &[("id", "app")], Html::default()));
+    } else {
+        let items = submission_pages(c).into_iter().map(|(page, key)| {
+            let href = Href::internal(&page, 1);
+            el("li", &[], a(href.as_ref(), untrusted(key_label(&key))))
+        });
+        main.push(el("h2", &[], text("Submissions")));
+        main.push(el("ul", &[("class", "submissions")], Html::concat(items)));
+    }
+    let mut alternates: Vec<(Mime, Href)> = Vec::new();
+    if let Some(h) = c["feed"].as_str().and_then(|f| Href::internal(f, 1)) {
+        alternates.push((Mime::Json, h));
+    }
+    if let Some(h) = c["agent"].as_str().and_then(|f| Href::internal(f, 1)) {
+        alternates.push((Mime::Markdown, h));
+    }
+    layout::page(
+        &layout::Shell {
+            cfg,
+            depth: 1,
+            title: title_of(c).to_string(),
+            description: summary.map(str::to_string),
+            crumbs: vec![
+                (cfg.title.clone(), Href::internal("index.html", 1)),
+                (title_of(c).to_string(), None),
+            ],
+            scripts: if research { &["assets/app.js"] } else { &[] },
+            data: research.then(|| json!({"generated_at": generated_at, "challenges": [c]})),
+            alternates,
+            generated_at: generated_at.to_string(),
+        },
+        main,
+    )
+}
+
+/// A submission's page, until Tasks 10-11: its id (or short commit) as the heading.
+fn submission_page(c: &Value, key: &str, cfg: &config::SiteConfig, generated_at: &str) -> String {
+    use html::{el, untrusted, Href};
+    let slug = str_of(&c["slug"]);
+    layout::page(
+        &layout::Shell {
+            cfg,
+            depth: 2,
+            title: format!("{} · {}", key_label(key), slug),
+            description: c["summary"].as_str().map(str::to_string),
+            crumbs: vec![
+                (cfg.title.clone(), Href::internal("index.html", 2)),
+                (
+                    title_of(c).to_string(),
+                    Href::internal(&format!("{slug}/index.html"), 2),
+                ),
+                (key_label(key).to_string(), None),
+            ],
+            scripts: &[],
+            data: None,
+            alternates: Vec::new(),
+            generated_at: generated_at.to_string(),
+        },
+        el("h1", &[], untrusted(key_label(key))),
+    )
 }
 
 #[cfg(test)]
@@ -960,19 +1123,6 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
                 .unwrap();
         assert_eq!(data["challenges"], json!([]));
-    }
-
-    #[test]
-    fn embedded_json_cannot_close_the_script() {
-        let html = index_html(&json!({"t": "</script><img src=x onerror=alert(1)>&"}));
-        assert!(
-            !html.contains("</script><img") && !html.contains("<img"),
-            "{html}"
-        );
-        let start = html.find("application/json\">").unwrap() + 18;
-        let end = start + html[start..].find("</script>").unwrap();
-        let back: Value = serde_json::from_str(&html[start..end]).unwrap();
-        assert_eq!(back["t"], "</script><img src=x onerror=alert(1)>&");
     }
 
     #[test]

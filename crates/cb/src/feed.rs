@@ -329,7 +329,7 @@ mod tests {
         let out = crate::paths::scratch("feed-out");
         assert_eq!(build(&root, &out, "https://x", "t").unwrap(), vec!["toy"]);
         let html = std::fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(html.contains("alice") && html.contains("assets/app.js"));
+        assert!(html.contains("alice") && html.contains("assets/style.css"));
         assert!(out.join("assets/style.css").exists());
         let site: Value =
             serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())

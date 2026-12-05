@@ -51,12 +51,11 @@ use serde_json::Value;
 use std::fmt;
 
 /// Markup. Only this module's functions make one; there is no `From<String>`.
-#[allow(dead_code)] // wired in Task 6
 #[derive(Clone, Default, Debug, PartialEq)]
 pub(crate) struct Html(String);
 
-#[allow(dead_code)] // wired in Task 6
 impl Html {
+    #[allow(dead_code)] // wired in Tasks 7-11 (page tests read it)
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -86,7 +85,6 @@ impl fmt::Display for Html {
 
 /// Fixed markup written in `cb`'s source: a `&'static str` only, and complete (see
 /// [`scan`]). Panics, in every build, on anything else: a programming error, never data.
-#[allow(dead_code)] // wired in Task 6
 pub(crate) fn lit(s: &'static str) -> Html {
     if let Err(e) = scan(s) {
         panic!("lit: {e}: {s:?}");
@@ -127,7 +125,6 @@ fn spaced(s: &str) -> String {
 }
 
 /// Escapes `& < > " '` (trusted text: `cb`'s own words, maintainer files).
-#[allow(dead_code)] // wired in Task 6
 pub(crate) fn text(s: &str) -> Html {
     Html(escape(s))
 }
@@ -135,14 +132,12 @@ pub(crate) fn text(s: &str) -> Html {
 /// Submission text in page content: whitespace controls as spaces, invisible characters
 /// dropped, escaped, then `<bdi>…</bdi>` (in that order, so the text can neither reorder what
 /// follows it nor close the `<bdi>`).
-#[allow(dead_code)] // wired in Tasks 7-10
 pub(crate) fn untrusted(s: &str) -> Html {
     Html(format!("<bdi>{}</bdi>", escape(&spaced(s))))
 }
 
 /// `untrusted` without the `<bdi>`, for elements whose content is text only (`<title>`,
 /// `<option>`, an SVG `<title>`), where a tag would show as text.
-#[allow(dead_code)] // wired in Task 6
 pub(crate) fn untrusted_plain(s: &str) -> Html {
     Html(escape(&spaced(s)))
 }
@@ -636,7 +631,6 @@ pub(crate) fn dropped_attrs() -> usize {
 /// and double-quoted. `body` is markup; a void element (`meta`, `br`, `hr`, `wbr`, `col`,
 /// `input`) takes an empty one. URLs, `<script>`, `<style>` and `<link>` come only from the
 /// typed builders.
-#[allow(dead_code)] // wired in Task 6
 pub(crate) fn el(tag: &'static str, attrs: &[(&'static str, &str)], body: Html) -> Html {
     assert!(tag_allowed(tag), "el: tag <{tag}>");
     let mut out = format!("<{tag}{}>", attrs_markup(tag, attrs));
@@ -651,14 +645,12 @@ pub(crate) fn el(tag: &'static str, attrs: &[(&'static str, &str)], body: Html) 
 
 /// `<a href>` when `Some`, with `rel="noopener noreferrer"` for a link off the site, else
 /// `<span>`. Any kind of `Href` may be a link.
-#[allow(dead_code)] // wired in Task 6
 pub(crate) fn a(href: Option<&Href>, body: Html) -> Html {
     a_attrs(href, &[], body)
 }
 
 /// `a` with more attributes (as `el` checks them on `<a>`: `href` and `rel` are not among
 /// them), e.g. the skip link's `class`.
-#[allow(dead_code)] // wired in Task 6
 pub(crate) fn a_attrs(href: Option<&Href>, attrs: &[(&'static str, &str)], body: Html) -> Html {
     let Some(h) = href else {
         return el("span", attrs, body);
@@ -677,7 +669,6 @@ pub(crate) fn a_attrs(href: Option<&Href>, attrs: &[(&'static str, &str)], body:
 }
 
 /// `<script src defer>` for a script `cb` ships: an `Href::asset` ending in `.js` only.
-#[allow(dead_code)] // wired in Task 6
 pub(crate) fn script(src: &Href) -> Html {
     assert!(
         src.kind == Kind::Asset && src.url.ends_with(".js"),
@@ -690,7 +681,6 @@ pub(crate) fn script(src: &Href) -> Html {
 }
 
 /// What a `<link>` is for. Each fixes its own `rel`, `type`, `as` and `crossorigin`.
-#[allow(dead_code)] // wired in Task 6
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum LinkRel {
     /// A `.css` asset.
@@ -701,7 +691,6 @@ pub(crate) enum LinkRel {
     Alternate(Mime),
 }
 
-#[allow(dead_code)] // wired in Task 6
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Mime {
     Json,
@@ -709,7 +698,6 @@ pub(crate) enum Mime {
 }
 
 /// A `<link>`; panics, in every build, if `href`'s kind does not fit `rel`.
-#[allow(dead_code)] // wired in Task 6
 pub(crate) fn link(rel: LinkRel, href: &Href) -> Html {
     let url = escape(&href.url);
     let asset = |ext: &str| href.kind == Kind::Asset && href.url.ends_with(ext);
@@ -743,13 +731,11 @@ pub(crate) fn link(rel: LinkRel, href: &Href) -> Html {
 }
 
 /// `<link rel="icon" href="data:,">`: no favicon request.
-#[allow(dead_code)] // wired in Task 6
 pub(crate) fn blank_icon() -> Html {
     Html("<link rel=\"icon\" href=\"data:,\">".to_string())
 }
 
 /// The accent colours as the page's one `<style>`: three numbers each, in fixed CSS.
-#[allow(dead_code)] // wired in Task 6
 pub(crate) fn accent_style(light: Rgb, dark: Rgb) -> Html {
     let hex = |Rgb([r, g, b]): Rgb| format!("#{r:02x}{g:02x}{b:02x}");
     let (l, d) = (hex(light), hex(dark));
@@ -763,7 +749,6 @@ pub(crate) fn accent_style(light: Rgb, dark: Rgb) -> Html {
 /// Data for the page's scripts, as `<script id="…" type="application/json">`, with `<`, `>`
 /// and `&` written as `<`, `>`, `&` so no string in it can close the element.
 /// The one inline script; anything small goes in `data-*` attributes instead.
-#[allow(dead_code)] // wired in Task 6
 pub(crate) fn json_script(id: &'static str, v: &Value) -> Html {
     assert!(is_ident(id) && !id.contains(' '), "json_script: id {id:?}");
     let json = serde_json::to_string(v)
@@ -777,11 +762,9 @@ pub(crate) fn json_script(id: &'static str, v: &Value) -> Html {
 }
 
 /// A GitHub repository, `owner/name`, by the same rule as `site.toml`'s `repo`.
-#[allow(dead_code)] // wired in Task 6
 #[derive(Clone, Debug)]
 pub(crate) struct Repo(String);
 
-#[allow(dead_code)] // wired in Task 6
 impl Repo {
     /// `site.toml`'s rule, and a name that is not `.` or `..` (GitHub refuses those too).
     pub fn parse(s: &str) -> Option<Repo> {
@@ -801,7 +784,6 @@ enum Kind {
 }
 
 /// A URL that passed the allowlist. Only the constructors below make one.
-#[allow(dead_code)] // wired in Task 6
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Href {
     url: String,
@@ -830,7 +812,6 @@ fn internal_byte(b: u8) -> bool {
     b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'/' | b'-')
 }
 
-#[allow(dead_code)] // wired in Task 6
 impl Href {
     fn new(url: String, kind: Kind) -> Href {
         Href { url, kind }
@@ -858,11 +839,13 @@ impl Href {
             .then(|| Href::new(format!("{}{path}", "../".repeat(depth)), Kind::Internal))
     }
 
+    #[allow(dead_code)] // wired in Task 10
     pub fn pr(repo: &Repo, n: u64) -> Href {
         Href::new(format!("{GITHUB}{}/pull/{n}", repo.0), Kind::GitHub)
     }
 
     /// 40 lower-case hex digits only (git's own spelling).
+    #[allow(dead_code)] // wired in Task 10
     pub fn commit(repo: &Repo, sha: &str) -> Option<Href> {
         (sha.len() == 40
             && sha
@@ -872,6 +855,7 @@ impl Href {
     }
 
     /// `^[A-Za-z0-9-]{1,39}$`
+    #[allow(dead_code)] // wired in Task 10
     pub fn user(login: &str) -> Option<Href> {
         ((1..=39).contains(&login.len())
             && login
@@ -881,6 +865,7 @@ impl Href {
     }
 
     /// A file on the repository's `main` branch; the path as in `internal`, upper case allowed.
+    #[allow(dead_code)] // wired in Task 9
     pub fn blob(repo: &Repo, path: &str) -> Option<Href> {
         is_path(path, |b| internal_byte(b) || b.is_ascii_uppercase())
             .then(|| Href::new(format!("{GITHUB}{}/blob/main/{path}", repo.0), Kind::GitHub))
@@ -909,6 +894,7 @@ impl Href {
 
     /// `#id` for an id made at run time (e.g. `f3` for the fourth file of a diff): Some only
     /// if `id` is `[A-Za-z][A-Za-z0-9_-]*`, at most 100 bytes.
+    #[allow(dead_code)] // wired in Tasks 9-11 (run-time anchors)
     pub fn fragment_id(id: &str) -> Option<Href> {
         let b = id.as_bytes();
         (b.len() <= 100

@@ -1,0 +1,893 @@
+//! The page shell every page of the site is rendered in, and `404.html`.
+//!
+//! The site is served from a sub-path (`https://<user>.github.io/<repo>/`), so every link a
+//! page makes is relative to its own depth (`../../index.html` from `<slug>/s/<key>.html`) and
+//! names a file. The one exception is `404.html`, which GitHub Pages serves for a missing path
+//! at any depth: it links with absolute URLs under `--base-url` and loads no relative asset.
+//!
+//! The document is built from `html`'s typed builders only; `page` and `not_found` turn the
+//! `Html` into text at the very end. The test-only `check_links` parses the output again and
+//! is what every page test leans on.
+
+use super::config::SiteConfig;
+use super::html::{
+    a, a_attrs, accent_style, blank_icon, el, json_script, link, lit, script, text, untrusted,
+    untrusted_plain, Href, Html, LinkRel, Mime, Repo,
+};
+use serde_json::Value;
+#[cfg(test)]
+use std::path::{Path, PathBuf};
+
+/// The asset files every page (but `404.html`) loads.
+const STYLESHEET: &str = "assets/style.css";
+const FONT: &str = "assets/instrument-sans.woff2";
+
+/// What a page says about itself; `page` puts its `main` content inside.
+pub(crate) struct Shell<'a> {
+    pub cfg: &'a SiteConfig,
+    /// Directories below the site root: 0 for `index.html`, 2 for `<slug>/s/<key>.html`.
+    pub depth: usize,
+    /// The page's own title (the `<title>` adds the site's); escaped by the layout.
+    pub title: String,
+    /// `<meta name="description">`: the challenge's one line; `None` is the site intro.
+    pub description: Option<String>,
+    /// From the hub down; the last is the current page and carries no href. Escaped by the
+    /// layout as untrusted text.
+    pub crumbs: Vec<(String, Option<Href>)>,
+    /// Scripts `cb` ships, by their path from the site root (`"assets/app.js"`), loaded with
+    /// `defer`.
+    pub scripts: &'static [&'static str],
+    /// Embedded as `<script id="site-data" type="application/json">`.
+    pub data: Option<Value>,
+    /// Other forms of this page's data (`challenges.json`, `agent.md`): a `<link
+    /// rel="alternate">` each, and a link in the footer.
+    pub alternates: Vec<(Mime, Href)>,
+    pub generated_at: String,
+}
+
+/// The `<head>`: metadata, the title, then `extra` (assets, the accent, alternates, scripts).
+fn head(cfg: &SiteConfig, title: &str, description: &str, extra: Html) -> Html {
+    let meta = |attrs: &[(&'static str, &str)]| el("meta", attrs, Html::default());
+    let mut t = untrusted_plain(title);
+    if title != cfg.title {
+        t.push(text(" · "));
+        t.push(text(&cfg.title));
+    }
+    let description = if description.trim().is_empty() {
+        cfg.title.as_str()
+    } else {
+        description
+    };
+    let (light, dark) = cfg.accents();
+    el(
+        "head",
+        &[],
+        Html::concat([
+            meta(&[("charset", "utf-8")]),
+            meta(&[
+                ("name", "viewport"),
+                ("content", "width=device-width, initial-scale=1"),
+            ]),
+            meta(&[("name", "color-scheme"), ("content", "light dark")]),
+            meta(&[("name", "description"), ("content", description)]),
+            el("title", &[], t),
+            blank_icon(),
+            extra,
+            accent_style(light, dark),
+        ]),
+    )
+}
+
+/// `<nav aria-label="Breadcrumb">`: an ordered list, the current page last.
+fn breadcrumb(crumbs: &[(String, Option<Href>)]) -> Html {
+    let items = crumbs.iter().enumerate().map(|(i, (label, href))| {
+        let body = if i + 1 == crumbs.len() {
+            el("span", &[("aria-current", "page")], untrusted(label))
+        } else {
+            a(href.as_ref(), untrusted(label))
+        };
+        el("li", &[], body)
+    });
+    el(
+        "nav",
+        &[("aria-label", "Breadcrumb"), ("class", "crumbs")],
+        el("ol", &[], Html::concat(items)),
+    )
+}
+
+/// The file an alternate names, as its footer link text.
+fn file_name(h: &Href) -> &str {
+    h.as_str().rsplit('/').next().unwrap_or("")
+}
+
+/// The data links, the repository (when `site.toml` says it is public) and the build time.
+fn footer(cfg: &SiteConfig, alternates: &[(Mime, Href)], generated_at: &str) -> Html {
+    let mut p = Html::default();
+    if !alternates.is_empty() {
+        p.push(text("Data: "));
+        for (i, (_, h)) in alternates.iter().enumerate() {
+            if i > 0 {
+                p.push(text(", "));
+            }
+            p.push(a(Some(h), text(file_name(h))));
+        }
+        p.push(text(". "));
+    }
+    let repo = cfg
+        .repo
+        .as_deref()
+        .filter(|_| cfg.public_repo)
+        .filter(|r| Repo::parse(r).is_some())
+        .and_then(|r| Href::github(&format!("https://github.com/{r}")));
+    if let Some(h) = repo {
+        p.push(a(Some(&h), text("Repository")));
+        p.push(text(". "));
+    }
+    p.push(text("Generated "));
+    p.push(el(
+        "time",
+        &[("datetime", generated_at)],
+        text(generated_at),
+    ));
+    p.push(text("."));
+    el("footer", &[("class", "site-footer")], el("p", &[], p))
+}
+
+/// Everything inside `<body>` around the page's own content.
+fn body_parts(
+    cfg: &SiteConfig,
+    home: Option<&Href>,
+    crumbs: &[(String, Option<Href>)],
+    main: Html,
+    footer: Html,
+) -> Html {
+    let header = el(
+        "header",
+        &[("class", "site-header")],
+        Html::concat([
+            a_attrs(home, &[("class", "site-title")], text(&cfg.title)),
+            // Shown by the page script once it can switch themes.
+            el(
+                "button",
+                &[
+                    ("type", "button"),
+                    ("class", "theme"),
+                    ("hidden", ""),
+                    ("aria-label", "Switch light or dark theme"),
+                ],
+                text("Theme"),
+            ),
+        ]),
+    );
+    Html::concat([
+        a_attrs(
+            Some(&Href::fragment("main")),
+            &[("class", "skip")],
+            text("Skip to content"),
+        ),
+        header,
+        breadcrumb(crumbs),
+        el("main", &[("id", "main"), ("tabindex", "-1")], main),
+        footer,
+    ])
+}
+
+/// `<!doctype html>` and the document, as text: the one place `Html` becomes a `String`.
+fn document(head: Html, body_attrs: &[(&'static str, &str)], body: Html) -> String {
+    let doc = Html::concat([
+        lit("<!doctype html>\n"),
+        el(
+            "html",
+            &[("lang", "en")],
+            Html::concat([head, el("body", body_attrs, body)]),
+        ),
+    ]);
+    doc.to_string() + "\n"
+}
+
+/// A page `shell.depth` directories down, with `main` as its content. `main` holds the
+/// page's one `<h1>`.
+pub(crate) fn page(shell: &Shell, main: Html) -> String {
+    let d = shell.depth;
+    let mut extra = Html::concat([
+        link(LinkRel::FontPreload, &Href::asset(FONT, d)),
+        link(LinkRel::Stylesheet, &Href::asset(STYLESHEET, d)),
+    ]);
+    for (mime, h) in &shell.alternates {
+        extra.push(link(LinkRel::Alternate(*mime), h));
+    }
+    for &s in shell.scripts {
+        extra.push(script(&Href::asset(s, d)));
+    }
+    let description = shell
+        .description
+        .as_deref()
+        .unwrap_or(shell.cfg.intro.as_str());
+    let home = Href::internal("index.html", d);
+    let mut body = body_parts(
+        shell.cfg,
+        home.as_ref(),
+        &shell.crumbs,
+        main,
+        footer(shell.cfg, &shell.alternates, &shell.generated_at),
+    );
+    if let Some(v) = &shell.data {
+        body.push(json_script("site-data", v));
+    }
+    // Where the site root is, for scripts that fetch files (`state.json`, `diffs/`).
+    let root = "../".repeat(d);
+    document(
+        head(shell.cfg, &shell.title, description, extra),
+        &[("data-root", &root)],
+        body,
+    )
+}
+
+/// `404.html`. GitHub Pages serves it for a missing path at any depth, so it links only with
+/// absolute URLs under `base_url` and loads no style sheet (a relative one would not resolve).
+pub(crate) fn not_found(cfg: &SiteConfig, base_url: &str, generated_at: &str) -> String {
+    let home = Href::absolute(base_url, "index.html");
+    let alternates: Vec<(Mime, Href)> = Href::absolute(base_url, "challenges.json")
+        .map(|h| (Mime::Json, h))
+        .into_iter()
+        .collect();
+    let mut extra = Html::default();
+    for (mime, h) in &alternates {
+        extra.push(link(LinkRel::Alternate(*mime), h));
+    }
+    let title = "Page not found";
+    let main = Html::concat([
+        el("h1", &[], text(title)),
+        el(
+            "p",
+            &[],
+            Html::concat([
+                text("Nothing is published at this address. "),
+                a(home.as_ref(), text("See every challenge")),
+                text("."),
+            ]),
+        ),
+    ]);
+    let crumbs = vec![(cfg.title.clone(), home.clone()), (title.to_string(), None)];
+    document(
+        head(cfg, title, &cfg.intro, extra),
+        &[],
+        body_parts(
+            cfg,
+            home.as_ref(),
+            &crumbs,
+            main,
+            footer(cfg, &alternates, generated_at),
+        ),
+    )
+}
+
+/// What `check_links` reads from one page.
+#[cfg(test)]
+#[derive(Default)]
+struct Scanned {
+    ids: Vec<String>,
+    /// (attribute, value) for every `href` and `src`.
+    urls: Vec<(String, String)>,
+    h1: usize,
+    /// What could not be parsed. Scanning stops at the first: nothing is skipped silently.
+    problems: Vec<String>,
+}
+
+/// A scanner for `cb`'s own output: tags, double-quoted attribute values, comments, the
+/// doctype, and `<script>`/`<style>` raw text. Anything else is a problem.
+#[cfg(test)]
+fn scan_page(t: &str) -> Scanned {
+    let mut s = Scanned::default();
+    let mut i = 0;
+    while let Some(off) = t[i..].find('<') {
+        i += off;
+        let rest = &t[i..];
+        if let Some(r) = rest.strip_prefix("<!--") {
+            let Some(e) = r.find("-->") else {
+                s.problems.push("an unclosed comment".into());
+                return s;
+            };
+            i += 4 + e + 3;
+            continue;
+        }
+        if rest.starts_with("<!") || rest.starts_with("</") {
+            let Some(e) = rest.find('>') else {
+                s.problems.push(format!("ends inside a tag at byte {i}"));
+                return s;
+            };
+            i += e + 1;
+            continue;
+        }
+        let name_len = rest[1..]
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+            .count();
+        if name_len == 0 || !rest.as_bytes()[1].is_ascii_alphabetic() {
+            s.problems
+                .push(format!("a `<` that starts no tag at byte {i}"));
+            return s;
+        }
+        let tag = rest[1..1 + name_len].to_ascii_lowercase();
+        let mut j = i + 1 + name_len;
+        loop {
+            j += t[j..]
+                .bytes()
+                .take_while(|b| b.is_ascii_whitespace())
+                .count();
+            let at = &t[j..];
+            if at.is_empty() {
+                s.problems.push(format!("ends inside <{tag}>"));
+                return s;
+            }
+            if at.starts_with('>') {
+                j += 1;
+                break;
+            }
+            if at.starts_with("/>") {
+                j += 2;
+                break;
+            }
+            let n = at
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+                .count();
+            if n == 0 {
+                s.problems
+                    .push(format!("an attribute that cannot be parsed in <{tag}>"));
+                return s;
+            }
+            let name = at[..n].to_ascii_lowercase();
+            j += n;
+            let value = if let Some(v) = t[j..].strip_prefix("=\"") {
+                let Some(e) = v.find('"') else {
+                    s.problems
+                        .push(format!("ends inside the value of {name} in <{tag}>"));
+                    return s;
+                };
+                j += 2 + e + 1;
+                v[..e].to_string()
+            } else if t[j..].starts_with('=') {
+                s.problems.push(format!(
+                    "{name} in <{tag}>: a value that is not double-quoted"
+                ));
+                return s;
+            } else {
+                String::new()
+            };
+            match name.as_str() {
+                "id" => s.ids.push(value),
+                "href" | "src" => s.urls.push((name, value)),
+                _ => {}
+            }
+        }
+        if tag == "h1" {
+            s.h1 += 1;
+        }
+        if tag == "script" || tag == "style" {
+            let close = format!("</{tag}");
+            let Some(e) = t[j..].to_ascii_lowercase().find(&close) else {
+                s.problems.push(format!("an unclosed <{tag}>"));
+                return s;
+            };
+            j += e;
+        }
+        i = j;
+    }
+    s
+}
+
+/// `path` (no fragment) from the directory `dir` (both relative to the site root, `/`
+/// separated), with `.` and `..` resolved; `None` if it leaves the root or has an empty
+/// segment.
+#[cfg(test)]
+fn resolve(dir: &[&str], path: &str) -> Option<String> {
+    let mut segs: Vec<&str> = dir.to_vec();
+    for seg in path.split('/') {
+        match seg {
+            "" => return None,
+            "." => {}
+            ".." => {
+                segs.pop()?;
+            }
+            s => segs.push(s),
+        }
+    }
+    Some(segs.join("/"))
+}
+
+/// Every problem with the links of the site in `out`, served at `base_url`; empty when there
+/// is none. Each `href`/`src` of each `.html` file must be:
+/// - `#id` with that `id` on the page (not `#` or empty);
+/// - `data:,`;
+/// - `https://github.com/` then `[A-Za-z0-9._/-]+`;
+/// - `<base_url>/<path>[#id]` naming an existing file under `out` (and that `id` in it);
+/// - or, except in `404.html`, a relative `<path>[#id]` of `[A-Za-z0-9._/-]` that, joined to
+///   the page's directory, names an existing file (not a directory) inside `out`, and that
+///   `id` in it.
+///
+/// Also: no page has an `id` twice; each has exactly one `<h1>`; `index.html` exists and
+/// every other page but `404.html` is reachable from it; every `page` and `agent` that
+/// `challenges.json` (when present) names exists.
+#[cfg(test)]
+pub(crate) fn check_links(out: &Path, base_url: &str) -> Vec<String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut problems = Vec::new();
+    let base = match super::base_url(base_url) {
+        Ok(b) => b,
+        Err(e) => return vec![e],
+    };
+    let rel_of = |f: &Path| {
+        f.strip_prefix(out)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    let pages: BTreeMap<String, Scanned> = walk_html(out)
+        .iter()
+        .map(|f| {
+            let t = std::fs::read_to_string(f).unwrap_or_default();
+            (rel_of(f), scan_page(&t))
+        })
+        .collect();
+    let path_ok = |p: &str| {
+        !p.is_empty()
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
+    };
+    // Every page `rel` links to that is itself a page.
+    let mut edges: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (rel, s) in &pages {
+        let mut say = |m: String| problems.push(format!("{rel}: {m}"));
+        for p in &s.problems {
+            say(p.clone());
+        }
+        let mut seen = BTreeSet::new();
+        for id in &s.ids {
+            if !seen.insert(id) {
+                say(format!("id {id:?} twice"));
+            }
+        }
+        if s.h1 != 1 {
+            say(format!("{} <h1> elements, not one", s.h1));
+        }
+        let dir: Vec<&str> = rel.split('/').collect();
+        let dir = &dir[..dir.len() - 1];
+        let is_404 = rel == "404.html";
+        for (attr, url) in &s.urls {
+            let bad = |why: &str| format!("{attr}={url:?}: {why}");
+            // (path from the root, fragment)
+            let target: Option<(String, Option<&str>)> = if url.is_empty() || url == "#" {
+                say(bad("empty"));
+                None
+            } else if let Some(frag) = url.strip_prefix('#') {
+                if !s.ids.iter().any(|i| i == frag) {
+                    say(bad("no such id on this page"));
+                }
+                None
+            } else if url == "data:," {
+                None
+            } else if url.starts_with("https://github.com/") {
+                // The rule `site.toml` links are loaded with.
+                if !super::config::is_link(url) {
+                    say(bad("not a link config::is_link accepts"));
+                }
+                None
+            } else {
+                let (path, frag) = match url.split_once('#') {
+                    Some((p, f)) => (p, Some(f)),
+                    None => (url.as_str(), None),
+                };
+                let from_root = path.strip_prefix(&format!("{base}/"));
+                if from_root.is_none() && (is_404 || path.contains(':') || path.starts_with('/')) {
+                    say(bad(if is_404 {
+                        "404.html links absolutely under the base URL only"
+                    } else {
+                        "not relative, nor under the base URL or https://github.com/"
+                    }));
+                    None
+                } else if !path_ok(path.trim_start_matches(&format!("{base}/"))) {
+                    say(bad("characters outside [A-Za-z0-9._/-]"));
+                    None
+                } else {
+                    let resolved = match from_root {
+                        Some(p) => resolve(&[], p),
+                        None => resolve(dir, path),
+                    };
+                    match resolved {
+                        None => {
+                            say(bad("leaves the site or has an empty segment"));
+                            None
+                        }
+                        Some(r) if !out.join(&r).is_file() => {
+                            say(bad(if out.join(&r).is_dir() {
+                                "a directory, not a file"
+                            } else {
+                                "no such file"
+                            }));
+                            None
+                        }
+                        Some(r) => Some((r, frag)),
+                    }
+                }
+            };
+            if let Some((r, frag)) = target {
+                if let Some(f) = frag {
+                    if !pages.get(&r).is_some_and(|t| t.ids.iter().any(|i| i == f)) {
+                        say(bad("no such id on the target page"));
+                    }
+                }
+                if pages.contains_key(&r) {
+                    edges.entry(rel.as_str()).or_default().push(r);
+                }
+            }
+        }
+    }
+    // Reachability from the hub.
+    if pages.contains_key("index.html") {
+        let mut reached = BTreeSet::from(["index.html".to_string()]);
+        let mut todo = vec!["index.html".to_string()];
+        while let Some(p) = todo.pop() {
+            for n in edges.get(p.as_str()).into_iter().flatten() {
+                if reached.insert(n.clone()) {
+                    todo.push(n.clone());
+                }
+            }
+        }
+        for p in pages.keys().filter(|p| *p != "404.html") {
+            if !reached.contains(p) {
+                problems.push(format!("{p}: not reachable from index.html"));
+            }
+        }
+    } else {
+        problems.push("index.html: missing".into());
+    }
+    // What challenges.json says was written.
+    if let Ok(t) = std::fs::read_to_string(out.join("challenges.json")) {
+        let Ok(d) = serde_json::from_str::<Value>(&t) else {
+            problems.push("challenges.json: not JSON".into());
+            return problems;
+        };
+        let mut named: Vec<(String, &Value)> = Vec::new();
+        for (i, c) in d["challenges"].as_array().into_iter().flatten().enumerate() {
+            named.push((format!("challenges[{i}].page"), &c["page"]));
+            named.push((format!("challenges[{i}].agent"), &c["agent"]));
+            for k in ["attempts", "patches"] {
+                for (j, r) in c[k].as_array().into_iter().flatten().enumerate() {
+                    named.push((format!("challenges[{i}].{k}[{j}].page"), &r["page"]));
+                }
+            }
+        }
+        for (i, r) in d["activity"].as_array().into_iter().flatten().enumerate() {
+            named.push((format!("activity[{i}].page"), &r["page"]));
+        }
+        for (k, v) in named {
+            match v {
+                Value::Null => {}
+                Value::String(p)
+                    if path_ok(p) && resolve(&[], p).is_some_and(|r| out.join(r).is_file()) => {}
+                v => problems.push(format!("challenges.json {k}: {v} was not written")),
+            }
+        }
+    }
+    problems
+}
+
+/// Builds the Task 2 fixture with `feed::build` into scratch dir `name` (base
+/// "https://ryun1.github.io/cardano-pq-challenges", at "2026-12-05T00:00:00Z"); returns the
+/// output directory and its `challenges.json`.
+#[cfg(test)]
+pub(crate) fn fixture_site(name: &str) -> (PathBuf, Value) {
+    let repo = super::fixture::pq_repo();
+    let out = crate::paths::scratch(name);
+    crate::feed::build(
+        &repo.join("challenges"),
+        &out,
+        "https://ryun1.github.io/cardano-pq-challenges",
+        "2026-12-05T00:00:00Z",
+    )
+    .unwrap();
+    let d = serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
+        .unwrap();
+    (out, d)
+}
+
+/// Every `.html` file under `dir`, sorted.
+#[cfg(test)]
+pub(crate) fn walk_html(dir: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "html") {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, &mut out);
+    out.sort();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const PQ_BASE: &str = "https://ryun1.github.io/cardano-pq-challenges";
+
+    #[test]
+    fn every_link_resolves_under_a_sub_path() {
+        let repo = crate::pages::fixture::pq_repo();
+        let out = crate::paths::scratch("links");
+        crate::feed::build(
+            &repo.join("challenges"),
+            &out,
+            PQ_BASE,
+            "2026-12-05T00:00:00Z",
+        )
+        .unwrap();
+        for p in [
+            "index.html",
+            "404.html",
+            "aiken-lms/index.html",
+            "aiken-lms/s/alice-unrolled.html",
+            "aiken-lms/s/bob-constant.html",
+            "aiken-lms/s/mallory-xss.html",
+            "assets/style.css",
+        ] {
+            assert!(out.join(p).is_file(), "{p}");
+        }
+        assert_eq!(check_links(&out, PQ_BASE), Vec::<String>::new());
+        assert_eq!(crate::pages::html::dropped_attrs(), 0);
+        let nf = std::fs::read_to_string(out.join("404.html")).unwrap();
+        assert!(nf.contains("href=\"https://ryun1.github.io/cardano-pq-challenges/index.html\""));
+        for f in walk_html(&out) {
+            let t = std::fs::read_to_string(&f).unwrap();
+            assert!(
+                !t.contains("href=\"/") && !t.contains("src=\"/"),
+                "{}",
+                f.display()
+            );
+        }
+    }
+
+    #[test]
+    fn the_builders_challenges_still_generate() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges");
+        let out = crate::paths::scratch("builder-site");
+        let base = "https://ryun1.github.io/auto-research-challenges";
+        crate::feed::build(&root, &out, base, "2026-12-05T00:00:00Z").unwrap();
+        let ledger = std::fs::read_to_string(out.join("ledger-cbor/index.html")).unwrap();
+        assert!(ledger.contains("<h1>") && ledger.contains("ledger"));
+        let coin = std::fs::read_to_string(out.join("coin-select/index.html")).unwrap();
+        assert!(coin.contains("Cardano UTxO coin selection"));
+        let hub = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(hub.contains("ledger-cbor/index.html") && hub.contains("coin-select/index.html"));
+        assert_eq!(check_links(&out, base), Vec::<String>::new());
+        assert_eq!(crate::pages::html::dropped_attrs(), 0);
+        // the builder's site.toml: no links into its private repo
+        assert!(!hub.contains("href=\"https://github.com/Ryun1/auto-research-challenge-builder"));
+    }
+
+    #[test]
+    fn check_links_finds_broken_ones() {
+        let out = crate::paths::scratch("links-bad");
+        std::fs::create_dir_all(out.join("a")).unwrap();
+        // Brief fixture, plus a hub linking the page and an <h1> on each, so that only the
+        // five link problems are counted (the hub, reachability and <h1> rules are tested below).
+        std::fs::write(
+            out.join("index.html"),
+            "<h1>hub</h1><a href=\"a/index.html\">a</a>",
+        )
+        .unwrap();
+        std::fs::write(out.join("a/index.html"), "<h1>a</h1><a href=\"/x\">x</a><a href=\"../b/index.html\">b</a><a href=\"#nope\">n</a><a href=\"javascript:x\">j</a><a href=\"../a\">d</a>").unwrap();
+        let p = check_links(&out, "https://x.io/pq");
+        assert_eq!(p.len(), 5, "{p:#?}");
+    }
+
+    /// One problem each: the page and what is wrong with it.
+    #[test]
+    fn check_links_is_strict() {
+        let site = |files: &[(&str, &str)]| {
+            let out = crate::paths::scratch("links-strict");
+            for (p, t) in files {
+                let f = out.join(p);
+                std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                std::fs::write(f, t).unwrap();
+            }
+            check_links(&out, "https://x.io/pq")
+        };
+        let hub = "<h1>h</h1><a href=\"a/index.html\">a</a>";
+        let ok = |a: &str| site(&[("index.html", hub), ("a/index.html", a)]);
+        assert_eq!(
+            ok("<h1>a</h1><a href=\"../index.html\">up</a>"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            ok("<h1>a</h1><p id=\"x\"></p><a href=\"#x\">x</a><a href=\"../index.html#y\">y</a>")
+                .len(),
+            1,
+            "a fragment that the target page lacks"
+        );
+        for (bad, why) in [
+            ("<p>no heading</p>", "no <h1>"),
+            ("<h1>a</h1><h1>b</h1>", "two <h1>"),
+            ("<h1>a</h1><p id=\"x\"></p><p id=\"x\"></p>", "duplicate id"),
+            ("<h1>a</h1><a href=\"\">e</a>", "empty href"),
+            ("<h1>a</h1><a href=\"#\">e</a>", "bare #"),
+            ("<h1>a</h1><a href=\"../../x.html\">e</a>", "escapes out"),
+            (
+                "<h1>a</h1><a href=\"//evil.io/x\">e</a>",
+                "protocol-relative",
+            ),
+            (
+                "<h1>a</h1><a href=\"https://evil.io/x\">e</a>",
+                "other origin",
+            ),
+            (
+                "<h1>a</h1><a href=\"https://x.io/pq/nope.html\">e</a>",
+                "absolute, missing",
+            ),
+            (
+                "<h1>a</h1><a href=\"https://x.io/pq\">e</a>",
+                "absolute, no file",
+            ),
+            (
+                "<h1>a</h1><a href=\"https://github.com/a<b\">e</a>",
+                "bad github link",
+            ),
+            ("<h1>a</h1><a href=x.html>e</a>", "unquoted"),
+            ("<h1>a</h1><a href='x.html'>e</a>", "single-quoted"),
+            ("<h1>a</h1><img src=\"../index.html?x\">", "query"),
+            (
+                "<h1>a</h1><a href=\"../index.html&amp;\">e</a>",
+                "reference in a URL",
+            ),
+            ("<h1>a</h1><a href=\"x.html", "ends inside a tag"),
+            ("<h1>a</h1> 1 < 2", "a bare <"),
+        ] {
+            assert_eq!(ok(bad).len(), 1, "{why}: {:?}", ok(bad));
+        }
+        // Fine: github, data:, an absolute link to a file under the base URL, a script.
+        assert_eq!(
+            ok("<h1>a</h1><a href=\"https://github.com/a/b\">g</a><link rel=\"icon\" href=\"data:,\"><a href=\"https://x.io/pq/index.html\">h</a><script id=\"d\" type=\"application/json\">{\"href=\\\"/x\\\"\":\"<p id=\\\"x\\\">\"}</script>"),
+            Vec::<String>::new()
+        );
+        // A page nothing links to; a hub that is missing.
+        assert_eq!(
+            site(&[("index.html", "<h1>h</h1>"), ("b.html", "<h1>b</h1>")]).len(),
+            1
+        );
+        assert!(!site(&[("b.html", "<h1>b</h1>")]).is_empty());
+        // 404.html: absolute links only, and it need not be linked.
+        assert_eq!(
+            site(&[
+                ("index.html", "<h1>h</h1>"),
+                (
+                    "404.html",
+                    "<h1>n</h1><a href=\"https://x.io/pq/index.html\">h</a>"
+                )
+            ]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            site(&[
+                ("index.html", "<h1>h</h1>"),
+                ("404.html", "<h1>n</h1><a href=\"index.html\">h</a>")
+            ])
+            .len(),
+            1
+        );
+        // challenges.json names a page that was not written.
+        let data = json!({"challenges": [{"page": "a/index.html",
+            "attempts": [{"page": "a/s/x.html"}], "patches": []}], "activity": []});
+        assert_eq!(
+            site(&[
+                ("index.html", hub),
+                ("a/index.html", "<h1>a</h1>"),
+                ("challenges.json", &data.to_string())
+            ])
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn embedded_json_cannot_close_the_script() {
+        let cfg = SiteConfig::default();
+        let shell = Shell {
+            cfg: &cfg,
+            depth: 0,
+            title: "t".into(),
+            description: None,
+            crumbs: vec![("t".into(), None)],
+            scripts: &[],
+            data: Some(json!({"t": "</script><img src=x onerror=alert(1)>&"})),
+            alternates: vec![],
+            generated_at: "2026-12-05T00:00:00Z".into(),
+        };
+        let html = page(&shell, Html::default());
+        assert!(
+            !html.contains("</script><img") && !html.contains("<img"),
+            "{html}"
+        );
+        let start = html.find("application/json\">").unwrap() + 18;
+        let end = start + html[start..].find("</script>").unwrap();
+        let back: Value = serde_json::from_str(&html[start..end]).unwrap();
+        assert_eq!(back["t"], "</script><img src=x onerror=alert(1)>&");
+    }
+
+    #[test]
+    fn the_shell_has_every_landmark_and_no_third_party_request() {
+        let (out, _) = fixture_site("shell");
+        for f in walk_html(&out) {
+            let t = std::fs::read_to_string(&f).unwrap();
+            let name = f.display().to_string();
+            for need in [
+                "<!doctype html>",
+                "<html lang=\"en\">",
+                "<meta charset=\"utf-8\">",
+                "<meta name=\"viewport\"",
+                "<meta name=\"description\"",
+                "<title>",
+                "<a href=\"#main\" class=\"skip\">Skip to content</a>",
+                "<nav aria-label=\"Breadcrumb\"",
+                "<main id=\"main\" tabindex=\"-1\">",
+                "<time datetime=\"2026-12-05T00:00:00Z\">",
+                "<footer",
+            ] {
+                assert!(t.contains(need), "{name}: {need}");
+            }
+            assert!(!t.contains(" style="), "{name}");
+            // No event handler attribute: ` on<letters>=`.
+            for (i, _) in t.match_indices(" on") {
+                let rest = &t[i + 3..];
+                let n = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+                assert!(
+                    n == 0 || !rest[n..].starts_with('='),
+                    "{name}: {}",
+                    &rest[..n]
+                );
+            }
+            for (i, _) in t.match_indices("://") {
+                let from = t[..i].rfind('"').unwrap();
+                let url = &t[from + 1..];
+                assert!(
+                    url.starts_with("https://github.com/") || url.starts_with(PQ_BASE),
+                    "{name}: {}",
+                    &url[..url.find('"').unwrap()]
+                );
+            }
+        }
+        let sub = std::fs::read_to_string(out.join("aiken-lms/s/mallory-xss.html")).unwrap();
+        assert!(sub.contains("href=\"../../assets/style.css\""));
+        assert!(
+            sub.contains("href=\"../../aiken-lms/index.html\"")
+                && sub.contains("href=\"../../index.html\"")
+        );
+    }
+
+    #[test]
+    fn the_accent_comes_from_site_toml() {
+        let (out, _) = fixture_site("accent");
+        let hub = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(hub.contains(":root{--accent:#5b3fd1}") && hub.contains("--accent:#b4a6ff"));
+    }
+
+    #[test]
+    fn stale_submission_pages_go() {
+        let repo = crate::pages::fixture::pq_repo();
+        let out = crate::paths::scratch("stale");
+        std::fs::create_dir_all(out.join("aiken-lms/s")).unwrap();
+        std::fs::write(out.join("aiken-lms/s/gone.html"), "<h1>x</h1>").unwrap();
+        std::fs::create_dir_all(out.join("plutus-slh-dsa")).unwrap();
+        std::fs::write(out.join("plutus-slh-dsa/index.html"), "<h1>x</h1>").unwrap();
+        crate::feed::build(&repo.join("challenges"), &out, PQ_BASE, "t").unwrap();
+        assert!(!out.join("aiken-lms/s/gone.html").exists());
+        assert!(!out.join("plutus-slh-dsa").exists());
+        assert_eq!(check_links(&out, PQ_BASE), Vec::<String>::new());
+    }
+}

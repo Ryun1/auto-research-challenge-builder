@@ -142,18 +142,15 @@ pub(crate) fn is_link(s: &str) -> bool {
 
 /// A parsed `#rrggbb` colour: three channels, so no string from `site.toml`
 /// reaches the page's CSS.
-#[allow(dead_code)] // wired in Task 6
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Rgb(pub [u8; 3]);
 
-#[allow(dead_code)] // wired in Task 6
 impl Rgb {
     pub fn parse(s: &str) -> Option<Rgb> {
         rgb(s).map(Rgb)
     }
 }
 
-#[allow(dead_code)] // wired in Task 6
 impl SiteConfig {
     /// (light, dark) accents as colours; each falls back to `DEFAULT_ACCENT`
     /// (it cannot fail to parse: `parse` refuses a value that is not `#rrggbb`).

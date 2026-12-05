@@ -6,6 +6,8 @@
   var DATA = JSON.parse(document.getElementById("site-data").textContent);
   var STATE = null; // state.json, when published
   var app = document.getElementById("app");
+  // The site root from this page ("../" on a challenge page): set by the page shell.
+  var ROOT = document.body.getAttribute("data-root") || "";
   var SVG = "http://www.w3.org/2000/svg";
   var LOADED = Date.now(); // the record line draws in on load only (and on the re-render state.json triggers)
 
@@ -549,11 +551,11 @@
     var data = el("span");
     if (c.feed) {
       var f = el("a", null, c.feed);
-      f.setAttribute("href", c.feed);
+      f.setAttribute("href", ROOT + c.feed);
       add(data, f, ", ");
     }
     var all = el("a", null, "challenges.json");
-    all.setAttribute("href", "challenges.json");
+    all.setAttribute("href", ROOT + "challenges.json");
     add(data, all);
     row("Data", data);
     return add(s, dl);
@@ -682,7 +684,7 @@
     dialog.textContent = "";
     var head = el("div", "diff-head");
     var raw = el("a", "ghost", "Raw patch");
-    raw.setAttribute("href", path);
+    raw.setAttribute("href", ROOT + path);
     raw.setAttribute("download", sha + ".patch");
     var close = el("button", "ghost", "Close");
     close.setAttribute("type", "button");
@@ -693,7 +695,7 @@
     add(dialog, head, bodyBox);
     if (typeof dialog.showModal === "function") dialog.showModal(); else dialog.setAttribute("open", "");
     close.focus();
-    fetch(path).then(function (r) {
+    fetch(ROOT + path).then(function (r) {
       if (!r.ok) throw new Error(r.status);
       return r.text();
     }).then(function (t) {
@@ -1226,9 +1228,9 @@
     row("Open contracts", (c.contracts || []).filter(function (k) { return k.status !== "deferred"; }).map(function (k) { return k.id; }).join(", ") || "–");
     row("Runner", str(c.runner) || "–");
     var data = el("span");
-    if (c.feed) { var f = el("a", null, c.feed); f.setAttribute("href", c.feed); add(data, f, ", "); }
+    if (c.feed) { var f = el("a", null, c.feed); f.setAttribute("href", ROOT + c.feed); add(data, f, ", "); }
     var all = el("a", null, "challenges.json");
-    all.setAttribute("href", "challenges.json");
+    all.setAttribute("href", ROOT + "challenges.json");
     add(data, all);
     row("Data", data);
     return add(s, dl);
@@ -1279,14 +1281,14 @@
     app.textContent = "";
     add(app, band);
     if (!c) {
-      add(app, add(el("main", "wrap body"), empty("No challenges are open right now.")));
+      add(app, add(el("div", "wrap body"), empty("No challenges are open right now.")));
       document.title = "Auto-research challenges";
       return;
     }
     DEC = decimalsFor(c);
     TIMES = isSpeedup(c);
-    var main = el("main");
-    main.setAttribute("id", "main");
+    // Inside the page shell's own <main>.
+    var main = el("div", "app-main");
     var content, aside;
     if (c.type === "research") {
       if (R.slug !== c.slug) R = { slug: c.slug, id: null, x: 0, y: 1, nd: false };
@@ -1334,7 +1336,7 @@
 
   // state.json: optional, same directory. A placeholder (no generated_at) means unpublished.
   if (typeof fetch === "function") {
-    fetch("state.json", { cache: "no-store" }).then(function (r) {
+    fetch(ROOT + "state.json", { cache: "no-store" }).then(function (r) {
       return r.ok ? r.json() : null;
     }).then(function (s) {
       if (s && typeof s === "object" && str(s.generated_at)) { STATE = s; render(); }
