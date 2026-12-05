@@ -3,9 +3,6 @@
 //! The file is `Key: value` header lines, one blank line, free notes, then the
 //! diff from the first `diff --git ` line. Header text is untrusted input.
 
-// `Header::render` and `Patch::notes` are for later tasks.
-#![allow(dead_code)]
-
 use crate::challenge::Spec;
 use serde_json::json;
 use std::collections::HashSet;
@@ -218,6 +215,8 @@ pub struct FileChange {
 #[derive(Debug)]
 pub struct Patch {
     pub header: Header,
+    /// Read only by tests so far; kept so a parsed patch carries the whole file.
+    #[allow(dead_code)]
     pub notes: String,
     pub files: Vec<FileChange>,
 }
@@ -309,7 +308,7 @@ pub fn apply(p: &Patch, base: &Path, out: &Path) -> Result<(), String> {
 
 /// Copies the directory `from` to the new directory `to`; `rel` names `from`
 /// in errors. Only directories and regular files are allowed.
-fn copy_tree(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
+pub(crate) fn copy_tree(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
     if !meta.is_dir() {
         return Err(format!("{}: not a directory", from.display()));
@@ -638,6 +637,205 @@ pub fn materialise(
         let _ = std::fs::remove_dir_all(out);
         vec![e]
     })
+}
+
+// ---- writing ----
+
+/// Regular files under a tree (`what` names it in errors), as (path, size) sorted by path.
+/// Errors on a symlink, special file, a name that is not UTF-8 or a `.git` component; links
+/// are never followed and a `.git` directory is not entered.
+pub(crate) fn tree_files(dir: &Path, what: &str) -> Result<Vec<(String, u64)>, String> {
+    fn walk(dir: &Path, rel: &str, what: &str, acc: &mut Vec<(String, u64)>) -> Result<(), String> {
+        for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let name = entry.file_name();
+            let rel = join(rel, &name.to_string_lossy());
+            let shown = crate::pipeline::esc(&rel);
+            if name.to_str().is_none() {
+                return Err(format!("`{shown}` in the {what}: the name is not UTF-8"));
+            }
+            if has_dot_git(&rel) {
+                return Err(format!(
+                    "`{shown}` in the {what} has a `.git` component, which is not allowed"
+                ));
+            }
+            let meta =
+                std::fs::symlink_metadata(entry.path()).map_err(|e| format!("`{shown}`: {e}"))?;
+            if meta.is_dir() {
+                walk(&entry.path(), &rel, what, acc)?;
+            } else if meta.is_file() {
+                acc.push((rel, meta.len()));
+            } else {
+                return Err(format!(
+                    "`{shown}` in the {what} is a symlink or special file; only regular files are allowed"
+                ));
+            }
+        }
+        Ok(())
+    }
+    let mut acc = Vec::new();
+    walk(dir, "", what, &mut acc)?;
+    acc.sort();
+    Ok(acc)
+}
+
+/// `diff -u` of `old` and `new` labelled `labels`: exit status 1 (they differ) is success.
+/// Run without a shell, in the C locale (so `\ No newline at end of file` is not
+/// translated), with CI credentials removed from the environment.
+fn unified(old: &Path, new: &Path, labels: [&str; 2]) -> Result<String, String> {
+    let mut c = std::process::Command::new("diff");
+    c.args(["-u", "-a", "-L", labels[0], "-L", labels[1], "--"])
+        .arg(old)
+        .arg(new)
+        .env("LC_ALL", "C");
+    for (k, _) in std::env::vars_os() {
+        if crate::preflight::secret_var(&k.to_string_lossy()) {
+            c.env_remove(k);
+        }
+    }
+    let out = c.output().map_err(|e| format!("diff: {e}"))?;
+    match out.status.code() {
+        Some(1) => {}
+        Some(0) => return Err(format!("diff found no difference for `{}`", labels[1])),
+        _ => {
+            return Err(format!(
+                "diff failed for `{}`: {}",
+                labels[1],
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+    let text = String::from_utf8(out.stdout).map_err(|_| "diff output is not UTF-8".to_string())?;
+    let want = format!("--- {}\n+++ {}\n@@ ", labels[0], labels[1]);
+    if !text.starts_with(&want) {
+        return Err(format!("unexpected diff output for `{}`", labels[1]));
+    }
+    Ok(text)
+}
+
+/// The text of a patch file turning `base` into `work`, restricted to `editable`: the
+/// header, the notes, then per changed file (sorted by path) a `diff --git` section made
+/// from `diff -u`. The result is checked with [`parse`] before it is returned.
+pub fn write(
+    header: &Header,
+    notes: &str,
+    base: &Path,
+    work: &Path,
+    editable: &[String],
+) -> Result<String, String> {
+    if notes.split('\n').any(|l| l.starts_with(DIFF_START)) {
+        return Err(format!(
+            "the notes have a line starting `{}`, which would start the diff",
+            DIFF_START.trim_end()
+        ));
+    }
+    let old: std::collections::BTreeMap<String, u64> =
+        tree_files(base, "base")?.into_iter().collect();
+    let new: std::collections::BTreeMap<String, u64> =
+        tree_files(work, "work tree")?.into_iter().collect();
+    let all: std::collections::BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    let read = |dir: &Path, p: &str| {
+        std::fs::read(dir.join(p)).map_err(|e| format!("`{}`: {e}", crate::pipeline::esc(p)))
+    };
+    let mut changed: Vec<(&str, Kind)> = Vec::new();
+    for p in all {
+        let kind = match (old.get(p), new.get(p)) {
+            (Some(_), None) => Kind::Delete,
+            (None, Some(_)) => Kind::Add,
+            (Some(a), Some(b)) if a == b && read(base, p)? == read(work, p)? => continue,
+            _ => Kind::Modify,
+        };
+        changed.push((p, kind));
+    }
+    if changed.is_empty() {
+        return Err(format!(
+            "no changes: the work tree is identical to {}",
+            base.display()
+        ));
+    }
+
+    let roots: Vec<&str> = editable.iter().map(String::as_str).collect();
+    let outside: Vec<String> = changed
+        .iter()
+        .filter(|(p, _)| !crate::paths::within(&[p], &roots))
+        .map(|(p, _)| format!("`{}`", crate::pipeline::esc(p)))
+        .collect();
+    if !outside.is_empty() {
+        return Err(format!(
+            "these files differ from {} but are outside the editable paths ({}): {}",
+            base.display(),
+            roots.join(", "),
+            outside.join(", ")
+        ));
+    }
+
+    let mut errors = Vec::new();
+    let mut diff = String::new();
+    for (p, kind) in changed {
+        let shown = crate::pipeline::esc(p);
+        if !crate::paths::is_canonical(p) {
+            errors.push(format!(
+                "`{shown}`: a patch path must be `[A-Za-z0-9._-/]` only"
+            ));
+            continue;
+        }
+        let sides = [(kind != Kind::Add, base), (kind != Kind::Delete, work)];
+        let mut bad = false;
+        for (_, dir) in sides.iter().filter(|(present, _)| *present) {
+            let bytes = read(dir, p)?;
+            if bytes.contains(&0) {
+                errors.push(format!(
+                    "`{shown}` contains a NUL byte; a patch carries text only"
+                ));
+                bad = true;
+            } else if std::str::from_utf8(&bytes).is_err() {
+                errors.push(format!("`{shown}` is not UTF-8; a patch carries text only"));
+                bad = true;
+            } else if kind != Kind::Modify && bytes.is_empty() {
+                errors.push(format!(
+                    "`{shown}` is an empty file being {}; a patch cannot carry that (diff gives no hunk), so give it content or leave it out",
+                    if kind == Kind::Add { "added" } else { "deleted" }
+                ));
+                bad = true;
+            }
+        }
+        if bad {
+            continue;
+        }
+        let (a, b) = (format!("a/{p}"), format!("b/{p}"));
+        let null = Path::new("/dev/null");
+        let (old_file, new_file) = (base.join(p), work.join(p));
+        let (from, to, mode) = match kind {
+            Kind::Add => (null, new_file.as_path(), "new file mode 100644\n"),
+            Kind::Delete => (old_file.as_path(), null, "deleted file mode 100644\n"),
+            Kind::Modify => (old_file.as_path(), new_file.as_path(), ""),
+        };
+        let labels = [
+            if kind == Kind::Add { "/dev/null" } else { &a },
+            if kind == Kind::Delete {
+                "/dev/null"
+            } else {
+                &b
+            },
+        ];
+        match unified(from, to, labels) {
+            Ok(d) => diff += &format!("{DIFF_START}{a} {b}\n{mode}{d}"),
+            Err(e) => errors.push(e),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+
+    let notes = notes.trim_end_matches(['\n', '\r']);
+    let notes = if notes.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{notes}\n\n")
+    };
+    let text = format!("{}{notes}{diff}", header.render());
+    parse(text.as_bytes()).map_err(|e| format!("the patch would be refused: {}", e.join("; ")))?;
+    Ok(text)
 }
 
 /// Lines of the diff, with their 1-based line numbers in the whole file.
@@ -1440,5 +1638,149 @@ min_improvement_bips = 100
         );
         assert_eq!(tree_bytes(&tree(&[])).unwrap(), 0);
         assert!(tree_id(&tree(&[])).is_ok());
+    }
+
+    // ---- write ----
+
+    fn hdr() -> Header {
+        Header {
+            challenge: "toy".into(),
+            builds_on: "baseline".into(),
+            summary: "s".into(),
+            model: None,
+            harness: None,
+        }
+    }
+
+    fn ed(roots: &[&str]) -> Vec<String> {
+        roots.iter().map(|r| r.to_string()).collect()
+    }
+
+    /// `write` from `base` to `work`; the result parses and applies back to `work` exactly.
+    fn round_trip(base: &[(&str, &[u8])], work: &[(&str, &[u8])]) -> String {
+        let (b, w) = (tree(base), tree(work));
+        let text =
+            write(&hdr(), "", &b, &w, &ed(&["answer", "src/"])).unwrap_or_else(|e| panic!("{e}"));
+        let p = parse(text.as_bytes()).unwrap_or_else(|e| panic!("{e:?}\n{text}"));
+        let out = paths::scratch("written");
+        apply(&p, &b, &out).unwrap();
+        assert_eq!(tree_id(&out).unwrap(), tree_id(&w).unwrap(), "{text}");
+        text
+    }
+
+    #[test]
+    fn write_round_trips_every_kind_of_change() {
+        let t = round_trip(&[("answer", b"50\n")], &[("answer", b"30")]);
+        assert!(t.ends_with("+30\n\\ No newline at end of file\n"), "{t}");
+        round_trip(&[("answer", b"50")], &[("answer", b"50\n")]);
+        round_trip(&[("answer", b"50\n")], &[("answer", b"")]);
+        round_trip(&[("answer", b"")], &[("answer", b"1\n2")]);
+        let t = round_trip(
+            &[
+                ("answer", b"50\n"),
+                ("src/old.ak", b"x\ny\n"),
+                ("src/same", b"s\n"),
+            ],
+            &[
+                ("answer", b"1\n2\r\n3\n4\n5\n6\n7\n50\n"),
+                ("src/new/deep.ak", b"a"),
+                ("src/same", b"s\n"),
+            ],
+        );
+        assert!(t.contains("diff --git a/src/new/deep.ak b/src/new/deep.ak\nnew file mode 100644\n--- /dev/null\n+++ b/src/new/deep.ak\n@@ -0,0 +1 @@\n"), "{t}");
+        assert!(t.contains("diff --git a/src/old.ak b/src/old.ak\ndeleted file mode 100644\n--- a/src/old.ak\n+++ /dev/null\n@@ -1,2 +0,0 @@\n"), "{t}");
+        assert!(!t.contains("src/same"));
+        // Sorted by path; no timestamps on the label lines.
+        let order: Vec<&str> = t.lines().filter(|l| l.starts_with("diff --git")).collect();
+        assert_eq!(order.len(), 3);
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+        assert!(t
+            .lines()
+            .filter(|l| l.starts_with("--- ") || l.starts_with("+++ "))
+            .all(|l| !l.contains('\t')));
+    }
+
+    #[test]
+    fn write_puts_header_and_notes_first() {
+        let (b, w) = (tree(&[("answer", b"50\n")]), tree(&[("answer", b"40\n")]));
+        let h = Header {
+            model: Some("m1".into()),
+            harness: Some("h1".into()),
+            ..hdr()
+        };
+        let t = write(&h, "why\nbecause", &b, &w, &ed(&["answer"])).unwrap();
+        assert!(t.starts_with("Challenge: toy\nBuilds-on: baseline\nModel: m1\nHarness: h1\nSummary: s\n\nwhy\nbecause\n\ndiff --git a/answer b/answer\n"), "{t}");
+        let p = parse(t.as_bytes()).unwrap();
+        assert_eq!(p.header, h);
+        // Notes may not start the diff early; a bad header value is refused up front.
+        assert!(
+            write(&hdr(), "x\ndiff --git a/b b/b\n", &b, &w, &ed(&["answer"]))
+                .unwrap_err()
+                .contains("diff --git")
+        );
+        let long = Header {
+            summary: "s".repeat(121),
+            ..hdr()
+        };
+        assert!(write(&long, "", &b, &w, &ed(&["answer"]))
+            .unwrap_err()
+            .contains("Summary"));
+    }
+
+    #[test]
+    fn write_refuses_what_a_patch_cannot_carry() {
+        let e = |base: &[(&str, &[u8])], work: &[(&str, &[u8])]| {
+            write(
+                &hdr(),
+                "",
+                &tree(base),
+                &tree(work),
+                &ed(&["answer", "src/"]),
+            )
+            .unwrap_err()
+        };
+        // An empty file cannot be added or deleted: `diff -u` gives no hunk.
+        assert!(e(&[("answer", b"1\n")], &[("answer", b"1\n"), ("src/e", b"")]).contains("src/e"));
+        assert!(e(&[("answer", b"1\n"), ("src/e", b"")], &[("answer", b"1\n")]).contains("src/e"));
+        // Not UTF-8, NUL bytes, names the parser would refuse.
+        assert!(e(&[("answer", b"1\n")], &[("answer", b"\xff\n")]).contains("UTF-8"));
+        assert!(e(&[("answer", b"1\n")], &[("answer", b"a\0b\n")]).contains("NUL"));
+        assert!(e(
+            &[("answer", b"1\n")],
+            &[("answer", b"1\n"), ("src/a b", b"x\n")]
+        )
+        .contains("src/a b"));
+        // Outside editable: every such file is listed, unchanged ones are fine.
+        let msg = e(
+            &[("answer", b"1\n"), ("keep", b"k\n"), ("gone", b"g\n")],
+            &[("answer", b"2\n"), ("keep", b"k\n"), ("stray", b"x\n")],
+        );
+        assert!(
+            msg.contains("gone") && msg.contains("stray") && !msg.contains("keep"),
+            "{msg}"
+        );
+        // Nothing changed.
+        assert!(e(&[("answer", b"1\n")], &[("answer", b"1\n")]).contains("no changes"));
+    }
+
+    #[test]
+    fn write_refuses_links_special_files_and_dot_git() {
+        let base = tree(&[("answer", b"1\n")]);
+        let w = tree(&[("answer", b"2\n")]);
+        std::os::unix::fs::symlink("/etc/passwd", w.join("src")).unwrap();
+        let e = write(&hdr(), "", &base, &w, &ed(&["answer", "src/"])).unwrap_err();
+        assert!(e.contains("src") && e.contains("symlink"), "{e}");
+        let w = tree(&[("answer", b"2\n"), ("src/.GIT/config", b"x\n")]);
+        let e = write(&hdr(), "", &base, &w, &ed(&["answer", "src/"])).unwrap_err();
+        assert!(e.contains(".GIT"), "{e}");
+        let w = tree(&[("answer", b"2\n")]);
+        let ok = std::process::Command::new("mkfifo")
+            .arg(w.join("fifo"))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        assert!(write(&hdr(), "", &base, &w, &ed(&["answer", "src/"]))
+            .unwrap_err()
+            .contains("fifo"));
     }
 }

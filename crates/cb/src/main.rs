@@ -20,6 +20,7 @@ mod rubric;
 mod rustpolicy;
 mod site;
 mod targets;
+mod workdir;
 
 /// Challenge builder: evaluate candidate problems, build and run challenges.
 #[derive(Parser)]
@@ -183,6 +184,42 @@ enum Command {
         slug: String,
         #[arg(long, default_value = "challenges")]
         root: PathBuf,
+    },
+    /// Patch mode: copy the baseline (or baseline + a landed patch) to work/<slug>/ to edit
+    Work {
+        slug: String,
+        #[arg(long, default_value = "challenges")]
+        root: PathBuf,
+        /// Start from this landed patch instead of the baseline
+        #[arg(long)]
+        from: Option<String>,
+        /// Replace a non-empty work/<slug>/
+        #[arg(long)]
+        force: bool,
+    },
+    /// Patch mode: turn the edits in work/<slug>/ into submissions/<id>.patch
+    Patch {
+        slug: String,
+        #[arg(long, default_value = "challenges")]
+        root: PathBuf,
+        #[arg(long)]
+        id: String,
+        /// One line, up to 120 characters
+        #[arg(long)]
+        summary: String,
+        /// `baseline` or a submission id (default: work/<slug>.from)
+        #[arg(long)]
+        builds_on: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        harness: Option<String>,
+        /// A file whose text goes between the header and the diff
+        #[arg(long)]
+        notes: Option<PathBuf>,
+        /// The edited tree (default: work/<slug>/ beside the challenges root)
+        #[arg(long)]
+        work: Option<PathBuf>,
     },
     /// Render a PR comment from gate/score/record JSON (untrusted text neutralised)
     Comment {
@@ -534,6 +571,39 @@ fn main() -> ExitCode {
                 serde_json::json!({"pending": p.pending, "stuck": p.stuck})
             )
         }),
+        Command::Work {
+            slug,
+            root,
+            from,
+            force,
+        } => workdir::work(&root, &slug, from.as_deref(), force).map(|w| {
+            println!("{}", w.display());
+            eprintln!("Edit the files there, then run `cb patch`. Keep work/ out of git (add it to .gitignore).");
+        }),
+        Command::Patch {
+            slug,
+            root,
+            id,
+            summary,
+            builds_on,
+            model,
+            harness,
+            notes,
+            work,
+        } => workdir::write_patch(
+            &root,
+            &slug,
+            &workdir::PatchArgs {
+                id: &id,
+                summary: &summary,
+                builds_on: builds_on.as_deref(),
+                model: model.as_deref(),
+                harness: harness.as_deref(),
+                notes: notes.as_deref(),
+                work: work.as_deref(),
+            },
+        )
+        .map(|f| println!("{}", f.display())),
         Command::Comment { gate, score, entry } => {
             let load = |p: &PathBuf| pipeline::read_claim(p);
             let gate = load(&gate);
