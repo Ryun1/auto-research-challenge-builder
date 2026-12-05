@@ -750,25 +750,10 @@ fn patch_enter(c: &Value, cfg: &SiteConfig, agent_prompt: &str, lines: &[String]
     body.push(copy_button(&id, "Copy prompt"));
 
     let mut hand = el("summary", &[], text("By hand"));
-    let mut lead = "You'll need git, the GitHub CLI (signed in) and Rust. ".to_string();
-    if cfg.join.is_none() {
-        lead += &format!(
-            "Change `{}` to your GitHub login in lower case, a hyphen and a short name for this attempt (`alice-unrolled`, say): `cb submit` sends from that branch. ",
-            prompt::BRANCH_PLACEHOLDER
-        );
-    }
-    match public_repo(cfg) {
-        Some((_, r)) => {
-            let name = r.split_once('/').map_or(r, |(_, n)| n);
-            lead += &format!(
-                "In a clone of your fork (`gh repo fork {r} --clone`, then `cd {name}`), run:"
-            );
-        }
-        None if !cfg.public_repo => {
-            lead += &format!("{} In your clone of it, run:", brief::PRIVATE_REPO)
-        }
-        None => lead += "In your clone of the repository, run:",
-    }
+    let lead = format!(
+        "You'll need git, the GitHub CLI (signed in) and Rust. {}",
+        prompt::where_to_run(cfg, prompt::Audience::Page)
+    );
     hand.push(el("p", &[], code_text(&lead)));
     let id = format!("byhand-{slug}");
     hand.push(el(
@@ -781,7 +766,8 @@ fn patch_enter(c: &Value, cfg: &SiteConfig, agent_prompt: &str, lines: &[String]
         "p",
         &[],
         code_text(&format!(
-            "Edit the files in `work/{slug}/` and check each change with `cb score {slug}`. `cb submit` scores your work again, commits the patch and opens the pull request; it also takes `--model \"…\"` and `--harness \"…\"`, the AI model and the tool you used, which are published."
+            "Edit the files in `work/{slug}/` and check each change with `cb score {slug}`. `cb submit` scores your work again, commits the patch and opens the pull request; it also takes `--model \"…\"` and `--harness \"…\"`, the AI model and the tool you used, which are published. {}",
+            prompt::next_attempt(slug)
         )),
     ));
     body.push(el("details", &[("class", "byhand")], hand));
@@ -798,13 +784,18 @@ fn patch_enter(c: &Value, cfg: &SiteConfig, agent_prompt: &str, lines: &[String]
             &[("class", "rules")],
             Html::concat(rules.iter().map(|r| el("li", &[], untrusted_plain(r)))),
         ));
+    } else if let Some(l) = limits_html(c) {
+        // No `rules` in context.toml: the limits a submission must stay within, as before.
+        body.push(l);
     }
     let mut links = a(
         Href::internal("how/index.html", DEPTH).as_ref(),
         text("How it works"),
     );
     let path = format!("challenges/{slug}/RULES.md");
-    if let Some(h) = public_repo(cfg).and_then(|(r, _)| Href::blob(&r, &path)) {
+    // Linked only when `cb feed` found the file (`rules_file`).
+    let rules_file = public_repo(cfg).filter(|_| c["rules_file"] == true);
+    if let Some(h) = rules_file.and_then(|(r, _)| Href::blob(&r, &path)) {
         links.push(text(" · "));
         links.push(a(Some(&h), text("The full rules (RULES.md)")));
     }
@@ -2077,8 +2068,26 @@ mod tests {
             2,
             "{s}"
         );
-        // Without display rules: no "The rules, briefly".
+        // Without display rules: the limits in their place, as before.
         assert!(!s.contains("The rules, briefly"), "{s}");
+        assert!(
+            s.contains("<dt>Patch file</dt>") && s.contains("at most 32 bytes"),
+            "{s}"
+        );
+        // RULES.md is linked only when `cb feed` found it (and the repository is public).
+        let mut public = cfg();
+        public.repo = Some("o/r".into());
+        let page = |c: &Value| {
+            challenge_page(c, &json!({}), &public, "2026-12-05T00:00:00Z", "https://x")
+                .as_str()
+                .to_string()
+        };
+        assert!(!page(&c).contains("RULES.md"));
+        let mut with_rules = c.clone();
+        with_rules["rules_file"] = true.into();
+        assert!(
+            page(&with_rules).contains("https://github.com/o/r/blob/main/challenges/z/RULES.md\"")
+        );
         c["submission_mode"] = "inplace".into();
         c["state"] = "open".into();
         let s = render(&c);

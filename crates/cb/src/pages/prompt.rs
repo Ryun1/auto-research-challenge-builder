@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::brief::PRIVATE_REPO;
 use super::config::SiteConfig;
+use super::html::Repo;
 
 /// The participant's login in the prompt, for them (or their agent) to fill in.
 pub(crate) const LOGIN: &str = "<your-github-login>";
@@ -20,6 +21,84 @@ pub(crate) const BRANCH_LINE: &str = "git switch -c yourlogin-short-name";
 
 /// The placeholder `BRANCH_LINE` names.
 pub(crate) const BRANCH_PLACEHOLDER: &str = "yourlogin-short-name";
+
+/// Who a "where to run" sentence speaks to: the participant on the page, or their agent in
+/// the brief.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Audience {
+    Page,
+    Brief,
+}
+
+/// Where a participant runs the commands: the one place that decides whether the repository
+/// may be named. A private repository is never named: its fork line could only be wrong for a
+/// stranger.
+enum Place<'a> {
+    /// A public repository `owner/name` (one `Repo::parse` accepts), and its name.
+    Fork { repo: &'a str, name: &'a str },
+    /// `public_repo = false`: the private-repository sentence instead.
+    Private,
+    /// Public, but no usable `repo`: a clone, unnamed.
+    Unnamed,
+}
+
+fn place(cfg: &SiteConfig) -> Place<'_> {
+    if !cfg.public_repo {
+        return Place::Private;
+    }
+    match cfg.repo.as_deref().filter(|r| Repo::parse(r).is_some()) {
+        Some(repo) => Place::Fork {
+            repo,
+            name: repo.split_once('/').map_or(repo, |(_, n)| n),
+        },
+        None => Place::Unnamed,
+    }
+}
+
+/// The prompt's lines before the set-up commands, each ending in a newline.
+fn prompt_place(cfg: &SiteConfig) -> String {
+    match place(cfg) {
+        Place::Fork { repo, name } => {
+            format!("In a new folder, run:\n  gh repo fork {repo} --clone\n  cd {name}\n")
+        }
+        Place::Private => format!("{PRIVATE_REPO}\nIn your clone of it, run:\n"),
+        Place::Unnamed => "In your clone of the repository, run:\n".into(),
+    }
+}
+
+/// Without a join script, how to change the branch line's placeholder (code in backticks).
+pub(crate) fn branch_note(cfg: &SiteConfig, who: Audience) -> Option<String> {
+    cfg.join.is_none().then(|| match who {
+        Audience::Page => format!(
+            "Change `{BRANCH_PLACEHOLDER}` to your GitHub login in lower case, a hyphen and a short name for this attempt (`alice-unrolled`, say): `cb submit` sends from that branch."
+        ),
+        Audience::Brief => format!(
+            "Change `{BRANCH_PLACEHOLDER}` to the participant's GitHub login in lower case, a hyphen and a short name for this attempt: `cb submit` sends from that branch."
+        ),
+    })
+}
+
+/// The sentence above the "By hand" commands (code in backticks): the branch note without a
+/// join script, then where to run them.
+pub(crate) fn where_to_run(cfg: &SiteConfig, who: Audience) -> String {
+    let mut s = branch_note(cfg, who).map(|n| n + " ").unwrap_or_default();
+    s += &match place(cfg) {
+        Place::Fork { repo, name } => format!(
+            "In a clone of your fork (`gh repo fork {repo} --clone`, then `cd {name}`), run:"
+        ),
+        Place::Private => format!("{PRIVATE_REPO} In your clone of it, run:"),
+        Place::Unnamed => "In your clone of the repository, run:".into(),
+    };
+    s
+}
+
+/// For another attempt later (code in backticks): `cb submit` with a new id starts a new
+/// branch from upstream `main`.
+pub(crate) fn next_attempt(slug: &str) -> String {
+    format!(
+        "For another attempt later, run `cb submit {slug} --id <login>-<new-name> --summary \"…\"`: a new id starts a new branch from main, and your edits in `work/{slug}/` carry over."
+    )
+}
 
 fn str_of(v: &Value) -> &str {
     v.as_str().unwrap_or("")
@@ -50,15 +129,15 @@ fn setup_lines(slug: &str, cfg: &SiteConfig) -> Vec<String> {
 }
 
 /// The display title with its first letter lower-cased, to follow "challenge <slug>:", unless
-/// its first word is a name or an acronym (another capital in it: "LMS", "OpenVM"). A full stop
-/// at its end is dropped: the sentence adds one.
+/// its first word is a name or an acronym (another capital in it: "LMS", "OpenVM"). A `.`,
+/// `?` or `!` at its end is dropped: the sentence adds a full stop.
 fn title_phrase(c: &Value) -> String {
     let t = [&c["display"]["title"], &c["title"], &c["slug"]]
         .into_iter()
         .map(|v| one_line(str_of(v)))
         .find(|t| !t.is_empty())
         .unwrap_or_default();
-    let t = t.trim_end_matches('.');
+    let t = t.trim_end_matches(['.', '?', '!']);
     let first = t.split(' ').next().unwrap_or("");
     if first.chars().skip(1).any(char::is_uppercase) {
         return t.to_string();
@@ -89,15 +168,7 @@ pub(crate) fn generated(c: &Value, cfg: &SiteConfig) -> Option<String> {
         one_line(&cfg.title),
         title_phrase(c)
     );
-    // A private repository is never named: its fork line could only be wrong for a stranger.
-    match cfg.repo.as_deref().filter(|_| cfg.public_repo) {
-        Some(repo) => {
-            let name = repo.split_once('/').map_or(repo, |(_, n)| n);
-            p += &format!("In a new folder, run:\n  gh repo fork {repo} --clone\n  cd {name}\n");
-        }
-        None if !cfg.public_repo => p += &format!("{PRIVATE_REPO}\nIn your clone of it, run:\n"),
-        None => p += "In your clone of the repository, run:\n",
-    }
+    p += &prompt_place(cfg);
     for l in setup_lines(slug, cfg) {
         p += &format!("  {l}\n");
     }
@@ -180,6 +251,7 @@ Open a pull request (`cb submit`) only when I say."
             ),
             ("OpenVM guest cycles", "OpenVM guest cycles"),
             ("A", "a"),
+            ("Can you beat it?!", "can you beat it"),
         ] {
             let c = json!({"slug": "s", "submission_mode": "patch", "display": {"title": t}});
             let p = generated(&c, &cfg).unwrap();
@@ -233,6 +305,45 @@ Open a pull request (`cb submit`) only when I say."
                 .iter()
                 .any(|l| l.contains("Ryun1")));
         }
+    }
+
+    /// One public-repository check decides the prompt, the page's and the brief's sentence:
+    /// a `repo` that is not `owner/name` is named nowhere, as a private one.
+    #[test]
+    fn where_to_run_names_the_repository_only_when_public_and_valid() {
+        let mut cfg = cfg();
+        for who in [Audience::Page, Audience::Brief] {
+            let w = where_to_run(&cfg, who);
+            assert!(w.ends_with("In a clone of your fork (`gh repo fork Ryun1/cardano-pq-challenges --clone`, then `cd cardano-pq-challenges`), run:"), "{w}");
+            assert!(w.starts_with("Change `yourlogin-short-name` to "), "{w}");
+        }
+        assert!(where_to_run(&cfg, Audience::Page).contains("your GitHub login"));
+        assert!(where_to_run(&cfg, Audience::Brief).contains("the participant's GitHub login"));
+        cfg.join = Some("scripts/join.sh".into());
+        assert!(branch_note(&cfg, Audience::Page).is_none());
+        assert!(where_to_run(&cfg, Audience::Page).starts_with("In a clone of your fork"));
+        cfg.repo = Some("not a repo/x y".into());
+        for text in [
+            where_to_run(&cfg, Audience::Page),
+            where_to_run(&cfg, Audience::Brief),
+            generated(&lms(), &cfg).unwrap(),
+        ] {
+            assert!(
+                !text.contains("not a repo") && !text.contains("gh repo fork"),
+                "{text}"
+            );
+            assert!(
+                text.contains("In your clone of the repository, run:"),
+                "{text}"
+            );
+        }
+        cfg.repo = Some("Ryun1/cardano-pq-challenges".into());
+        cfg.public_repo = false;
+        assert_eq!(
+            where_to_run(&cfg, Audience::Page),
+            format!("{PRIVATE_REPO} In your clone of it, run:")
+        );
+        assert!(next_attempt("s").contains("`cb submit s --id <login>-<new-name> --summary \"…\"`"));
     }
 
     #[test]
@@ -303,6 +414,9 @@ Open a pull request (`cb submit`) only when I say."
                         !(shell.ends_with("zsh")
                             && std::env::var("CB_REQUIRE_ZSH").as_deref() == Ok("1")),
                         "CB_REQUIRE_ZSH=1 but {shell} is not installed"
+                    );
+                    println!(
+                        "by_hand_parses_in_bash_and_zsh: {shell} not found; that part was skipped"
                     );
                     continue;
                 }

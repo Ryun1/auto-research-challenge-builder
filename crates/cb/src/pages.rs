@@ -700,6 +700,10 @@ pub fn challenge(
         entry["patches"] = Value::Array(items);
     }
     entry["patch_mode"] = spec.patch_mode().is_some().into();
+    // Whether `RULES.md` is a file (not a link): the Enter section links it only then.
+    entry["rules_file"] = std::fs::symlink_metadata(dir.join("RULES.md"))
+        .is_ok_and(|m| m.is_file())
+        .into();
     entry["display"] = data::display(&entry["context"], slug, title_of(&entry));
     entry["cost"] = data::cost(&entry["context"], record);
     entry["budget"] = data::budget(&entry["context"], baseline, current_record(&results));

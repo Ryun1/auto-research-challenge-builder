@@ -648,6 +648,7 @@ pub(crate) fn pq_repo() -> PathBuf {
         ("PROMPT.md", PROMPT),
         ("SUBMITTING.md", SUBMITTING),
         ("THREAT_MODEL.md", THREAT_MODEL),
+        ("RULES.md", "# Rules\n\nIds, limits and conduct.\n"),
     ] {
         write(&ch.join(name), text);
     }

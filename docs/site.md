@@ -134,6 +134,8 @@ and added to each challenge:
 
 - `patch_mode`: whether submissions are patch files (`false` in place and for a
   research challenge).
+- `rules_file`: whether `challenges/<slug>/RULES.md` is a file (not a link);
+  absent for a research challenge.
 - `display`: the display fields of `context.toml` that are set (`name`,
   `title`, `headline`, `params`, `plain`, `diagram`, `diagram_title`,
   `diagram_caption`, `rules`; see "`context.toml`"). `name` falls back to the
@@ -538,10 +540,20 @@ Patch mode (`pages/prompt.rs`, `pages/challenge.rs`). In order:
    with `gh repo fork <repo> --clone` and `cd <name>` for a public repository),
    then the commands in a `pre.code` (`#byhand-<slug>`) with its Copy button,
    then a sentence on `work/<slug>/`, `cb score` and `cb submit` (which also
-   takes `--model "…"` and `--harness "…"`).
-3. "The rules, briefly": `context.toml`'s `rules` as a list, when it has any.
-4. Links: How it works, and `challenges/<slug>/RULES.md` on GitHub (public
-   repository only; `cb` does not check that the file exists).
+   takes `--model "…"` and `--harness "…"`), and how to make another attempt
+   later (`cb submit <slug> --id <login>-<new-name> --summary "…"`, a new
+   branch from main).
+3. "The rules, briefly": `context.toml`'s `rules` as a list; without any, the
+   limits a submission must stay within (`#limits`, as before).
+4. Links: How it works, and `challenges/<slug>/RULES.md` on GitHub when the
+   repository is public and `cb feed` found that file (a file, not a link:
+   `rules_file` in `challenges.json`).
+
+Whether the repository is named is decided in one place, `prompt::where_to_run`
+and the prompt's lines it shares a check with: only a `public_repo` whose
+`repo` is a valid `owner/name` gets the fork and `cd` commands; a private one
+gets the private-repository sentence; any other, "your clone of the
+repository".
 
 The generated prompt is `context.toml`'s `agent_prompt` when set, else:
 
@@ -560,7 +572,7 @@ Open a pull request (`cb submit`) only when I say.
 ```
 
 The display title's first letter is lower-cased unless its first word has
-another capital ("LMS", "OpenVM"), and a full stop at its end is dropped.
+another capital ("LMS", "OpenVM"), and a `.`, `?` or `!` at its end is dropped.
 Without `join` the `<join> <slug>` line becomes the `setup` lines and
 `cb work <slug>`. For a private repository the "In a new folder" line and the
 fork and `cd` lines become the private-repository sentence and "In your clone
@@ -582,7 +594,7 @@ participant to change the placeholder to their login and a short name.
 Every line pastes into bash and into an interactive zsh as it is: nothing a
 Copy button copies of the commands holds a `#`, a `<` or a `>`. Tests run the
 block through `bash -n` and `zsh -n` (where zsh is not installed that half is
-skipped, unless `CB_REQUIRE_ZSH=1`, as CI sets), and parse every `cb` line
+skipped, saying so, unless `CB_REQUIRE_ZSH=1`, as CI sets), and parse every `cb` line
 against the CLI's own definition.
 
 In place, the Enter box is as it was: the lead (the editable paths), the steps
@@ -974,7 +986,8 @@ A challenge brief holds:
   then what to do: read `AGENT.md` and `PROMPT.md`, edit only in
   `work/<slug>/`, judge every attempt with `cb score <slug>` and report it, run
   `cb submit <slug> --summary "…"` only when the participant says (with true
-  `--model` and `--harness` values only), and how to build on a landed
+  `--model` and `--harness` values only), how to make another attempt later
+  (`--id <login>-<new-name>`), and how to build on a landed
   submission (`cb work <slug> --from <id> --force`). In place and research:
   the steps from `SUBMITTING.md`;
 - the limits: editable paths, patch file and tree sizes, the id format, and

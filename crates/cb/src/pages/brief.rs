@@ -75,29 +75,6 @@ fn builds_on_note(slug: &str) -> String {
     )
 }
 
-/// Patch mode: where the by-hand commands run, and (without a join script) the branch line's
-/// placeholder. Code is in backticks.
-fn where_to_run(cfg: &SiteConfig) -> String {
-    let mut s = String::new();
-    if cfg.join.is_none() {
-        s += &format!(
-            "Change `{}` to the participant's GitHub login in lower case, a hyphen and a short name for this attempt: `cb submit` sends from that branch. ",
-            super::prompt::BRANCH_PLACEHOLDER
-        );
-    }
-    s += &match cfg.repo.as_deref().filter(|_| cfg.public_repo) {
-        Some(repo) => {
-            let name = repo.split_once('/').map_or(repo, |(_, n)| n);
-            format!(
-                "In a clone of your fork (`gh repo fork {repo} --clone`, then `cd {name}`), run:"
-            )
-        }
-        None if !cfg.public_repo => format!("{PRIVATE_REPO} In your clone of it, run:"),
-        None => "In your clone of the repository, run:".into(),
-    };
-    s
-}
-
 /// `Record: <value> by <login> (patch id `<id>`)`, with `(see the page)` for a login or id
 /// that does not pass its check. The id is participant-chosen, so it is printed as code and
 /// introduced as an identifier, never as words of a sentence. In-place records have no id.
@@ -242,13 +219,17 @@ pub(crate) fn challenge_brief(c: &Value, cfg: &SiteConfig, base_url: &str) -> St
     if c["state"] == "closed" {
         b += "This challenge is closed to new submissions.\n";
     } else if let Some(lines) = &commands {
-        b += &format!("{}\n\n```sh\n", where_to_run(cfg));
+        b += &format!(
+            "{}\n\n```sh\n",
+            super::prompt::where_to_run(cfg, super::prompt::Audience::Brief)
+        );
         for l in lines {
             b += &format!("{l}\n");
         }
         b += "```\n\n";
         b += &format!(
-            "Read `AGENT.md` at the root of the repository and `challenges/{slug}/PROMPT.md` (under Prompt below); their rules are required. Edit only in `work/{slug}/`. Judge every attempt with `cb score {slug}` and tell the participant the result; it writes `score.json`. Run `cb submit {slug} --summary \"what you changed\"` only when the participant says so: it scores the work again, commits the patch and opens the pull request. Give it `--model \"…\"` and `--harness \"…\"` only with true values (the model you are and the tool you run in): they are published.\n\n{}\n",
+            "Read `AGENT.md` at the root of the repository and `challenges/{slug}/PROMPT.md` (under Prompt below); their rules are required. Edit only in `work/{slug}/`. Judge every attempt with `cb score {slug}` and tell the participant the result; it writes `score.json`. Run `cb submit {slug} --summary \"what you changed\"` only when the participant says so: it scores the work again, commits the patch and opens the pull request. Give it `--model \"…\"` and `--harness \"…\"` only with true values (the model you are and the tool you run in): they are published. {}\n\n{}\n",
+            super::prompt::next_attempt(slug),
             builds_on_note(slug)
         );
     } else if !steps.is_empty() {
@@ -494,11 +475,19 @@ mod tests {
             "{p}"
         );
         assert!(
-            where_to_run(&public).contains("`gh repo fork Ryun1/cardano-pq-challenges --clone`")
+            crate::pages::prompt::where_to_run(&public, crate::pages::prompt::Audience::Brief)
+                .contains("`gh repo fork Ryun1/cardano-pq-challenges --clone`")
         );
         public.public_repo = false;
         let p = crate::pages::prompt::generated(&s, &public).unwrap();
-        assert!(!p.contains("Ryun1") && !where_to_run(&public).contains("Ryun1"));
+        assert!(
+            !p.contains("Ryun1")
+                && !crate::pages::prompt::where_to_run(
+                    &public,
+                    crate::pages::prompt::Audience::Brief
+                )
+                .contains("Ryun1")
+        );
     }
 
     #[test]
@@ -511,7 +500,7 @@ mod tests {
         let b = std::fs::read_to_string(out.join("aiken-lms/agent.md")).unwrap();
         assert!(
             b.contains("cb score aiken-lms\ncb submit aiken-lms --summary \"what you changed\"\n```\n\nRead `AGENT.md`")
-                && b.contains("they are published.\n\nTo build on a landed submission, run `cb work aiken-lms --from <id> --force` after setting up")
+                && b.contains("they are published. For another attempt later, run `cb submit aiken-lms --id <login>-<new-name> --summary \"…\"`: a new id starts a new branch from main, and your edits in `work/aiken-lms/` carry over.\n\nTo build on a landed submission, run `cb work aiken-lms --from <id> --force` after setting up")
                 && b.contains("## Limits"),
             "{b}"
         );
