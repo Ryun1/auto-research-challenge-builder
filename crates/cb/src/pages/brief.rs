@@ -86,14 +86,15 @@ pub(crate) fn enter_commands(c: &Value, cfg: &SiteConfig) -> Vec<String> {
     out
 }
 
-/// `Record: <value> by <login> (<id>)`, with `(see the page)` for a login or id that does not
-/// pass its check. In-place records have no id.
+/// `Record: <value> by <login> (patch id `<id>`)`, with `(see the page)` for a login or id
+/// that does not pass its check. The id is participant-chosen, so it is printed as code and
+/// introduced as an identifier, never as words of a sentence. In-place records have no id.
 fn record_line(c: &Value) -> Option<String> {
     let r = &c["record"];
     let v = r["value"].as_f64()?;
     let by = login(&r["by"]).unwrap_or(SEE_PAGE);
     let id = match submission_id(&r["submission"]) {
-        Some(id) => format!(" ({id})"),
+        Some(id) => format!(" (patch id `{id}`)"),
         None if c["submission_mode"] == "patch" => format!(" {SEE_PAGE}"),
         None => String::new(),
     };
@@ -364,7 +365,7 @@ mod tests {
         // Its login and id pass their patterns: they are printed, and nothing else of it is.
         let (b, site) = briefs_with_holder("brief-hostile-holder", "mallory-xss", "mallory");
         assert!(
-            b.contains("Record: 2.0000 by mallory (mallory-xss)\n"),
+            b.contains("Record: 2.0000 by mallory (patch id `mallory-xss`)\n"),
             "{b}"
         );
         // A login and an id that would place a sentence in the brief are not printed.

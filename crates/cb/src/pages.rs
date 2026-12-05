@@ -753,21 +753,31 @@ pub(crate) fn write_diffs(out: &Path, patches: &[(String, String)]) -> Result<()
     Ok(())
 }
 
-/// `--base-url` as the site uses it: an `http://` or `https://` URL with a host, no
-/// whitespace, control characters, query or fragment, and none of `"` `<` `>` `\\` `` ` ``;
-/// trailing slashes dropped. It is printed into the agent briefs (and `404.html`), so a value
-/// that could end a URL early or start a new line is refused, not cleaned.
+/// `--base-url` as the site uses it, trailing slashes dropped. Refused: anything not starting
+/// `http://` or `https://`; an empty authority (the part before the first `/` after the
+/// scheme); credentials (`@` in the authority); whitespace; control characters and every
+/// other `patch::is_invisible` character (bidi, zero-width, line separators); `?` and `#`
+/// (query, fragment); and `"` `<` `>` `\\` `` ` ``. It is printed into the agent briefs (and
+/// `404.html`), so a value that could end a URL early, start a new line or reorder text is
+/// refused, not cleaned.
 pub(crate) fn base_url(raw: &str) -> Result<String, String> {
-    let ok = ["http://", "https://"].iter().any(|scheme| {
-        raw.strip_prefix(scheme)
-            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
-    }) && !raw.chars().any(|c| {
-        c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '"' | '<' | '>' | '\\' | '`')
-    });
+    let authority_ok = |rest: &str| {
+        let authority = rest.split('/').next().unwrap_or("");
+        !authority.is_empty() && !authority.contains('@')
+    };
+    let ok = ["http://", "https://"]
+        .iter()
+        .any(|scheme| raw.strip_prefix(scheme).is_some_and(authority_ok))
+        && !raw.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || crate::patch::is_invisible(c)
+                || matches!(c, '?' | '#' | '"' | '<' | '>' | '\\' | '`')
+        });
     if !ok {
         return Err(format!(
-            "--base-url {raw:?}: an http:// or https:// URL with a host and no query, fragment, \
-             whitespace, control characters or any of \" < > \\ `"
+            "--base-url {raw:?}: an http:// or https:// URL with a host, and no credentials, \
+             query, fragment, whitespace, invisible or control characters, or any of \" < > \\ `"
         ));
     }
     Ok(raw.trim_end_matches('/').to_string())
@@ -797,7 +807,12 @@ fn add_page_fields(c: &mut Value, root: &Path) {
     let safe = page_safe(&slug);
     c["page"] = json!(safe.then(|| format!("{slug}/index.html")));
     c["agent"] = json!(safe.then(|| format!("{slug}/agent.md")));
-    c["threat_model"] = data::threat_model(&root.join(&slug));
+    // Read from a path built from the slug only once the slug has passed `page_safe`.
+    c["threat_model"] = if safe {
+        data::threat_model(&root.join(&slug))
+    } else {
+        json!([])
+    };
     if !safe {
         for k in ["attempts", "patches"] {
             if let Some(rows) = c[k].as_array_mut() {
@@ -1401,7 +1416,7 @@ mod tests {
         .unwrap();
         let b = std::fs::read_to_string(out.join("aiken-lms/agent.md")).unwrap();
         assert!(
-            b.contains("Record: 1.3418 by alice (alice-unrolled)"),
+            b.contains("Record: 1.3418 by alice (patch id `alice-unrolled`)"),
             "{b}"
         );
         assert!(b.contains("≥ 1.3553"), "{b}");
@@ -1487,6 +1502,12 @@ mod tests {
             ("https://x.io/\"><script>", None),
             ("x.io", None),
             ("", None),
+            ("https://user:pw@x.io/pq", None),
+            ("https://x.io@evil.io", None),
+            ("https://x.io/a@b", Some("https://x.io/a@b")), // `@` in the path is not credentials
+            ("https://x.io/\u{202E}gnp.exe", None),
+            ("https://x.io/\u{200B}", None),
+            ("https://x.io/\u{2028}", None),
         ] {
             assert_eq!(base_url(raw).ok().as_deref(), ok, "{raw:?}");
         }
