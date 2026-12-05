@@ -46,6 +46,50 @@ const SHOWN_CHARS: usize = 200;
 /// magnitude needs more bytes, or Data with a longer CBOR becomes a digest.
 pub const MAX_RESULT_BYTES: usize = 4096;
 
+/// The error codes of genuine evaluation failures: what the program did
+/// fails on the node too. A harness that expects "an error" accepts these
+/// and only these. Not in the list, so never accepted as an expected error:
+/// "out-of-budget" (a budget overrun), "evaluator-panic" (the crate failed,
+/// not the program), "evaluation-error" (an error kind this list does not
+/// know), and the machine's own internal states "never-done" and
+/// "invalid-step-kind".
+pub const EVALUATION_ERROR_CODES: &[&str] = &[
+    "open-term",
+    "error-term",
+    "force-non-delay",
+    "apply-non-function",
+    "case-non-constr",
+    "missing-case-branch",
+    "type-mismatch",
+    "empty-list",
+    "builtin-term-argument",
+    "builtin-force-expected",
+    "not-a-constant",
+    "integer-to-bytestring",
+    "replicate-byte",
+    "utf8",
+    "bytestring-out-of-bounds",
+    "cons-not-a-byte",
+    "divide-by-zero",
+    "expmod-no-inverse",
+    "ed25519-key-length",
+    "ed25519-signature-length",
+    "data-shape",
+    "overflow",
+    "value-builtin",
+    "builtin-not-available",
+    "value-not-available",
+    "outside-natural-bounds",
+    "outside-byte-bounds",
+    "read-bit-out-of-bounds",
+    "write-bits-out-of-bounds",
+    "empty-bytestring",
+    "bls",
+    "hash-to-curve-dst",
+    "msm-scalar",
+    "secp256k1",
+];
+
 /// What an evaluation produced.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
@@ -67,10 +111,13 @@ pub enum Outcome {
     /// Any other result, rendered (at most 200 printable ASCII characters).
     /// Derived from the submitted program: untrusted text.
     Other(String),
-    /// The evaluation failed. `message` is fixed text chosen by the kind of
-    /// error ("<code>: <text>", sometimes with a small number); it carries
-    /// nothing from the program.
+    /// The evaluation failed. `code` names the kind of failure (see
+    /// [`EVALUATION_ERROR_CODES`]; also "out-of-budget", "evaluator-panic"
+    /// and the catch-all "evaluation-error"). `message` is fixed text chosen
+    /// by the kind of error ("<code>: <text>", sometimes with a small
+    /// number); it carries nothing from the program.
     Error {
+        code: &'static str,
         message: String,
         budget_exceeded: bool,
     },
@@ -174,6 +221,7 @@ pub fn evaluate_cases_watched(
             // The panic's own text can quote the program: it is not kept.
             let e = one.unwrap_or_else(|_| Evaluation {
                 outcome: Outcome::Error {
+                    code: "evaluator-panic",
                     message: "evaluator-panic: the evaluator panicked".into(),
                     budget_exceeded: false,
                 },
@@ -209,12 +257,18 @@ fn run(p: Program<DeBruijn>, protocol: u16, params: &[i64], cap: ExUnits) -> Eva
     let p: Program<NamedDeBruijn> = p.into();
     let r = p.eval_as_with_protocol(&Language::PlutusV3, protocol, params, Some(&budget));
     let cost = r.cost();
+    // Converting a successful result is separate from evaluating: a failure
+    // while converting or rendering it can never turn it into an error.
     let outcome = match &r.result {
-        Ok(t) => outcome_of(t),
-        Err(e) => Outcome::Error {
-            message: error_message(e),
-            budget_exceeded: matches!(e, MachineError::OutOfExError(_)),
-        },
+        Ok(t) => converted(t, outcome_of),
+        Err(e) => {
+            let (code, message) = error_message(e);
+            Outcome::Error {
+                code,
+                message,
+                budget_exceeded: matches!(e, MachineError::OutOfExError(_)),
+            }
+        }
     };
     Evaluation {
         outcome,
@@ -223,6 +277,20 @@ fn run(p: Program<DeBruijn>, protocol: u16, params: &[i64], cap: ExUnits) -> Eva
             mem: cost.mem,
         },
     }
+}
+
+/// `convert(t)` for a successful result; if it panics, still a success:
+/// `(con <type> <not printable>)` for a constant, `<not printable>` otherwise.
+fn converted(
+    t: &Term<NamedDeBruijn>,
+    convert: impl FnOnce(&Term<NamedDeBruijn>) -> Outcome,
+) -> Outcome {
+    panic::catch_unwind(AssertUnwindSafe(|| convert(t))).unwrap_or_else(|_| {
+        Outcome::Other(match t {
+            Term::Constant(c) => format!("(con {} <not printable>)", type_name(c)),
+            _ => "<not printable>".into(),
+        })
+    })
 }
 
 fn outcome_of(t: &Term<NamedDeBruijn>) -> Outcome {
@@ -237,6 +305,7 @@ fn outcome_of(t: &Term<NamedDeBruijn>) -> Outcome {
             _ => Outcome::Other(render(t)),
         },
         Term::Error => Outcome::Error {
+            code: "error-term",
             message: "error-term: the program evaluated (error)".into(),
             budget_exceeded: false,
         },
@@ -312,11 +381,17 @@ fn data_outcome(d: &PlutusData) -> Outcome {
 /// Fixed text for an evaluator error, by kind. Never formats the error or
 /// anything it carries (the crate's `Display` formats whole values and
 /// bytestrings); a kind this list does not know is "evaluation-error".
-fn error_message(e: &MachineError) -> String {
+/// The code and fixed message of an evaluation error: "<code>: <text>".
+fn error_message(e: &MachineError) -> (&'static str, String) {
     use MachineError as E;
     let fixed = match e {
         E::OutOfExError(_) => "out-of-budget: execution went over the budget",
-        E::InvalidStepKind(n) => return format!("invalid-step-kind: step kind {n}"),
+        E::InvalidStepKind(n) => {
+            return (
+                "invalid-step-kind",
+                format!("invalid-step-kind: step kind {n}"),
+            )
+        }
         E::OpenTermEvaluated(_) => "open-term: a free variable was evaluated",
         E::EvaluationFailure => "error-term: the program evaluated (error)",
         E::NonPolymorphicInstantiation(_) => "force-non-delay: forced a value that is not delayed",
@@ -354,10 +429,16 @@ fn error_message(e: &MachineError) -> String {
         E::DivideByZero(..) => "divide-by-zero: division by zero",
         E::ExpModIntegerNoInverse(..) => "expmod-no-inverse: expModInteger found no inverse",
         E::UnexpectedEd25519PublicKeyLength(n) => {
-            return format!("ed25519-key-length: a public key of {n} bytes")
+            return (
+                "ed25519-key-length",
+                format!("ed25519-key-length: a public key of {n} bytes"),
+            )
         }
         E::UnexpectedEd25519SignatureLength(n) => {
-            return format!("ed25519-signature-length: a signature of {n} bytes")
+            return (
+                "ed25519-signature-length",
+                format!("ed25519-signature-length: a signature of {n} bytes"),
+            )
         }
         E::DeserialisationError(..) => "data-shape: an unData builtin got another kind of Data",
         E::OverflowError => "overflow: a builtin overflowed",
@@ -376,7 +457,8 @@ fn error_message(e: &MachineError) -> String {
         #[allow(unreachable_patterns)]
         _ => "evaluation-error: evaluation failed",
     };
-    fixed.to_string()
+    let code = fixed.split(':').next().unwrap_or("evaluation-error");
+    (code, fixed.to_string())
 }
 
 /// The start of `t` as `to_pretty` writes it on one line, at most
@@ -459,17 +541,21 @@ fn render(t: &Term<NamedDeBruijn>) -> String {
 /// bound it passed, e.g. `(con (list data) <over 4096 bytes>)`.
 fn render_constant(c: &Constant) -> String {
     match constant_too_large(c, MAX_RESULT_BYTES, PORTABLE_DATA_DEPTH) {
-        // The crate's printer panics on this one ("cannot represent").
-        None if matches!(c, Constant::Bls12_381MlResult(_)) => {
-            "(con bls12_381_mlresult ...)".into()
-        }
-        None => format!("(con {})", one_line(&c.to_pretty())),
+        None => printed(c, |c| format!("(con {})", one_line(&c.to_pretty()))),
+        Some(TooLarge::NotPrintable) => format!("(con {} <not printable>)", type_name(c)),
         Some(TooLarge::Bytes) => format!("(con {} <over {MAX_RESULT_BYTES} bytes>)", type_name(c)),
         Some(TooLarge::Deep) => format!(
             "(con {} <over {PORTABLE_DATA_DEPTH} levels deep>)",
             type_name(c)
         ),
     }
+}
+
+/// `print(c)` — a call into the crate's printer — or, if it panics,
+/// `(con <type> <not printable>)`.
+fn printed(c: &Constant, print: impl FnOnce(&Constant) -> String) -> String {
+    panic::catch_unwind(AssertUnwindSafe(|| print(c)))
+        .unwrap_or_else(|_| format!("(con {} <not printable>)", type_name(c)))
 }
 
 /// `s` with every run of whitespace (space, tab, CR, LF) outside string
@@ -532,6 +618,9 @@ fn type_name(c: &Constant) -> String {
 enum TooLarge {
     Bytes,
     Deep,
+    /// Holds a BLS12-381 Miller-loop result, which the printer cannot show
+    /// (it panics).
+    NotPrintable,
 }
 
 /// Whether `c` is too large to hand the crate's printer: its counted size
@@ -565,9 +654,8 @@ fn constant_too_large(c: &Constant, max: usize, max_depth: usize) -> Option<TooL
                 Constant::ProtoList(_, items) => (0, items.len()),
                 Constant::ProtoPair(..) => (0, 2),
                 Constant::Data(_) => (0, 1),
-                Constant::Bls12_381G1Element(_)
-                | Constant::Bls12_381G2Element(_)
-                | Constant::Bls12_381MlResult(_) => (576, 0),
+                Constant::Bls12_381MlResult(_) => return Some(TooLarge::NotPrintable),
+                Constant::Bls12_381G1Element(_) | Constant::Bls12_381G2Element(_) => (576, 0),
                 Constant::Value(v) => (v.total_size().saturating_mul(80), 0),
                 Constant::Unit | Constant::Bool(_) => (0, 0),
             },
@@ -643,9 +731,10 @@ pub fn outcome_json(o: &Outcome) -> serde_json::Value {
         }
         Outcome::Other(s) => json!({ "term": s }),
         Outcome::Error {
+            code,
             message,
             budget_exceeded,
-        } => json!({ "error": message, "budget_exceeded": budget_exceeded }),
+        } => json!({ "error": message, "code": code, "budget_exceeded": budget_exceeded }),
     }
 }
 
@@ -1078,6 +1167,7 @@ mod tests {
         assert_eq!(
             e.outcome,
             Outcome::Error {
+                code: "apply-non-function",
                 message: "apply-non-function: applied an argument to a non-function".into(),
                 budget_exceeded: false
             }
@@ -1102,6 +1192,7 @@ mod tests {
         assert_eq!(
             e.outcome,
             Outcome::Error {
+                code: "bytestring-out-of-bounds",
                 message: "bytestring-out-of-bounds: an index outside the bytestring".into(),
                 budget_exceeded: false
             }
@@ -1378,7 +1469,127 @@ mod tests {
         assert_eq!(one_line("a \n\t b\r\n"), "a b");
         // The printer cannot show an ML result: fixed text, no panic.
         let ml = Constant::Bls12_381MlResult(Box::default());
-        assert_eq!(render_constant(&ml), "(con bls12_381_mlresult ...)");
+        assert_eq!(
+            render_constant(&ml),
+            "(con bls12_381_mlresult <not printable>)"
+        );
+    }
+
+    /// `[mkCons (millerLoop (G1 hash) (G2 hash)) (con (list bls12_381_mlresult) [])]`:
+    /// evaluates successfully on mainnet; the crate's printer cannot show the
+    /// result (Task 7 review, Important 2).
+    fn ml_result_list() -> Program<DeBruijn> {
+        let src = "(program 1.1.0 (lam l [[(force (builtin mkCons)) \
+            [[(builtin bls12_381_millerLoop) \
+              [[(builtin bls12_381_G1_hashToGroup) (con bytestring #00)] (con bytestring #01)]] \
+              [[(builtin bls12_381_G2_hashToGroup) (con bytestring #00)] (con bytestring #01)]]] l]))";
+        let f = uplc::parser::program(src).unwrap().to_debruijn().unwrap();
+        let empty = Term::Constant(Rc::new(Constant::ProtoList(
+            uplc::ast::Type::Bls12_381MlResult,
+            vec![],
+        )));
+        Program {
+            version: (1, 1, 0),
+            term: Term::Apply {
+                function: Rc::new(f.term),
+                argument: Rc::new(empty),
+            },
+        }
+    }
+
+    #[test] // Task 7 review, Important 2
+    fn a_result_the_printer_cannot_show_is_a_success_never_an_error() {
+        let c = mainnet().unwrap();
+        // The kit refuses the program at read time: no BLS type may appear
+        // in a constant, even an empty list's.
+        let flat = ml_result_list().to_flat().unwrap();
+        let refused = crate::program::read_program(hex::encode(flat).as_bytes(), &c).unwrap_err();
+        assert_eq!(refused.code, "decode");
+        // Evaluated anyway (in memory, as `run` does for every case), it
+        // succeeds; the crate's printer would panic on the result.
+        let e = super::run(
+            ml_result_list(),
+            c.protocol_major,
+            &c.plutus_v3,
+            c.eval_cap(),
+        );
+        assert_eq!(
+            e.outcome,
+            Outcome::Other("(con (list bls12_381_mlresult) <not printable>)".into())
+        );
+        // An ML result inside a pair: fixed text, no printer.
+        let pair = Constant::ProtoPair(
+            uplc::ast::Type::Integer,
+            uplc::ast::Type::Bls12_381MlResult,
+            Rc::new(Constant::Integer(1.into())),
+            Rc::new(Constant::Bls12_381MlResult(Box::default())),
+        );
+        assert_eq!(
+            render_constant(&pair),
+            "(con (pair integer bls12_381_mlresult) <not printable>)"
+        );
+        // Any other printer panic degrades to the same text.
+        assert_eq!(
+            printed(&Constant::Integer(1.into()), |_| panic!("printer")),
+            "(con integer <not printable>)"
+        );
+        // A panic while converting a successful result is a success too.
+        assert_eq!(
+            converted(&Term::Constant(Rc::new(Constant::Unit)), |_| panic!(
+                "convert"
+            )),
+            Outcome::Other("(con unit <not printable>)".into())
+        );
+        assert_eq!(
+            converted(&Term::Error, |_| panic!("convert")),
+            Outcome::Other("<not printable>".into())
+        );
+    }
+
+    #[test] // Task 7 review, Important 2
+    fn an_evaluator_panic_keeps_its_own_code() {
+        let c = mainnet().unwrap();
+        // sliceByteString with a start of 2^64 panics inside the crate
+        // (measured in release and debug); the node returns an empty bytestring.
+        let src =
+            "(program 1.1.0 [[[(builtin sliceByteString) (con integer 18446744073709551616)] \
+                   (con integer 1)] (con bytestring #0000)])";
+        let p = uplc::parser::program(src).unwrap().to_debruijn().unwrap();
+        let p = script(&hex::encode(p.to_flat().unwrap()));
+        let e = evaluate(&p, &[], &c, c.eval_cap()).unwrap();
+        assert_eq!(
+            e.outcome,
+            Outcome::Error {
+                code: "evaluator-panic",
+                message: "evaluator-panic: the evaluator panicked".into(),
+                budget_exceeded: false
+            }
+        );
+        assert!(!EVALUATION_ERROR_CODES.contains(&"evaluator-panic"));
+    }
+
+    #[test]
+    fn every_error_code_is_the_start_of_its_message() {
+        for src in [
+            "(program 1.1.0 (error))",
+            "(program 1.1.0 [(builtin unIData) (con data (B #00))])",
+            "(program 1.1.0 [[(builtin divideInteger) (con integer 1)] (con integer 0)])",
+        ] {
+            let Outcome::Error { code, message, .. } = eval_src(src).outcome else {
+                panic!("{src}")
+            };
+            assert!(message.starts_with(&format!("{code}: ")), "{message}");
+            assert!(EVALUATION_ERROR_CODES.contains(&code), "{code}");
+        }
+        for code in [
+            "out-of-budget",
+            "evaluator-panic",
+            "evaluation-error",
+            "never-done",
+            "invalid-step-kind",
+        ] {
+            assert!(!EVALUATION_ERROR_CODES.contains(&code), "{code}");
+        }
     }
 
     /// The longest run of decimal digits in `s`.

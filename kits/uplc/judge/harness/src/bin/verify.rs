@@ -4,13 +4,16 @@
 //! Prints exactly one JSON object on one line, on every path:
 //! - exit 0: `{"ok": true, "detail": "38 cases passed: …", "cases": 38}`;
 //! - exit 1, the candidate failed: `{"ok": false, "detail": "<class>[i]: …", "cases": n}`,
-//!   `{"ok": false, "detail": "program refused (<code>): <detail>"}`, or
-//!   `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`;
+//!   `{"ok": false, "detail": "program refused (<code>): <detail>"}`,
+//!   `{"ok": false, "detail": "cannot read candidate/program.flat.hex"}` (missing
+//!   or unreadable), or `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`;
 //! - exit 2, not the candidate's fault: `{"ok": false, "infra": true, "detail": "…"}`
-//!   (no or a bad `CB_SEED`, a missing file, a cost-model error, a case
-//!   argument past a node limit, a judge fault).
+//!   (no or a bad `CB_SEED`, a cost-model error, a case argument past a
+//!   node limit, a time limit before the first case, a judge fault).
 
-use harness::{iface, label, quiet_panics, read_program_file, seed_from_env, FileError, CANDIDATE};
+use harness::{
+    iface, labels, quiet_panics, read_program_file, seed_from_env, FileError, CANDIDATE,
+};
 use serde_json::{json, Value};
 use std::panic::{self, AssertUnwindSafe};
 use uplc_kit::costs;
@@ -34,22 +37,30 @@ fn run() -> (u8, Value) {
     };
     let hex = match read_program_file(CANDIDATE) {
         Ok(h) => h,
-        Err(FileError::Unreadable(e)) => return infra(e),
+        // A missing or unreadable candidate is the candidate's failure; the
+        // OS error text is not published.
+        Err(FileError::Unreadable(_)) => {
+            let detail = format!("cannot read {CANDIDATE}");
+            return (1, json!({"ok": false, "detail": detail}));
+        }
         Err(FileError::TooLarge(r)) => {
             let detail = format!("program refused ({}): {}", r.code, r.detail);
             return (1, json!({"ok": false, "detail": detail}));
         }
     };
     let cases = iface::verify_cases(seed);
-    let labels: Vec<String> = (0..cases.len()).map(|i| label(&cases, i)).collect();
+    let labels = labels(&cases);
     let progress = Progress::new();
-    let limits = watchdog::limits_for_this_build(watchdog::LIMITS);
+    let limits = watchdog::limits_for_this_build(iface::TIME_LIMITS.for_cases(cases.len()));
     let watched = watchdog::watch(progress.clone(), limits, move |trip| {
-        let detail = match trip.case.and_then(|i| labels.get(i)) {
-            Some(l) => format!("time limit exceeded at {l}"),
-            None => "time limit exceeded before the first case".into(),
-        };
-        (1, json!({"ok": false, "detail": detail}))
+        match trip.case.and_then(|i| labels.get(i)) {
+            Some(l) => (
+                1,
+                json!({"ok": false, "detail": format!("time limit exceeded at {l}")}),
+            ),
+            // No case had begun: not the candidate's doing.
+            None => infra("time limit exceeded before the first case"),
+        }
     });
     if let Err(e) = watched {
         return infra(e);

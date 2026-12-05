@@ -4,14 +4,15 @@
 //!
 //! Prints exactly one JSON object on one line, on every path:
 //! - exit 0: `{"metrics": {…}, "n": n, "reference": {…}}` (see `harness::bench`);
-//! - exit 1, the candidate's fault: `{"error": "…"}` (refused, a wrong
+//! - exit 1, the candidate's fault: `{"error": "…"}` (refused, missing or
+//!   unreadable — `"cannot read candidate/program.flat.hex"` —, a wrong
 //!   workload result, or `"time limit exceeded at workload[i]"`);
 //! - exit 2, not the candidate's fault: `{"error": "…", "infra": true}` (no or
-//!   a bad `CB_SEED`, a missing file, a cost-model error, the reference
+//!   a bad `CB_SEED`, a cost-model error, the reference missing,
 //!   refused, wrong or past a time limit, a judge fault).
 
 use harness::{
-    bench_watched, iface, label, quiet_panics, read_program_file, seed_from_env, Failure,
+    bench_watched, iface, labels, quiet_panics, read_program_file, seed_from_env, Failure,
     FileError, CANDIDATE, REFERENCE,
 };
 use serde_json::{json, Value};
@@ -34,7 +35,11 @@ fn run() -> (u8, Value) {
     };
     let candidate = match read_program_file(CANDIDATE) {
         Ok(h) => h,
-        Err(FileError::Unreadable(e)) => return infra(e),
+        // A missing or unreadable candidate is the candidate's failure; the
+        // OS error text is not published.
+        Err(FileError::Unreadable(_)) => {
+            return (1, json!({"error": format!("cannot read {CANDIDATE}")}))
+        }
         Err(FileError::TooLarge(r)) => {
             let error = format!("program refused ({}): {}", r.code, r.detail);
             return (1, json!({"error": error}));
@@ -47,10 +52,11 @@ fn run() -> (u8, Value) {
     };
     let workload = iface::workload(seed);
     let n = workload.len();
-    let labels: Vec<String> = (0..n).map(|i| label(&workload, i)).collect();
+    let labels = labels(&workload);
     let progress = Progress::new();
-    let limits = watchdog::limits_for_this_build(watchdog::LIMITS);
-    // The reference runs cases 0..n, then the candidate n..2n.
+    let limits = watchdog::limits_for_this_build(iface::TIME_LIMITS.for_cases(2 * n));
+    // The reference runs cases 0..n, then the candidate n..2n: the run
+    // evaluates 2n cases.
     let watched = watchdog::watch(progress.clone(), limits, move |trip| match trip.case {
         Some(i) if i >= n => match labels.get(i - n) {
             Some(l) => (1, json!({"error": format!("time limit exceeded at {l}")})),

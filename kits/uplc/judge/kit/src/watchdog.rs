@@ -20,14 +20,14 @@ use std::time::{Duration, Instant};
 /// The longest one case may run. The slowest legitimate case measured — a
 /// loop consing onto a list until the evaluation cap stops it — took 19.3 s
 /// (M-series Mac, release); CI runners are slower, so the limit is over 4×
-/// that.
+/// that. It never exceeds the run's total (`TimeLimits::for_cases`).
 pub const CASE_WALL_LIMIT: Duration = Duration::from_secs(90);
-/// The longest a whole `verify`, `bench` or `uplc-judge eval` may run. The
-/// largest honest run is 3,201 cases; the slowest case that fits a mainnet
-/// transaction (the same loop, stopped at the per-transaction limit) took
-/// 0.198 s; 4 × 3,201 × 0.198 s = 2,535 s. It stays below `cb`'s own
-/// one-hour limit on a verify or bench run, so the judge's message wins.
-pub const TOTAL_WALL_LIMIT: Duration = Duration::from_secs(2_700);
+/// The fixed part of a run's total: process start, reading, checking.
+pub const TOTAL_WALL_BASE: Duration = Duration::from_secs(60);
+/// The total grows by this much per case evaluated: 4 × 0.198 s, the
+/// slowest honest case measured (the same mkCons loop stopped at the
+/// per-transaction limit, the most an honest case can spend on mainnet).
+pub const TOTAL_WALL_PER_CASE: Duration = Duration::from_millis(800);
 /// How often the watchdog looks.
 const POLL: Duration = Duration::from_millis(20);
 
@@ -38,11 +38,35 @@ pub struct Limits {
     pub total: Duration,
 }
 
-/// The limits every judge binary uses.
-pub const LIMITS: Limits = Limits {
-    case: CASE_WALL_LIMIT,
-    total: TOTAL_WALL_LIMIT,
-};
+/// How a run's limits are set: the per-case limit, and a total of
+/// `base + n × per_case` for a run that evaluates n cases. A challenge whose
+/// honest cases are heavier sets its own in its adapter (`iface::TIME_LIMITS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeLimits {
+    pub case: Duration,
+    pub base: Duration,
+    pub per_case: Duration,
+}
+
+impl TimeLimits {
+    /// 90 s per case; 60 s + 0.8 s per case in total.
+    pub const DEFAULT: TimeLimits = TimeLimits {
+        case: CASE_WALL_LIMIT,
+        base: TOTAL_WALL_BASE,
+        per_case: TOTAL_WALL_PER_CASE,
+    };
+
+    /// The limits for a run that evaluates `n` cases: total `base + n ×
+    /// per_case` (saturating), and the per-case limit, never above the total.
+    pub fn for_cases(&self, n: usize) -> Limits {
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        let total = self.base.saturating_add(self.per_case.saturating_mul(n));
+        Limits {
+            case: self.case.min(total),
+            total,
+        }
+    }
+}
 
 /// Which case is running, as the evaluation loop reports it.
 #[derive(Debug, Default)]
@@ -209,11 +233,21 @@ mod tests {
     }
 
     #[test]
-    fn the_limits_are_ordered_and_fit_under_cbs_hour() {
-        const { assert!(CASE_WALL_LIMIT.as_secs() < TOTAL_WALL_LIMIT.as_secs()) };
-        const { assert!(TOTAL_WALL_LIMIT.as_secs() < 3_600) };
-        // 4 × 19.3 s (the slowest loop to the cap) and 4 × 3,201 × 0.198 s.
+    fn the_total_scales_with_the_cases_and_bounds_the_case_limit() {
+        // 4 × 19.3 s (the slowest loop to the cap) and 4 × 0.198 s.
         const { assert!(CASE_WALL_LIMIT.as_millis() >= 4 * 19_300) };
-        const { assert!(TOTAL_WALL_LIMIT.as_millis() >= 4 * 3_201 * 198) };
+        const { assert!(TOTAL_WALL_PER_CASE.as_millis() >= 4 * 198) };
+        let t = TimeLimits::DEFAULT;
+        let secs = |n| t.for_cases(n).total.as_secs_f64();
+        assert_eq!(secs(38), 90.4); // the toy's verify
+        assert_eq!(secs(128), 162.4); // the toy's bench: 64 cases, twice
+        assert_eq!(secs(3_201), 2_620.8); // the largest honest run
+        assert!(secs(3_201) < 3_600.0); // below cb's own hour
+        assert_eq!(t.for_cases(38).case, CASE_WALL_LIMIT);
+        // A small run's per-case limit is its total.
+        assert_eq!(t.for_cases(1).case, Duration::from_millis(60_800));
+        assert_eq!(t.for_cases(0).total, TOTAL_WALL_BASE);
+        // Saturates: u32::MAX cases × 0.8 s, never a wrap to a small limit.
+        assert!(t.for_cases(usize::MAX).total > Duration::from_secs(3_000_000_000));
     }
 }

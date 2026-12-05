@@ -329,7 +329,8 @@ fn eval(args: &[String]) -> Out {
     // Evaluation time is not bounded by the budget: a watchdog bounds it.
     let progress = watchdog::Progress::new();
     let ids: Vec<String> = cases.iter().map(|k| k.id.clone()).collect();
-    let limits = watchdog::limits_for_this_build(watchdog::LIMITS);
+    let limits =
+        watchdog::limits_for_this_build(watchdog::TimeLimits::DEFAULT.for_cases(ids.len()));
     if let Err(e) = watchdog::watch(progress.clone(), limits, move |trip| {
         let at = match trip.case.and_then(|i| ids.get(i)) {
             Some(id) => format!("time limit exceeded at case {id}"),

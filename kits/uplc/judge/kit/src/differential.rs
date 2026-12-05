@@ -1222,6 +1222,7 @@ mod tests {
         assert!(compare(&ours, &theirs(false, 1, 1, ""), cap).is_err());
         let failed = Evaluation {
             outcome: Outcome::Error {
+                code: "error-term",
                 message: "x".into(),
                 budget_exceeded: false,
             },
@@ -1251,6 +1252,7 @@ mod tests {
         assert!(compare(&failed, &theirs(true, 9, 9, "(con integer 1)"), cap).is_err());
         let over = Evaluation {
             outcome: Outcome::Error {
+                code: "out-of-budget",
                 message: "budget".into(),
                 budget_exceeded: true,
             },

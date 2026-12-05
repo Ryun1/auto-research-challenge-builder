@@ -495,7 +495,7 @@ fn evaluator_errors_are_fixed_text_through_the_binary() {
     let c = &v["cases"][0];
     assert_eq!(
         c["result"],
-        json!({"error": "bytestring-out-of-bounds: an index outside the bytestring", "budget_exceeded": false})
+        json!({"error": "bytestring-out-of-bounds: an index outside the bytestring", "code": "bytestring-out-of-bounds", "budget_exceeded": false})
     );
     assert_eq!(
         (c["cpu"].clone(), c["mem"].clone()),

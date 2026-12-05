@@ -7,6 +7,13 @@ use num_bigint::BigInt;
 use rand_chacha::ChaCha20Rng;
 use rand_core::{RngCore, SeedableRng};
 use uplc_kit::data;
+use uplc_kit::watchdog::TimeLimits;
+
+/// The wall-clock limits of `verify` and `bench`: 90 s per case, and 60 s +
+/// 0.8 s per case evaluated in total (`uplc_kit::watchdog`). A challenge
+/// whose honest cases take longer than a transaction-sized case raises
+/// `per_case` (and `case`) here.
+pub const TIME_LIMITS: TimeLimits = TimeLimits::DEFAULT;
 
 /// Mixed into the seed of the salted verify cases ("VERIFY").
 const VERIFY_SALT: u64 = 0x5645_5249_4659;

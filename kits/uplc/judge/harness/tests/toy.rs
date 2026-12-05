@@ -199,7 +199,8 @@ fn refusals_and_overruns_are_failures_with_fixed_text() {
 fn expectations_compare_kinds_and_values_never_error_text() {
     let five = Expect::Int(5.into());
     let err = |b| Outcome::Error {
-        message: "unidata: x".into(),
+        code: if b { "out-of-budget" } else { "data-shape" },
+        message: "data-shape: x".into(),
         budget_exceeded: b,
     };
     assert_eq!(check_expect(&five, &Outcome::Int(5.into())), Ok(()));
@@ -213,7 +214,29 @@ fn expectations_compare_kinds_and_values_never_error_text() {
     );
     assert_eq!(
         check_expect(&five, &err(false)),
-        Err("expected 5, got error (unidata: x)".into())
+        Err("expected 5, got error (data-shape: x)".into())
+    );
+    // Only genuine evaluation errors are expected errors: never an evaluator
+    // panic, nor a code the judge does not know.
+    let panic = Outcome::Error {
+        code: "evaluator-panic",
+        message: "evaluator-panic: the evaluator panicked".into(),
+        budget_exceeded: false,
+    };
+    assert_eq!(
+        check_expect(&Expect::Error, &panic),
+        Err("expected an error, got an evaluator panic".into())
+    );
+    assert!(check_expect(&Expect::IntOrError(1.into()), &panic).is_err());
+    assert!(check_expect(&Expect::BoolOrError(true), &panic).is_err());
+    let unknown = Outcome::Error {
+        code: "evaluation-error",
+        message: "evaluation-error: evaluation failed".into(),
+        budget_exceeded: false,
+    };
+    assert_eq!(
+        check_expect(&Expect::Error, &unknown),
+        Err("expected an error, got an error the judge does not accept (evaluation-error)".into())
     );
     assert_eq!(
         check_expect(&Expect::Error, &Outcome::Int(5.into())),
@@ -347,10 +370,21 @@ fn the_binaries_tell_the_candidates_fault_from_the_judges() {
             .starts_with("program refused ("),
         "{v}"
     );
-    // Missing files are infra.
+    // A missing candidate is the candidate's failure, with fixed text.
     let d = Dir::new("missing", None, Some(BASE));
     let (code, v) = run(VERIFY, &d, &[("CB_SEED", "1")]);
-    assert_eq!((code, &v["infra"]), (2, &Value::Bool(true)), "{v}");
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({"ok": false, "detail": "cannot read candidate/program.flat.hex"})
+    );
+    let (code, v) = run(BENCH, &d, &[("CB_SEED", "1")]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({"error": "cannot read candidate/program.flat.hex"})
+    );
+    // A missing reference is infra.
     let d = Dir::new("noref", Some(BASE), None);
     let (code, v) = run(BENCH, &d, &[("CB_SEED", "1")]);
     assert_eq!((code, &v["infra"]), (2, &Value::Bool(true)), "{v}");
@@ -399,4 +433,102 @@ fn past_a_time_limit_the_binaries_print_one_object() {
         v["error"],
         "the reference: time limit exceeded at workload[0]"
     );
+    // Hostile but correct: the right sum after a long loop. Each case is
+    // well under the per-case limit; the run's total trips, and it is the
+    // candidate's failure.
+    let d = Dir::new("slowsum", Some(&slow_but_correct(3_000)), Some(BASE));
+    let env = [("CB_SEED", "1"), ("UPLC_KIT_TEST_LIMITS_MS", "600000,400")];
+    let (code, v) = run(VERIFY, &d, &env);
+    assert_eq!(code, 1, "{v}");
+    let detail = v["detail"].as_str().unwrap();
+    assert!(detail.starts_with("time limit exceeded at "), "{v}");
+    assert_ne!(detail, "time limit exceeded at edge[0]", "{v}");
+    let (code, v) = run(BENCH, &d, &env);
+    assert_eq!(code, 1, "{v}");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("time limit exceeded at workload["),
+        "{v}"
+    );
+}
+
+/// The toy's sum, returned after a loop that conses onto a list `n` times
+/// (quadratic in the crate): slow, under every budget, and right.
+fn slow_but_correct(n: u64) -> String {
+    let src = format!(
+        "(program 1.1.0 (lam a (lam b [(lam ignored \
+         [[(builtin addInteger) [(builtin unIData) a]] [(builtin unIData) b]]) \
+         [[[(lam f [(lam x [f (lam v [[x x] v])]) (lam x [f (lam v [[x x] v])])]) \
+         (lam rec (lam n (lam acc (force [[[(force (builtin ifThenElse)) \
+         [[(builtin equalsInteger) n] (con integer 0)]] (delay acc)] \
+         (delay [[rec [[(builtin subtractInteger) n] (con integer 1)]] \
+         [[(force (builtin mkCons)) (con integer 1)] acc]])]))))] \
+         (con integer {n})] (con (list integer) [])]])))"
+    );
+    let p = uplc::parser::program(&src).unwrap().to_debruijn().unwrap();
+    hex(&p.to_flat().unwrap())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn the_slow_but_correct_program_is_correct() {
+    let v = verify(
+        slow_but_correct(50).as_bytes(),
+        &iface::verify_cases(1),
+        &mainnet().unwrap(),
+    );
+    assert_eq!(v["ok"], true, "{v}");
+}
+
+/// The toy's arguments ignored; `sliceByteString` with a start of 2^64,
+/// which panics inside the crate (the node returns an empty bytestring).
+fn evaluator_panic() -> String {
+    let src = "(program 1.1.0 (lam a (lam b [[[(builtin sliceByteString) \
+               (con integer 18446744073709551616)] (con integer 1)] (con bytestring #0000)])))";
+    let p = uplc::parser::program(src).unwrap().to_debruijn().unwrap();
+    hex(&p.to_flat().unwrap())
+}
+
+#[test] // Task 7 review, Important 2
+fn an_evaluator_panic_is_never_an_expected_error() {
+    let c = mainnet().unwrap();
+    let p = evaluator_panic();
+    let v = verify(p.as_bytes(), &iface::verify_cases(1), &c);
+    assert_eq!(
+        v["detail"], "edge[0]: expected 5, got an evaluator panic",
+        "{v}"
+    );
+    assert!(v.get("infra").is_none(), "{v}");
+    let malformed = &iface::verify_cases(1)[37..];
+    let v = verify(p.as_bytes(), malformed, &c);
+    assert_eq!(
+        v["detail"], "malformed[0]: expected an error, got an evaluator panic",
+        "{v}"
+    );
+    // Through the binary: the candidate's failure, exit 1.
+    let d = Dir::new("panic", Some(&p), Some(BASE));
+    let (code, v) = run(VERIFY, &d, &[("CB_SEED", "1")]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["detail"], "edge[0]: expected 5, got an evaluator panic");
+}
+
+#[test]
+fn labels_count_within_each_class_in_one_pass() {
+    let cases = iface::verify_cases(1);
+    let all = harness::labels(&cases);
+    assert_eq!(all.len(), 38);
+    assert_eq!((all[0].as_str(), all[4].as_str()), ("edge[0]", "edge[4]"));
+    assert_eq!(
+        (all[5].as_str(), all[36].as_str()),
+        ("salted[0]", "salted[31]")
+    );
+    assert_eq!(all[37], "malformed[0]");
+    for (i, l) in all.iter().enumerate() {
+        assert_eq!(l, &harness::label(&cases, i));
+    }
 }

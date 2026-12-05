@@ -23,7 +23,7 @@ use pallas_primitives::conway::PlutusData;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uplc_kit::costs::{Costs, ExUnits};
-use uplc_kit::eval::{evaluate_cases_watched, Evaluation, Outcome};
+use uplc_kit::eval::{evaluate_cases_watched, Evaluation, Outcome, EVALUATION_ERROR_CODES};
 use uplc_kit::program::{check_data, read_program, Checked, Fault, Refusal};
 use uplc_kit::watchdog::Progress;
 
@@ -38,12 +38,18 @@ pub const MAX_PROGRAM_FILE: u64 = 1 << 20;
 /// described by its number of digits.
 const SHOWN_DIGITS: usize = 100;
 
-/// What a case must return.
+/// What a case must return. An expected integer must be at most 4,096
+/// bytes (`uplc_kit::eval::MAX_RESULT_BYTES`): a larger result comes back
+/// as a digest and can never match.
+///
+/// An "error" is a genuine evaluation failure: an `Outcome::Error` whose
+/// code is in `uplc_kit::eval::EVALUATION_ERROR_CODES`. A budget overrun, an
+/// evaluator panic or an unknown error kind never satisfies it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expect {
     Int(BigInt),
     Bool(bool),
-    /// An evaluation error that is not a budget overrun.
+    /// A genuine evaluation error (see above).
     Error,
     IntOrError(BigInt),
     BoolOrError(bool),
@@ -62,16 +68,19 @@ pub struct Case {
 /// an error, got 3" / "expected 5, got budget exceeded" / "expected 5, got
 /// error (<fixed text>)".
 ///
-/// `Expect::Error` (and the `…OrError` forms) accept only an error that is
-/// not a budget overrun: running out of budget is a failure, never a valid
-/// error. Error text is never compared, only the kind of outcome.
+/// `Expect::Error` (and the `…OrError` forms) accept only an error whose
+/// code is in `EVALUATION_ERROR_CODES`: running out of budget, an evaluator
+/// panic or an unknown kind is a failure, never a valid error ("expected an
+/// error, got budget exceeded" / "… got an evaluator panic"). Error text is
+/// never compared, only the code.
 pub fn check_expect(e: &Expect, o: &Outcome) -> Result<(), String> {
     let error_ok = matches!(
         o,
         Outcome::Error {
+            code,
             budget_exceeded: false,
             ..
-        }
+        } if EVALUATION_ERROR_CODES.contains(code)
     );
     let ok = match e {
         Expect::Int(n) => matches!(o, Outcome::Int(m) if m == n),
@@ -112,7 +121,14 @@ pub fn describe(o: &Outcome) -> String {
             budget_exceeded: true,
             ..
         } => "budget exceeded".into(),
-        Outcome::Error { message, .. } => format!("error ({message})"),
+        Outcome::Error {
+            code: "evaluator-panic",
+            ..
+        } => "an evaluator panic".into(),
+        Outcome::Error { code, message, .. } if EVALUATION_ERROR_CODES.contains(code) => {
+            format!("error ({message})")
+        }
+        Outcome::Error { code, .. } => format!("an error the judge does not accept ({code})"),
     }
 }
 
@@ -123,6 +139,27 @@ fn show_int(i: &BigInt) -> String {
     } else {
         format!("a {}-digit integer", s.trim_start_matches('-').len())
     }
+}
+
+/// `<class>[<index within the class>]` of every case, in one pass.
+pub fn labels(cases: &[Case]) -> Vec<String> {
+    let mut seen: Vec<(&str, usize)> = Vec::new();
+    cases
+        .iter()
+        .map(|c| {
+            let within = match seen.iter_mut().find(|(k, _)| *k == c.class) {
+                Some((_, n)) => {
+                    *n += 1;
+                    *n - 1
+                }
+                None => {
+                    seen.push((c.class, 1));
+                    0
+                }
+            };
+            format!("{}[{within}]", c.class)
+        })
+        .collect()
 }
 
 /// `<class>[<index within the class>]` of case `i`.
@@ -329,8 +366,10 @@ fn mean(sum: i128, n: u128) -> f64 {
     (sum / n) as f64 + (sum % n) as f64 / n as f64
 }
 
-/// `a / b` as an f64, both exact integers (b > 0). Exact sums below 2^53
-/// convert exactly, so the result is the correctly rounded quotient.
+/// `a / b` as an f64 (b > 0): the quotient of two exact integer sums,
+/// each converted to f64 once. Below 2^53 both convert exactly and the result
+/// is the correctly rounded quotient; above (sums at the cap reach about
+/// 5.4e17) each conversion rounds, so the result is within about 1 ulp.
 fn ratio(a: u128, b: u128) -> f64 {
     a as f64 / b as f64
 }
@@ -452,7 +491,9 @@ pub fn seed_from_env() -> Result<u64, String> {
 /// Why a program file could not be read.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FileError {
-    /// Missing or unreadable: not a judgement on the program.
+    /// Missing or unreadable, with the OS error. For the candidate the
+    /// binaries publish only `cannot read candidate/program.flat.hex` (the
+    /// candidate's failure, exit 1); for the reference it is infra.
     Unreadable(String),
     /// Larger than `MAX_PROGRAM_FILE`: the program's fault.
     TooLarge(Refusal),
