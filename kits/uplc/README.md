@@ -1,7 +1,8 @@
 # UPLC kit
 
 This directory is a challenge template: `cb new <slug> --family resource --kit uplc`
-copies it to `challenges/<slug>/`, with `@SLUG@` replaced by the slug. A
+copies it to `challenges/<slug>/`, replacing the slug token (the word SLUG
+between two at-signs) with the slug in every text file. A
 submission is a Plutus V3 program, flat-encoded, as hex text in
 `program.flat.hex`. The judge checks that it is a program a Cardano node at
 protocol version 11 would accept, runs it on Data arguments, checks every

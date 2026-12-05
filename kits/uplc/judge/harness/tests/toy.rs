@@ -578,8 +578,9 @@ fn labels_count_within_each_class_in_one_pass() {
 }
 
 // The template's toy files (Task 8). The patches name the slug in
-// challenge.toml: `@SLUG@` in the kit, the challenge's own once `cb new`
-// has substituted it, so this test passes in both.
+// challenge.toml: the slug token (SLUG between two at-signs) in the kit, the
+// challenge's own once `cb new` has substituted it, so this test passes in
+// both.
 #[test]
 fn the_shipped_files_are_the_toy() {
     let kit = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -597,6 +598,46 @@ fn the_shipped_files_are_the_toy() {
         .find_map(|l| l.trim_start().strip_prefix("slug"))
         .and_then(|rest| rest.split('"').nth(1))
         .expect("challenge.toml names a slug");
+    // The slug token appears only where `cb new` must substitute it (none
+    // remain once it has).
+    let token = concat!("@", "SLUG", "@");
+    let mut holders = Vec::new();
+    let mut todo = vec![std::path::PathBuf::from(kit)];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let rel = path
+                .strip_prefix(kit)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if path.is_dir() {
+                if !matches!(rel.as_str(), "judge/target" | "judge/bin") {
+                    todo.push(path);
+                }
+            } else if std::fs::read(&path)
+                .unwrap()
+                .windows(token.len())
+                .any(|w| w == token.as_bytes())
+            {
+                holders.push(rel);
+            }
+        }
+    }
+    let intended = [
+        "challenge.toml",
+        "PROMPT.md",
+        "SUBMITTING.md",
+        "preflight/broken/off-by-one.patch",
+        "preflight/broken/partial.patch",
+        "preflight/broken/constant.patch",
+    ];
+    for h in &holders {
+        assert!(
+            intended.contains(&h.as_str()),
+            "{h} mentions the slug token"
+        );
+    }
     for (name, plus) in [
         ("off-by-one", OBO),
         ("partial", PARTIAL),
