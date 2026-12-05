@@ -148,7 +148,6 @@ pub(crate) fn untrusted_plain(s: &str) -> Html {
 /// first: a `\n` is a debug-build panic and is marked in a release build. Every marked
 /// character is at most U+FEFF, so the marker is always 46 bytes: the output is at most 46
 /// times the input's size (one-byte control characters such as U+0000 are the worst case).
-#[allow(dead_code)] // wired in Task 11
 pub(crate) fn visible(s: &str) -> Html {
     debug_assert!(!s.contains('\n'), "visible: one line at a time");
     let mut out = String::with_capacity(s.len());

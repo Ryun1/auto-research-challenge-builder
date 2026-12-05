@@ -390,27 +390,39 @@ fn runs_section(c: &Value, entries: &[(usize, &Value)]) -> Html {
     el("section", &[("id", "runs")], body)
 }
 
-/// `#diff` until Task 11 renders it: the raw patch, or a note that there is none.
-fn diff_section(diff: Option<&str>, missing: &str) -> Html {
-    let mut body = el("h2", &[], text("The change"));
-    match diff.and_then(|d| Href::internal(d, DEPTH)) {
-        Some(h) => body.push(el("p", &[], a(Some(&h), text("Raw patch")))),
-        None => body.push(el("p", &[("class", "empty")], text(missing))),
-    }
-    el("section", &[("id", "diff")], body)
+/// `#notes` (a patch file's) and `#diff`: `diff::change_sections` on the text `pages::write`
+/// wrote for `diff`, with the raw patch linked, or `missing` when there is none.
+fn diff_section(
+    diff: Option<&str>,
+    patches: &[(String, String)],
+    patch_file: bool,
+    missing: &str,
+) -> Html {
+    super::diff::change_sections(diff, patches, patch_file, missing, DEPTH)
 }
 
 /// The `<main>` of submission `key`'s page: a patch id in patch mode, a commit in place. None
 /// when `key` names no `patches` item (patch mode) or no attempt's commit (in place).
-pub(crate) fn submission_page(c: &Value, key: &str, cfg: &SiteConfig) -> Option<Html> {
+/// `patches` holds the (path, text) of each diff written, for `#notes` and `#diff`.
+pub(crate) fn submission_page(
+    c: &Value,
+    key: &str,
+    cfg: &SiteConfig,
+    patches: &[(String, String)],
+) -> Option<Html> {
     if c["submission_mode"] == "patch" {
-        patch_page(c, patch_item(c, key)?, cfg)
+        patch_page(c, patch_item(c, key)?, cfg, patches)
     } else {
-        inplace_page(c, key, cfg)
+        inplace_page(c, key, cfg, patches)
     }
 }
 
-fn patch_page(c: &Value, item: &Value, cfg: &SiteConfig) -> Option<Html> {
+fn patch_page(
+    c: &Value,
+    item: &Value,
+    cfg: &SiteConfig,
+    patches: &[(String, String)],
+) -> Option<Html> {
     let id = item["id"].as_str()?;
     let idx: Vec<usize> = arr(&item["attempts"])
         .iter()
@@ -483,6 +495,8 @@ fn patch_page(c: &Value, item: &Value, cfg: &SiteConfig) -> Option<Html> {
         main.push(runs_section(c, &entries));
         main.push(diff_section(
             item["diff"].as_str(),
+            patches,
+            true,
             "No patch file on main.",
         ));
     } else {
@@ -493,7 +507,12 @@ fn patch_page(c: &Value, item: &Value, cfg: &SiteConfig) -> Option<Html> {
     Some(main)
 }
 
-fn inplace_page(c: &Value, commit: &str, cfg: &SiteConfig) -> Option<Html> {
+fn inplace_page(
+    c: &Value,
+    commit: &str,
+    cfg: &SiteConfig,
+    patches: &[(String, String)],
+) -> Option<Html> {
     if !super::data::is_commit(commit) {
         return None;
     }
@@ -528,7 +547,7 @@ fn inplace_page(c: &Value, commit: &str, cfg: &SiteConfig) -> Option<Html> {
     main.push(runs_section(c, &entries));
     let diff = entries.iter().rev().find_map(|(_, e)| e["diff"].as_str());
     if diff.is_some() {
-        main.push(diff_section(diff, ""));
+        main.push(diff_section(diff, patches, false, ""));
     }
     Some(main)
 }
@@ -600,7 +619,7 @@ mod tests {
     }
 
     fn render(c: &serde_json::Value, key: &str) -> String {
-        let h = super::submission_page(c, key, &cfg()).expect("a page");
+        let h = super::submission_page(c, key, &cfg(), &[]).expect("a page");
         assert_eq!(html::dropped_attrs(), 0);
         h.as_str().to_string()
     }
@@ -725,7 +744,7 @@ mod tests {
             h.contains("Was the record until <a href=\"../../t/s/b-y.html\"><bdi>b-y</bdi></a>."),
             "{h}"
         );
-        assert_eq!(super::submission_page(&c, "nobody", &cfg()), None);
+        assert_eq!(super::submission_page(&c, "nobody", &cfg(), &[]), None);
     }
 
     #[test]
@@ -784,9 +803,12 @@ mod tests {
             r.contains("Failed checks at the pull request: gate.") && !r.contains("id=\"diff\"")
         );
         assert_eq!(
-            super::submission_page(&c, "C365181AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", &cfg()),
+            super::submission_page(&c, "C365181AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", &cfg(), &[]),
             None
         );
-        assert_eq!(super::submission_page(&c, &"1".repeat(40), &cfg()), None);
+        assert_eq!(
+            super::submission_page(&c, &"1".repeat(40), &cfg(), &[]),
+            None
+        );
     }
 }

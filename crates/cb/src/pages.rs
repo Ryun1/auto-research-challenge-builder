@@ -32,6 +32,7 @@ mod challenge;
 mod chart;
 mod config;
 mod data;
+mod diff;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod html;
@@ -927,7 +928,7 @@ pub fn write(
             std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         for (page, key) in pages {
-            match submission_page(c, &key, &cfg, generated_at) {
+            match submission_page(c, &key, &cfg, generated_at, &patches) {
                 Some(html) => w(&page, &html)?,
                 None => eprintln!("site: {}: no submission {key:?}", str_of(&c["slug"])),
             }
@@ -1062,10 +1063,11 @@ fn submission_page(
     key: &str,
     cfg: &config::SiteConfig,
     generated_at: &str,
+    patches: &[(String, String)],
 ) -> Option<String> {
     use html::Href;
     let slug = str_of(&c["slug"]);
-    let main = submission::submission_page(c, key, cfg)?;
+    let main = submission::submission_page(c, key, cfg, patches)?;
     Some(layout::page(
         &layout::Shell {
             cfg,
