@@ -408,6 +408,30 @@ mod tests {
         assert_eq!(repo_root(Path::new("challenges")), PathBuf::from("."));
     }
 
+    /// `docs/site.md` names every `site.toml` key, and the `[[metrics]]` table of
+    /// `context.toml`.
+    #[test]
+    fn docs_name_every_site_toml_key() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/site.md");
+        let doc =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for key in [
+            "title",
+            "intro",
+            "repo",
+            "public_repo",
+            "accent",
+            "accent_dark",
+            "setup",
+            "[[upcoming]]",
+            "when",
+            "link",
+            "[[metrics]]",
+        ] {
+            assert!(doc.contains(key), "docs/site.md does not name {key}");
+        }
+    }
+
     #[test]
     fn contrast_matches_wcag() {
         assert_eq!(

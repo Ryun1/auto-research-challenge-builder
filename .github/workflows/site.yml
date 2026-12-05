@@ -2,7 +2,9 @@
 # here), so the generated site is pushed to the public repo SITE_REPO, whose
 # Pages serves it. Trusted: runs main's copy on main's tree and never builds or
 # runs submission code; PR titles and run names are data, written as JSON by jq
-# and rendered as text by the page. Everything pushed is public.
+# and rendered as text by the page. site.toml at the repo root sets the site's
+# identity (title, intro, repo links, accent; docs/site.md). Everything pushed
+# is public.
 name: Site
 
 on:

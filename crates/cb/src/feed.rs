@@ -1,5 +1,6 @@
 //! `cb feed` (PLAN.md §5): per-challenge JSON the toolkit reads natively,
-//! plus the public status site (`pages`).
+//! plus the public status site (`pages`): a hub, a page per challenge and per
+//! submission, agent briefs and diffs, described in `docs/site.md`.
 //!
 //! The feed carries the toolkit `Snapshot` fields (auto-research-toolkit
 //! src/autoresearch/challenge.py) so its `builder` source is a field mapping,

@@ -1,0 +1,766 @@
+# The status site
+
+`cb feed` writes the machine-readable feeds and a static status site beside
+them: a hub, one page per challenge and one page per submission. The output is
+plain files. It needs no build step other than `cb feed`, no server code and
+nothing from another origin, and it works when served from a sub-path such as
+`https://<owner>.github.io/<repo>/`.
+
+This document is for two readers: a maintainer who runs a challenge
+repository, and a contributor to `cb`. The code lives in
+`crates/cb/src/pages.rs` and `crates/cb/src/pages/`; the scripts and the style
+sheet in `crates/cb/assets/site/`.
+
+## What `cb feed` writes
+
+```sh
+cb feed --root challenges --out <dir> --base-url <url> --at <UTC time>
+```
+
+`--root` defaults to `challenges` and `--out` to `target/public`. `--base-url`
+is where `<dir>` is served. It must be an `http://` or `https://` URL with a
+host, and no credentials, query, fragment, whitespace, invisible or control
+characters, `"`, `<`, `>`, `\` or backtick; `cb feed` fails before writing
+anything when it is not. `--at` is the time the site says it was generated. Rendering reads no clock, so the same repository and
+`--at` give the same files.
+
+For the test fixture (one patch-mode challenge, `aiken-lms`), the output is:
+
+```
+<out>/
+  index.html                     the hub
+  404.html                       the page for a missing path
+  agent.md                       the brief for coding agents: every challenge
+  challenges.json                the data the pages are rendered from
+  state.json                     a placeholder (see below)
+  assets/
+    style.css                    the whole visual system
+    accent.css                   the accent colours from site.toml
+    lib.js                       pure functions, the global CB
+    enhance.js                   every page's enhancements
+    research.js                  a research challenge's map, tree and panel
+    instrument-sans.woff2        the one font
+  feeds/
+    aiken-lms.json               the challenge's feed
+  aiken-lms/
+    index.html                   the challenge page
+    agent.md                     the challenge's brief
+    s/
+      alice-unrolled.html        one page per submission
+      bob-constant.html
+      ...
+  diffs/
+    aiken-lms/
+      alice-unrolled.patch       the raw patch of each submission that has one
+      ...
+```
+
+The rules behind that tree:
+
+- **Feeds.** `feeds/<slug>.json` is written for every directory under `--root`
+  that has a `results.jsonl`, drafts included.
+- **Listed challenges.** Only `open` and `closed` challenges are listed on the
+  site. A `draft` is not listed and gets no page. A challenge whose site entry fails to
+  load is left off the site with one line on stderr
+  (`site: skipping <slug>: …`).
+- **Challenge pages.** A listed challenge gets `<slug>/index.html` and
+  `<slug>/agent.md` when its slug is page-safe (it passes
+  `challenge::is_slug`) and is not `assets`, `feeds` or `diffs`. Otherwise it
+  stays in `challenges.json` with no page, and stderr says why.
+- **Submission pages.** `<slug>/s/<key>.html`. In patch mode the key is the
+  submission id (lower-case letters, digits and hyphens, 3 to 63 characters,
+  never `baseline`). In place it is the full 40-character commit. The
+  baseline has no page. A research challenge has no submission pages: its page
+  draws each submission in a panel.
+- **Diffs.** `diffs/<slug>/<key>.patch`.
+  - In place: the change a promoted or record-claiming commit made to the
+    editable paths, from the git history the site is built in. A commit that is
+    not in that history gets no diff.
+  - Patch mode: the submission's patch file, `submissions/<id>.patch` on the
+    working tree, or, when that file is gone (a rejected patch is deleted from
+    `main`), the git blob whose id the results entry recorded as `patch_sha`.
+    Either source must be UTF-8; the blob must also be a patch file that
+    `patch::split` accepts.
+  - Research: for a `builds-on` submission, the change from its parent's
+    directory to its own.
+  - A text over 512 KiB is cut after the last whole line within that size, and
+    ends with the line `[diff cut at 512 KiB of <n> KiB]`.
+- **`state.json`.** `cb feed` writes a placeholder
+  (`{"generated_at": null, "runs": [], "pulls": []}`) only when none exists. The
+  Site workflow overwrites it with the repository's recent workflow runs and
+  open pull requests (`gh api`, at deploy time). The challenge page's open
+  pull-request list reads it; nothing else does.
+
+Each build rewrites `diffs/` whole and each listed or upcoming challenge's
+directory whole, so a page or diff whose row left the results goes too. It also
+deletes `assets/app.js`, the script of the old single-page site.
+
+`challenges.json` holds `site_schema_version` (1), `generated_at`, `site` (the
+title, intro, accents and, only when `public_repo` is true, `repo`),
+`upcoming`, `activity` (the hub's 15 most recent attempts) and `challenges`.
+Changes to it and to the feeds are additions only.
+
+## `site.toml`
+
+`site.toml` sets the site's identity. `cb feed` reads it from the directory
+above `--root`: the repository root, with the default `--root challenges` run
+from that root (as the Site workflow does).
+
+The file is optional. It is written by the maintainer, but its values end up in
+page markup and CSS, so it is parsed strictly:
+
+- **Missing:** the default identity, with no message.
+- **Unreadable, not TOML, an unknown key, or any value that breaks a rule:**
+  each problem goes to stderr as `site.toml: <problem>` and the site uses the
+  default identity, whole. One bad value does not keep the rest. `cb feed` never
+  fails because of `site.toml`.
+
+Lengths are counted in characters.
+
+| Key | Rule | Default |
+|---|---|---|
+| `[site]` | Required table. | |
+| `title` | Required; not blank; at most 80 characters. | `Auto-research challenges` (the whole file missing or refused) |
+| `intro` | At most 600 characters. | none |
+| `repo` | `owner/name` on GitHub: owner 1 to 39 of `A-Z a-z 0-9 -`, name 1 to 100 of `A-Z a-z 0-9 . _ -`. | none |
+| `public_repo` | `true` or `false`. | `true` |
+| `accent` | `#rrggbb` (either case; stored lower-case), at least 4.5:1 against the light paper `#F5F6F8` and the light surface `#FFFFFF`. | `#0f6b7a` |
+| `accent_dark` | `#rrggbb`, at least 4.5:1 against the dark paper `#161A21` and the dark surface `#1D222B`. | `#5cc3d1` |
+| `setup` | At most 4 lines, each not blank, at most 120 characters, no control characters. | none |
+| `[[upcoming]]` | At most 8 entries. | none |
+| `[[upcoming]]` `slug` | Required: lower-case letters, digits and `-`, 3 to 63 characters, starting with a letter or digit. | |
+| `[[upcoming]]` `title` | Required; not blank; at most 120 characters. | |
+| `[[upcoming]]` `one_line` | Required; not blank; at most 200 characters. | |
+| `[[upcoming]]` `when` | Free text such as `After aiken-lms`; at most 80 characters. | empty: the hub says only `Not open yet.` |
+| `[[upcoming]]` `link` | A `https://github.com/` URL of at most 200 characters with no whitespace, control or invisible character and none of `" < > \`. | no link |
+
+What each key does:
+
+- `title`: the header of every page, the end of every `<title>`
+  (`<page>: <title>`; the hub's is the title alone), the hub's heading and the
+  heading of `agent.md`.
+- `intro`: the paragraph under the hub's heading, the
+  `<meta name="description">` of every page that has no summary of its own (the
+  hub, `404.html`, a challenge without a README summary), and the second
+  paragraph of `agent.md`.
+- `repo`: the first line of a patch-mode challenge's Enter commands, on the page
+  and in its brief (`gh repo fork <repo> --clone && cd <name>`). This line
+  appears whatever `public_repo` says.
+- `public_repo`: with `repo` set and `public_repo` true, the pages link to the
+  repository: the footer's Repository link, the "Open pull requests on GitHub"
+  link, pull-request and commit links on submission pages, and the link to the
+  full threat model. `challenges.json` then carries `site.repo`. Set it to
+  `false` for a private repository: the pages then make no link into it.
+- `accent`, `accent_dark`: the colour of the record, the bar and links, in the
+  light and the dark scheme. They are written into `assets/accent.css` as three
+  numbers each inside fixed CSS; no string from `site.toml` reaches a style
+  sheet.
+- `setup`: commands a participant runs after forking and before `cb work`, one
+  per line, in a patch-mode challenge's Enter commands (page and brief).
+- `[[upcoming]]`: the hub's Upcoming section, each with "Not open yet." and
+  its `when`. The title is linked to `link` when it has one. An entry whose slug
+  is already a listed challenge is dropped, with
+  `site.toml: upcoming <slug> is already listed` on stderr.
+
+### Two examples
+
+The builder's own `site.toml`, at this repository's root, sets `title`,
+`intro`, `repo`, and `public_repo = false`: the repository is private, so its
+pages make no GitHub link into it, and it keeps the default accents.
+
+The test fixture's file is `FIXTURE_SITE_TOML` in
+`crates/cb/src/pages/fixture.rs`. It uses every key; with the owner left out,
+it reads:
+
+```toml
+[site]
+title = "Cardano post-quantum challenges"
+intro = "Make post-quantum signature checks cheap enough to use on Cardano mainnet today. Anyone can enter from a fork; every attempt is scored in public."
+repo = "<owner>/cardano-pq-challenges"
+accent = "#5b3fd1"
+accent_dark = "#b4a6ff"
+setup = ["scripts/get-cb.sh"]
+
+[[upcoming]]
+slug = "plutus-slh-dsa"
+title = "SLH-DSA-SHA2-128s verification in Plutus V3"
+one_line = "Verify a stateless post-quantum signature on mainnet today, using only sha2_256."
+when = "After aiken-lms"
+link = "https://github.com/<owner>/<repo>/issues/<n>"
+
+[[upcoming]]
+slug = "zkposp-guest-cycles"
+title = "Cheaper key-ownership proofs in OpenVM (CIP-0197)"
+one_line = "Cut the zkVM execution cost of proving you own a Cardano key without revealing it."
+when = "Later"
+```
+
+## `[[metrics]]` in `context.toml`
+
+A run can carry extra measured values in its `metrics` object (script size,
+CPU, memory, a yes/no). `[[metrics]]` in the challenge's `context.toml` names
+them for the site.
+
+| Key | Rule | Default |
+|---|---|---|
+| `key` | Required: the key in a run's `metrics`, `[a-z][a-z0-9_]{0,39}`, not used twice. | |
+| `label` | Required; not blank; at most 200 characters. | |
+| `unit` | At most 40 characters. | empty: unitless |
+| `better` | `"higher"`, `"lower"`, or empty when neither is better. | empty |
+| `note` | At most 1500 characters. Published in `challenges.json` with the rest of the context; no page shows it. | empty |
+
+At most 12 entries. A broken entry makes the whole `context.toml` fail to load:
+preflight fails on it, and the site leaves the challenge's context off its page
+with `site: <slug>: no context section: …` on stderr.
+
+With labels, the challenge page's Measured table has one row per entry, in the
+order given: the label and unit, the value on the baseline and on the record
+(the mean over that entry's runs; `yes`, `no` or `mixed` for a yes/no value), the
+change, and which way is better. The change is signed so that `+` is better, and
+only when `better` is `higher` or `lower`; any other metric shows `–`. A key no
+run carries shows `–`. Without labels, the page shows the record's (else the
+baseline's) first run's raw keys and values in a collapsed table, "All measured
+values".
+
+The `aiken-lms` fixture's table:
+
+| `key` | `label` | `unit` | `better` |
+|---|---|---|---|
+| `fee_ratio` | Fee ratio vs the reference | `×` | `higher` |
+| `fee_mean_lovelace` | Fee per signature (mean) | `lovelace` | `lower` |
+| `script_bytes` | Script size | `bytes` | `lower` |
+| `cpu_mean` | CPU per signature (mean) | `steps` | `lower` |
+| `mem_mean` | Memory per signature (mean) | `units` | `lower` |
+| `cpu_max` | CPU, worst signature | `steps` | `lower` |
+| `mem_max` | Memory, worst signature | `units` | `lower` |
+| `fits_tx` | Fits one transaction | | |
+| `fidelity_wrapper_fee` | Fee inside the example validator | `lovelace` | `lower` |
+
+**Warning.** `context.toml` refuses unknown keys. A `cb` built before
+`[[metrics]]` support was added refuses a `context.toml` that has the table, so
+preflight fails and that `cb`'s site drops the context section. Add the table
+only once the `cb` your workflows install has this support.
+
+## The pages
+
+### The hub
+
+`index.html`: the title and intro, "How entering works", the open challenges
+(each with its record or baseline and the bar), the upcoming ones from
+`site.toml`, the closed ones, and the recent activity.
+
+"How entering works" appears when a challenge is open or pending. It lists the
+patch-mode steps when any of them is in patch mode, else the in-place steps
+when any is in place. When the steps shown do not cover every open challenge
+(a research challenge, or an in-place one beside a patch-mode one), it adds
+"Each challenge page says how to enter it."; with no steps to show, that
+sentence is all it says.
+
+### The challenge page
+
+`<slug>/index.html`, in this order: the bar to beat; Enter (commands or the
+steps from `SUBMITTING.md`, the agent prompt from `PROMPT.md`, the limits);
+Progress (the ruler and the chart); the Leaderboard; Measured; then every
+attempt, the Lineage (patch mode), how it is judged, what it does not check,
+why it matters, reference points and the data links. A research challenge's
+page instead holds the map, tree and panel drawn by `research.js`, the accepted
+submissions, the rules at a glance, the taxonomy, Enter, why it matters, what it
+does not check, reference points and the data links.
+
+#### The chart and the ruler
+
+The chart draws, over time:
+
+- a step line through the baseline and every record (each `promoted` entry);
+- a dashed line at the bar a new record must reach, labelled `bar ≥ …`, while
+  the challenge is open;
+- a hollow dot for each other scored attempt;
+- a tick, in a band under the time axis, for each failure.
+
+Which attempts become dots and ticks depends on the mode:
+
+- **Patch mode.** A claim at the pull request and its decision on main share a
+  submission id, so the chart draws one dot per submission that never became the
+  record: its newest scored value (`valid_claim_better` or
+  `valid_not_promoted`). For a patch with no scored run on main, that value is
+  its claim at the pull request. The dot's tooltip names the outcome from the
+  decision on main when there is one. Ticks are failed checks at the pull
+  request.
+- **In place.** A pull request's check and its decision on main share no key
+  (the PR's head commit is not the merge commit), so the chart draws only
+  decisions on main: every scored promotion-stage entry that is not a record as
+  a dot, rejections on main as ticks. The chart's description ends "PR checks
+  are not shown: only decisions on main."
+
+Better is always up, whatever the direction (a minimised metric's axis is
+inverted), and the chart says so with a `better ↑` caption. Each chart has a
+text description (`<title>`) that names the baseline, the record, the bar and
+the number of records. An open challenge's time axis ends at `--at`; a closed
+one's ends at its last point. The record line draws itself once on load; when the
+visitor asks for reduced motion it appears without the animation.
+
+The ruler sets the bar on a scale with the baseline (a hollow mark) and each
+record. Better is always to the right. While the challenge is open, the bar has
+its own mark and the band beyond it, where a new record would fall, is hatched.
+
+#### The lineage
+
+Patch mode only: who built on whom, from the baseline. Each line shows the
+submission's id (linked to its page), its author, its verdict, and its value.
+
+- A value marked `(claim)` was not measured on main: no decision on main
+  carries a value for that submission, so the value is its claim at the pull
+  request. Every other value was measured on main.
+- The record's node is filled with the accent.
+- An edge is the submission's declared `Builds-on`. The gate checks that it is
+  `baseline` or a landed submission's id (gate rule 7), but it is attribution
+  only: every patch applies to the frozen baseline, and nothing checks that the
+  work derives from what it names.
+- A parent is linked only through the page of the submission it names; the
+  declared text is never built into a link. A submission whose parent is not in
+  the tree is listed under "Builds on a submission not in this record", with
+  the declared parent as text. One whose chain of parents never reaches the
+  baseline is listed under "Builds on a loop of submissions that never reaches
+  the baseline".
+- Each submission is drawn once. The tree is drawn to a depth of 24 below the
+  baseline (`lineage::MAX_DEPTH`); what lies deeper is counted in a note
+  ("… N more further down this line, not drawn here; each is in the attempts
+  table.").
+
+The verdicts, everywhere on the site: ▲ Record, △ Former record, ● Valid, not
+a record, ✕ Rejected on main, ◌ Deciding, ✕ Failed checks, ! Run failed, and ?
+Unrecognised for anything else. The glyph is decoration; the word carries the
+meaning.
+
+### The submission page
+
+`<slug>/s/<key>.html`: the heading (the summary, else the id), the verdict
+sentence, the facts (author, pull request, whether it landed, model, harness,
+when, `Builds-on` and what was built on it), a table per run, the author's
+notes and the diff.
+
+A patch that never reached main (no decision on main and its patch not
+landed) shows only its summary, its outcome, its author, its pull request and
+when: "Not on main: only the summary is public." See "What is public" for its
+raw patch.
+
+#### What a verdict sentence means
+
+A verdict sentence states the rule the pipeline applied to that entry, with the
+numbers from the entry itself:
+
+- **Paired** (every run on main carries a candidate/record ratio measured on the
+  same samples): the decision is on the mean ratio. "Record: on main its runs
+  averaged 1.0250× the record on the same samples; it needed at least
+  1.0100×." With a step of 0 it reads "more than 1×" (or "less than 1×" for a
+  minimised metric). The ratio is printed to 4 decimals, or more when 4 would
+  put it on the other side of the bar.
+- **Unpaired**: each run's value against the record before it. "Record: both
+  runs on main beat the record before it, 1.2003, by at least 1%." Both runs
+  must agree for a promotion, which is what "both runs" states. The step is left
+  out when it is 0 or the record is at or below zero, where the record itself is
+  what had to be beaten.
+- **Valid, not the record**: the same two rules, saying what it did not
+  reach: "Valid on main, but its runs did not beat the record before it, 1.2003,
+  by 2.5%."
+
+The step is the `min_improvement_bips` that `pipeline::record` stores in each
+entry it writes. Entries recorded before that field existed get a sentence with
+no step and no claim about each run: "Record: on main its runs averaged
+1.0250× the record on the same samples." or "Record: promoted on main over the
+record before it, 1.2003." When an entry has neither ratios on every run nor a
+`record_before`, the sentence is neutral: "Record: promoted on main." / "Valid
+on main; it did not become the record." The page never takes the step from the
+challenge's current `challenge.toml`, and never parses it out of the reason.
+
+The other verdicts:
+
+- "Was the record until <the next record>."
+- "Rejected on main: <reason>. Its patch was removed." (in place: "The change
+  was reverted.")
+- "Landed; waiting for the two runs on main."
+- "Checked at the pull request. Not on main."
+- "Failed checks at the pull request: <reason>. Not on main." (in place, without
+  "Not on main.")
+- In place, at the pull request: "Claims a record at the pull request; only the
+  two runs on main decide." and "Valid at the pull request, but not past the
+  record by the minimum step."
+- "The last run failed for reasons outside the submission; it will be
+  retried."
+- For an outcome the page does not know: "The outcome recorded for this
+  submission is not one this page knows."
+
+The reason is the public category only (see "What is public").
+
+#### The diff viewer
+
+The notes and the diff are rendered on the server as text, with no script: a
+`<details open>` per file, `<pre>` lines, and every cut said in a sentence. A
+"Raw patch" link leads to `diffs/<slug>/<key>.patch`.
+
+- At most 4000 lines of a diff are rendered (`MAX_RENDERED_LINES`), each cut at
+  1000 characters (`MAX_LINE_CHARS`, never inside a character), with "… N more
+  characters in the raw patch". Notes lines are cut the same way, and at most
+  200 notes lines are rendered. The file list names at most 200 files
+  (`MAX_LISTED_FILES`) and each path at most 200 characters.
+- The HTML is capped too (about 200 KB of notes, 300 KB of file list and
+  1.2 MB of diff), so the notes and diff of one page stay under about 1.81 MB
+  whatever the input. When a cap stops rendering, the page says "Showing the
+  first N lines. The rest is in the raw patch." (or the files or notes
+  equivalent).
+- The `+n −n` counts are of the whole file, lines not rendered included. A
+  hunk's lines are told apart by position, from its `@@` counts, so for a diff
+  git wrote the counts match `git diff --numstat`. The page says "N files: +A −D
+  lines, counted over the whole patch." When the patch was cut at 512 KiB before
+  it was published, it says instead "counted over the first 512 KiB; the patch
+  was cut": the counts, the rendered diff and the raw patch then hold only that
+  first part, and the rest is not on the site.
+- Control, bidirectional and zero-width characters (everything
+  `patch::is_invisible` names, except a tab) are not dropped but shown as
+  visible marks, such as `U+202E`, so a reviewer sees them.
+- A carriage return in a changed or context line is file content: it is
+  marked `U+000D`, so `-y` and `+y\r` read differently, and a file with any such
+  line says "(CRLF line endings in this change)" in its summary. Only header and
+  `@@` lines lose a trailing carriage return, for parsing.
+- Binary patches are not shown ("Binary patch: not shown. It is in the raw
+  patch."). A file path from a diff is only ever text: never a link, an id or a
+  class. Notes are not Markdown, and nothing in them becomes a link.
+
+### Numbers
+
+- A negative number is printed with U+2212 (`−`), never `-`.
+- Halves round away from zero, a zero never has a minus sign, a non-finite
+  value prints as `–`, and very large or very small values print in scientific
+  form. A bar is never rounded toward the record.
+- A headline value (a record, the baseline, the bar, a chart label) of 1000 or
+  more is printed as a whole number grouped with commas (`3,383,000,000`).
+- A measured value of a million or more is shown in groups of three digits,
+  with no separator character: each group after the first is a
+  `<span class="grp">` that the style sheet sets apart by a third of a digit.
+  (U+202F, the narrow no-break space, is not used on a page: the site's font has
+  no glyph for it, and browsers draw a gap of about a pixel.) The text is plain
+  digits (`3383000000`), so it copies as one number. The groups are
+  `aria-hidden`, and a screen reader reads the number from a visually hidden
+  copy that is not selected or copied.
+
+## What is public
+
+The site is written to be published: treat everything `cb feed` writes as
+public. The repository behind it can be private, so the site carries only what
+follows.
+
+From the repository, written by the maintainer:
+
+- `challenge.toml` metadata (status, direction, metric, editable paths, size
+  limits, runner, targets);
+- the title from `candidates/<slug>.toml` (its `[candidate] title` only,
+  nothing else from `candidates/`), else the README's title (from a
+  `# <slug>: <title>` heading); and the README's first paragraph as a summary,
+  at most 900 characters. Both are plain text, with anything shaped like an
+  email address replaced by `[email]`;
+- the steps from `SUBMITTING.md` (at most 8, 400 characters each, emails
+  redacted);
+- `PROMPT.md` as written, at most 8000 characters: it is written to be
+  published;
+- `context.toml` as parsed, and `THREAT_MODEL.md`'s sections and bullets (at
+  most 8 of each, 600 characters a bullet);
+- `site.toml`.
+
+From `results.jsonl`, which a submission's pull request or run writes, each
+entry's: time, stage, status, value, `record_before`, `min_improvement_bips`,
+login, model, commit, submission id, `Builds-on`, harness, summary, pull
+request number, and the reason's category. Text fields have invisible
+characters dropped. Per run, at most 8 runs: the seed (only 1 to 24 digits),
+value, status (a short word), whether it was sandboxed, the paired ratio, the
+host (at most 120 characters) and its metrics (at most 40 keys of
+`[a-z][a-z0-9_]{0,39}`, whose values are finite numbers, true/false or short
+words).
+
+Never published:
+
+- `verify_detail`, and any other field of a run not listed above;
+- the reason after its category: a reason reads `<category>: <detail>`, and the
+  detail of a failed setup, build or score is the tail of that command's
+  output, which a submission can write. Only the category is published (at most
+  240 characters, emails redacted); the detail stays in `results.jsonl` and the
+  pull-request comment;
+- `host_policy` in `challenges.json`. (The feed, `feeds/<slug>.json`, carries
+  the record's first run's `host_policy` under `measurement_policy`, as it did
+  before this site.)
+
+Patch text: a patch file holds its author's notes and diff, and both are
+published, on the submission page and as `diffs/<slug>/<id>.patch`. A patch
+that never landed has its raw patch published as well when its file's git blob
+(the entry's `patch_sha`) is in the repository the site is built in. The Site
+workflow fetches every pull request's head before building, so such a blob is
+normally there. Its submission page still shows no diff.
+
+A research challenge's entry in `challenges.json` is its schema-2 feed
+(accepted submissions with their declared claims, predictions, axes and checks
+as recorded), plus each `builds-on` submission's diff or each new submission's
+file list and README excerpt.
+
+How each kind of untrusted text reaches a page:
+
+| Surface | Rule |
+|---|---|
+| Header fields (summary, model, harness, `Builds-on`), id, login, reason | invisible characters dropped, line breaks as spaces, escaped, then wrapped in `<bdi>` so the text cannot reorder what follows it |
+| Notes and diff | escaped, one line at a time inside `<pre>`; every invisible character shown as a `U+XXXX` mark; lines and files cut as above |
+| `<title>`, `<option>` and SVG `<title>` text | the same cleaning and escaping, without the `<bdi>` |
+| URLs | built only by `cb` from parts that pass a check: `https://github.com/<repo>/pull/<n>`, `…/commit/<40 hex>`, `https://github.com/<login>`, a `site.toml` link, a relative internal path, or a file `cb` ships. Anything else is text, never an `href` |
+| Embedded JSON (research page) | `<`, `>` and `&` escaped, in a `<script type="application/json">` that no browser runs |
+| Scripts | `textContent` and allowlisted attributes only; links only to GitHub (`CB.safeGithubUrl`, `CB.prUrl`) or, in `research.js`, to a relative path inside the site |
+| `agent.md` | no submission text at all (see "Agent briefs") |
+
+## Security model of the pages
+
+- **Participant text is data.** It reaches a page only through the typed
+  builders in `pages/html.rs`, as escaped text. Rendering code never builds
+  markup, CSS, script data or a URL from a `String`: markup written in `cb`'s
+  source is checked by a strict scanner, every element and attribute name is on
+  an allowlist, and every URL is an `Href` that passed its kind's check. An
+  attribute value that fails its rule is dropped, never passed through. The
+  hostile fixture submission (`mallory-xss`: markup, `javascript:`, bidi
+  characters and 3000-character tokens in its summary, notes, diff, model and
+  harness) renders as inert text on every page, and a test checks it.
+- **A Content-Security-Policy on every page.** Each page carries, right after
+  its charset:
+
+  ```
+  default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'
+  ```
+
+  Only the site's own script files run. No inline script, event handler or
+  `javascript:` URL runs, and nothing is evaluated from a string. Only the
+  site's own style sheets apply: no `<style>` and no `style=` (which is why the
+  accent is a generated file). Fonts and images come from the site itself
+  (`data:` is the blank favicon). Scripts can fetch only from the site
+  (`state.json`, `diffs/…`), so they cannot send data elsewhere. No `<base>`
+  can move relative links, and no form can submit anywhere.
+
+  What it does not do: it does not restrict navigation, so a script that ran
+  could still send the visitor elsewhere, and it does not limit what a running
+  script does to its own page. It is a `<meta>` policy, and browsers
+  ignore `frame-ancestors`, `report-uri`/`report-to` and `sandbox` in a
+  `<meta>` policy: it cannot stop another site framing a page, and violations
+  are not reported anywhere.
+- **The script scan is a build-time tripwire, not a proof.**
+  `pages/script_check.rs` reads each shipped script (`lib.js`, `enhance.js`,
+  `research.js`; a test checks that these are exactly the files the site
+  ships) and refuses what is not allowed by construction: globals and the member
+  paths reached from them are an allow-list per script, the DOM is built only
+  through pinned helpers with run-time tag and attribute allowlists, every `/`
+  in code (each regular expression and division) and every fetch sits on a line
+  pinned by its exact text, and a list of identifiers (`innerHTML`, `eval`, …)
+  is refused anywhere. The scripts keep to a narrow surface (printable ASCII in
+  code, no backslash or backtick, lines ending only at `\n`) so that the scan
+  and a JavaScript engine split the text into code, strings and comments the
+  same way. Its module doc names what it cannot guarantee: it is a hand-written
+  lexer, not a JavaScript parser, and that agreement is an argument, not a
+  proof, resting on the pinned lines having been read; it reads text and does
+  not follow values or scopes; and a property name built at run time and read
+  through a computed member can reach anything. Behind those stand the CSP (for
+  loading and evaluating code) and review.
+- **No third-party origin.** No page loads anything from another origin: no
+  CDN, web font service, analytics or tracker. The font, styles and scripts are
+  embedded in the `cb` binary and written into `assets/`. The scripts fetch only
+  `state.json` and `diffs/…` from the site itself. Links to GitHub are links;
+  nothing is loaded from it. `404.html` loads its style sheets by absolute URL
+  under `--base-url`. That is the site itself when `--base-url` names where the
+  site is served; served from any other origin, the policy refuses them and the
+  404 page is unstyled (its text and links still work).
+
+## Agent briefs
+
+`agent.md` (the site) and `<slug>/agent.md` (one challenge) are plain Markdown
+for a participant's coding agent: what the challenge is, where it stands, the
+commands to enter, the limits, the links and the prompt. The site brief lists
+the open and closed challenges with a link to each brief and page.
+
+A challenge brief holds:
+
+- the title and the one line from `context.toml` (else the README summary);
+- the record (value, login and patch id) and the bar to beat, or "none yet";
+- Enter: the patch-mode commands (fork, the `setup` lines, `cb work`,
+  `cb patch`, `cb score`, commit and push, `gh pr create`) and how to declare
+  `Builds-on`, or the steps from `SUBMITTING.md`;
+- the limits: editable paths, patch file and tree sizes, the id format, and
+  that `Builds-on` is attribution only;
+- links to the page, the feed and the site brief, as absolute URLs under
+  `--base-url`;
+- `PROMPT.md`. A closed challenge's brief says it is closed instead of giving
+  Enter commands or the prompt.
+
+An agent follows what a brief says, so a brief carries no text a submission
+wrote. Only the maintainer can change what a brief prints from the repository
+(`site.toml`, the title, `context.toml`'s one line, `challenge.toml`, the slug,
+`SUBMITTING.md`, `PROMPT.md`): the gate lets a pull request add one patch file
+and nothing else. From the results a brief prints numbers, a login only when it
+matches `^[A-Za-z0-9-]{1,39}$` and a submission id only when it passes the id
+check; anything else reads `(see the page)`. Never a summary, model, harness,
+`Builds-on`, notes or reason.
+
+## Without JavaScript
+
+Every page is complete as `cb feed` writes it. Without scripts a visitor still
+sees: the bar, the ruler and the chart, the leaderboard, the measured values,
+the Enter commands and the prompt, every attempt, the lineage, the judging and
+context sections, each submission's verdict, facts, runs, notes and diff, and,
+on a research challenge, the accepted submissions, the rules at a glance and
+the taxonomy. Times read as UTC (`2026-12-03 11:00 UTC`). The open pull
+requests are a link, "Open pull requests on GitHub", when the repository is
+public.
+
+What only the scripts add:
+
+- the theme button (system, light, dark; kept in `localStorage` under
+  `cb-theme`);
+- the Copy buttons for the commands and the agent prompt;
+- relative times (`2 days ago`; the UTC time moves to the tooltip);
+- the attempts filter (by outcome and by author, kept in the URL as
+  `#attempts?by=…&status=…`);
+- the list of open pull requests that touch the challenge, from `state.json`;
+- the redirect of an old `index.html#<slug>` link to `<slug>/index.html`;
+- on a research challenge, the trade-off map, the direction tree, the
+  submission panel and its diff view. Without scripts, that page says what only
+  the script draws and links the same data.
+
+The theme button, the Copy buttons and the filter form are `hidden` in the
+HTML; `enhance.js` shows each one only once it works. Each feature runs on its
+own, so one that fails leaves the others, and its part of the page, as the
+server wrote it. `404.html` loads no scripts.
+
+## Accessibility
+
+A test (`pages::tests::every_page_meets_the_structure_rules`) runs these rules
+over every page but `404.html` of the fixture site and of this repository's own
+challenges:
+
+- exactly one `<h1>`, and heading levels never skip downward;
+- `<main id="main">` and a skip link to it;
+- every `<table>` opens with a non-empty `<caption>` (visually hidden where the
+  section heading already says it), and every `<th>` has a `scope`;
+- every `<svg>` has `role="img"` and a non-empty `aria-label`, or is
+  `aria-hidden`;
+- every `<button>` has text or an `aria-label`; every `<button>` and `<form>`
+  is `hidden` in the HTML;
+- every `<select>` and `<input>` has a `<label for>`;
+- an outcome glyph is `aria-hidden` and followed by its word;
+- `<html lang="en">`, and a `<title>` that ends with the site title;
+- no `tabindex` above 0, no `autofocus`, no `<noscript>`.
+
+Other tests hold every text colour of both schemes, and a configured accent, to
+at least 4.5:1 on the paper and the surface. Colour is never the only signal:
+each outcome has a glyph and a word. Focus shows as a 2 px outline in the
+accent. The only animation is the record line drawing once; under
+`prefers-reduced-motion: reduce` no animation or transition runs.
+
+On a phone, the leaderboard, measured, attempts, activity and runs tables stack
+their cells, with the column name before each value. The stacked tables keep
+their ARIA table roles, and the column name is generated content with empty
+alternative text, so it is not read twice. A table that can be wider than its
+column (the runs, reference points, all measured values, accepted research
+submissions) sits in a box that scrolls sideways, takes keyboard focus (so the
+arrow keys scroll it) and is named after the table.
+
+What has been checked by hand, in headless Chrome only: the accessibility tree
+of a challenge page at desktop and phone width and of a submission page, the
+tab order, the focus rings, and reduced motion.
+
+What has **not** been checked:
+
+- no screen reader has been used on any page;
+- no Safari or other WebKit browser has been used, and that is where stacked
+  tables most risk losing their table semantics;
+- browsers older than the generated-content alternative-text syntax (Chrome
+  before 77, Safari before 17.4, Firefox before 128) show the stacked column
+  name and may read it twice;
+- 200% text zoom has not been checked.
+
+## Previewing
+
+Serve the pages over HTTP. Opened from disk (`file://`), a page has an opaque
+origin, and the browser refuses the scripts' fetches (`state.json`, a research
+page's diffs) and the font. The static content still reads, but the open
+pull-request list and a research page's diff view cannot work.
+
+The fixture site (one patch-mode challenge with every kind of attempt,
+including the hostile one):
+
+```sh
+cargo test -p cb write_fixture_site -- --ignored --nocapture
+python3 -m http.server 8000 --bind 127.0.0.1 -d target/site-fixture
+```
+
+The first command builds the site into `target/site-fixture` (or into
+`$CB_SITE_OUT` when that is set) and prints the path of its `index.html`. Then
+open `http://127.0.0.1:8000/index.html`.
+
+This repository's own challenges, built for the local address:
+
+```sh
+cargo run -q -p cb -- feed --root challenges --out target/site-preview \
+  --base-url http://127.0.0.1:8000 --at "$(date -u +%FT%TZ)"
+python3 -m http.server 8000 --bind 127.0.0.1 -d target/site-preview
+```
+
+Preview locally only. The fixture site is built with a public `--base-url`,
+which its `404.html` and agent briefs print as absolute URLs: do not follow
+those links. The fixture's `404.html` shows unstyled, because the policy
+refuses style sheets from another origin. To see `404.html` styled, open
+`http://127.0.0.1:8000/404.html` on a site built with
+`--base-url http://127.0.0.1:8000`, as above; `python3 -m http.server` does not
+serve it for a missing path. The open pull-request list stays empty in a
+preview, because the placeholder `state.json` has no `generated_at`.
+
+## Testing the scripts
+
+`lib.js` holds the pure functions the scripts share (relative times, the filter
+hash, the legacy redirect target, the GitHub URL checks, the pull-request
+lookup). Its tests run under Node's test runner:
+
+```sh
+node --test crates/cb/assets/site/test/lib.test.js
+```
+
+`cargo test` runs the same tests (`pages::tests::site_js_unit_tests` passes
+every `test/*.test.js` file to `node --test`). When `node` is not installed the
+test prints that it skipped them and passes, unless `CB_REQUIRE_NODE=1` is set:
+then a missing `node` fails it. CI sets `CB_REQUIRE_NODE=1` on its `cargo test`
+step.
+
+The script scan (`pages::script_check`) and the byte budgets run with
+`cargo test` too. The budgets: `style.css` at most 24 KiB, `lib.js` and
+`enhance.js` together at most 16 KiB, `research.js` at most 34 KiB, the font at
+most 60 KiB and `accent.css` at most 256 bytes.
+
+## Known limits and what is not verified
+
+- **A chart dot can show a claim under a decision's word.** In patch mode, a
+  submission that never had a scored run on main is drawn at its pull-request
+  claim; when it was later rejected on main, the dot's tooltip reads "Rejected
+  on main: <claimed value>". The lineage marks such a value `(claim)`; the
+  chart does not.
+- **Old entries name no step.** Entries written before `min_improvement_bips`
+  was stored get verdict sentences with no step (see above). Every entry in this
+  repository's own `results.jsonl` files predates the field.
+- **In place, a pull request's check and its decision on main are separate
+  rows**, and the chart draws only decisions on main.
+- **`Builds-on` is attribution only**: nothing checks that a patch derives
+  from what it names.
+- **A never-landed patch can be public as a raw patch** (see "What is
+  public"), although its page shows only its summary and outcome.
+- **The theme can flash on load.** The stored theme is applied by a deferred
+  script; there is no inline script in `<head>` (the policy forbids one), so a
+  visitor whose stored choice differs from the system's may see the other
+  scheme first.
+- **The policy is a `<meta>` policy**: no `frame-ancestors`, no reports, and no
+  limit on navigation (see "Security model").
+- **The script scan is a tripwire, not a proof**, for the reasons its module
+  doc names.
+- **The research page draws its map, tree and panel only with scripts.**
+- **The open pull-request list** depends on the Site workflow's `state.json`,
+  and lists at most 50 pull requests.
+- **Not checked by hand:** a screen reader, Safari or WebKit, 200% zoom, the
+  clipboard fallback in a browser without the Clipboard API, and the theme
+  persisting across pages in a real browser profile.

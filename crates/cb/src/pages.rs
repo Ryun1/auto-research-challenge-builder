@@ -1,26 +1,29 @@
-//! The public status site written by `cb feed` beside the feeds: static pages
-//! (a hub `index.html`, `<slug>/index.html` per listed challenge,
-//! `<slug>/s/<key>.html` per submission, `404.html`; see `layout`), `assets/`
-//! and `challenges.json`, the data they show.
+//! The public status site written by `cb feed` beside the feeds: a multi-page static site
+//! (the hub `index.html`, `<slug>/index.html` per listed challenge, `<slug>/s/<key>.html`
+//! per submission, `404.html`), the agent briefs (`agent.md`, `<slug>/agent.md`), `assets/`,
+//! `diffs/` and `challenges.json`, the data the pages are rendered from. `docs/site.md`
+//! describes the output, `site.toml`, what is public and the security model.
 //!
-//! Public although the repo is private, so it carries only what the feeds
-//! already expose (results.jsonl), `challenge.toml` metadata, a short README
-//! excerpt, the steps from SUBMITTING.md, the participant prompt (PROMPT.md,
-//! written to be published), the challenge's context.toml (also written to be
-//! published, #101) and a candidate's title. Nothing else
-//! from `candidates/` is read. Pages are rendered through `html`, which
-//! escapes every string; a research challenge's page also embeds its data
-//! (`html::json_script`) for `research.js`, which draws the map, the direction
-//! tree and the submission panel with `textContent` and allowlisted attributes.
+//! Public although the repo may be private, so it carries only allowlisted fields of
+//! results.jsonl (`data::public_runs`, `public_reason`), `challenge.toml` metadata, a short
+//! README excerpt, the steps from SUBMITTING.md, the participant prompt (PROMPT.md, written to
+//! be published), the challenge's context.toml (also written to be published, #101), its
+//! THREAT_MODEL.md bullets, `site.toml` and a candidate's title. Nothing else from
+//! `candidates/` is read. Every page is rendered on the server through `html`, which escapes
+//! every string and makes every link from an allowlisted `Href`; each page carries a
+//! Content-Security-Policy (`html::CSP`). The scripts (`lib.js`, `enhance.js` on every page
+//! but `404.html`, `research.js` on a research challenge's page) only enhance a page that is
+//! complete without them; `script_check` scans them in the tests.
 //!
-//! Each scored submission on the record history (a promotion, or a PR that
-//! claimed a record) also gets its diff, `diffs/<slug>/<commit>.patch`: the
-//! change to the challenge's editable paths, taken from the git history the
-//! site is built in. A commit that isn't in that history gets no diff.
+//! Diffs, `diffs/<slug>/<key>.patch`: in place, the change a scored commit (a promotion, or a
+//! PR that claimed a record) made to the editable paths, from the git history the site is
+//! built in; in patch mode, each submission's patch file, landed or (by its recorded blob id)
+//! from that history; for a research challenge, a builds-on submission's change from its
+//! parent. A commit or blob that isn't in that history gets no diff.
 //!
-//! An optional `state.json` (pipeline runs and open PRs, written by the deploy
-//! workflow) is fetched by the page at load time; without it the page is
-//! complete.
+//! `state.json` (pipeline runs and open PRs, written by the deploy workflow; a placeholder
+//! until then) is fetched by `enhance.js` for a challenge's open pull requests; without it
+//! the page is complete.
 
 use crate::challenge::Spec;
 use crate::pipeline::{current_record, read_results};
