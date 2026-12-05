@@ -1380,6 +1380,64 @@ fn research_targets_section(c: &Value) -> Option<Html> {
     Some(section("targets", "Reference points", body))
 }
 
+/// `#rules` "Rules at a glance": each axis (id, unit, which way is better), the open
+/// contracts and the runner, from `challenge.toml` (the script does not draw these).
+fn research_rules_section(c: &Value) -> Html {
+    let axes: Vec<Html> = arr(&c["axes"])
+        .iter()
+        .filter_map(|a| {
+            let id = a["id"].as_str().filter(|s| !s.trim().is_empty())?;
+            let unit = a["unit"].as_str().filter(|u| !u.trim().is_empty());
+            let better = if a["direction"] == "maximise" {
+                "higher is better"
+            } else {
+                "lower is better"
+            };
+            let mut li = el("code", &[], untrusted_plain(id));
+            li.push(untrusted_plain(&format!(
+                " ({}, {better})",
+                unit.unwrap_or("no unit")
+            )));
+            Some(el("li", &[], li))
+        })
+        .collect();
+    let axes = if axes.is_empty() {
+        text("–")
+    } else {
+        el("ul", &[("class", "research-axes")], Html::concat(axes))
+    };
+    let open: Vec<&str> = arr(&c["contracts"])
+        .iter()
+        .filter(|k| k["status"] != "deferred")
+        .filter_map(|k| k["id"].as_str())
+        .collect();
+    let contracts = if open.is_empty() {
+        text("–")
+    } else {
+        Html::concat(open.iter().enumerate().map(|(i, k)| {
+            let mut h = if i > 0 { text(", ") } else { Html::default() };
+            h.push(el("code", &[], untrusted_plain(k)));
+            h
+        }))
+    };
+    let runner = str_of(&c["runner"]);
+    let mut dl = dl_row("Axes", axes);
+    dl.push(dl_row("Open contracts", contracts));
+    dl.push(dl_row(
+        "Runner",
+        if runner.trim().is_empty() {
+            text("–")
+        } else {
+            untrusted_plain(runner)
+        },
+    ));
+    section(
+        "rules",
+        "Rules at a glance",
+        el("dl", &[("class", "facts")], dl),
+    )
+}
+
 /// `#research-app`: what `research.js` replaces, a sentence and a link to the same data.
 fn research_app(c: &Value) -> Html {
     let data = c["feed"]
@@ -1403,7 +1461,7 @@ fn research_app(c: &Value) -> Html {
 }
 
 /// The `<main>` of a research challenge's page: the header, the map (drawn by `research.js`),
-/// the accepted submissions, how to enter, why it matters, what it does not check (the threat
+/// the accepted submissions, the rules at a glance, how to enter, why it matters, what it does not check (the threat
 /// model and the context's cautions), reference points and the data.
 pub(crate) fn research_page(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
     let title = c["title"]
@@ -1424,6 +1482,7 @@ pub(crate) fn research_page(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html
     ));
     main.push(research_app(c));
     main.push(research_subs_section(c));
+    main.push(research_rules_section(c));
     main.push(enter_section(c, cfg, base_url));
     for part in [
         why_section(c),

@@ -505,7 +505,7 @@ mod tests {
         assert_eq!(run["metrics"]["script_bytes"], 1672);
         assert_eq!(run["metrics"]["fits_tx"], true);
         assert_eq!(run["metrics"]["guard"], "pass");
-        assert_eq!(run["paired_ratio"], 1.0);
+        assert_eq!(run["paired_ratio"], 1.1179);
         assert!(run.get("verify_detail").is_none() && run.get("host_policy").is_none());
         let m = public_metrics(
             &json!({"ok": 1, "Bad": 2, "nan": f64::NAN, "s": "<b>", "long": "a".repeat(30), "w": "pass"}),

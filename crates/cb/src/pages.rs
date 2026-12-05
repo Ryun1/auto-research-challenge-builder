@@ -1779,6 +1779,20 @@ mod tests {
         assert!(p.contains("id=\"data\""));
         // The threat model is shown, as on any challenge page.
         assert!(p.contains("id=\"not-checked\"") && p.contains("<li>the wall clock</li>"));
+        // The rules at a glance are server-rendered once; the script does not draw them.
+        let rules = p
+            .find("<section id=\"rules\"><h2>Rules at a glance</h2>")
+            .unwrap();
+        let rules = &p[rules..rules + p[rules..].find("</section>").unwrap()];
+        assert!(
+            rules.contains("<li><code>time_ms</code> (") && rules.contains("is better)</li>"),
+            "{rules}"
+        );
+        assert!(
+            rules.contains("<dt>Open contracts</dt><dd><code>main@1</code></dd>"),
+            "{rules}"
+        );
+        assert!(rules.contains("<dt>Runner</dt>"), "{rules}");
         // The script's data is the research fields only, in the one data block.
         assert_eq!(
             p.matches("<script id=\"site-data\" type=\"application/json\">")
@@ -1802,6 +1816,9 @@ mod tests {
             "drawChart",
             "state.json",
             "app-main",
+            "Rules at a glance",
+            "Open contracts",
+            "Runner",
         ] {
             assert!(!RESEARCH.contains(gone), "{gone}");
         }

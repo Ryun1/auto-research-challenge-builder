@@ -3,10 +3,11 @@
 // challenge's page, which embeds the data as #site-data and holds #research-app. Without
 // this script that page still lists every accepted submission.
 //
-// Every string in the data comes from a pull request. It reaches the page only as
-// textContent, or as an attribute value through attr(), which sets only the names in ATTRS
-// and passes every href through safeUrl. Nothing is parsed as markup and nothing is fetched
-// from another origin. crates/cb/src/pages/script_check.rs lists what this file may not use.
+// Every string in the data comes from a pull request. The DOM is built only through el()
+// and svg() (element names from TAGS, class names checked), text through textContent, and
+// attributes through attr() (names from ATTRS, every href through safeUrl). Nothing is parsed
+// as markup and nothing is fetched from another origin. crates/cb/src/pages/script_check.rs
+// pins these helpers and refuses everything else.
 "use strict";
 (function () {
   var app = document.getElementById("research-app");
@@ -24,12 +25,18 @@
   var R = { id: null, x: 0, y: 1, nd: false };
 
   // ---------- helpers ----------
-  var ATTRS = {
+  var ATTRS = Object.freeze({
     "class": 1, id: 1, type: 1, role: 1, tabindex: 1, "for": 1, value: 1, href: 1, rel: 1,
     download: 1, scope: 1, "aria-label": 1, "aria-current": 1, "aria-live": 1, "data-id": 1,
     "data-label": 1, viewBox: 1, width: 1, x: 1, y: 1, x1: 1, x2: 1, y1: 1, y2: 1, cx: 1, cy: 1,
     r: 1, "text-anchor": 1, transform: 1, visibility: 1
-  };
+  });
+  var TAGS = Object.freeze({
+    a: 1, button: 1, code: 1, dd: 1, details: 1, dialog: 1, div: 1, dl: 1, dt: 1, h2: 1, h3: 1,
+    input: 1, label: 1, li: 1, option: 1, p: 1, section: 1, select: 1, span: 1, summary: 1,
+    table: 1, tbody: 1, td: 1, th: 1, thead: 1, tr: 1, ul: 1,
+    svg: 1, g: 1, line: 1, circle: 1, text: 1, title: 1
+  });
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   // The one way this file sets an attribute: a name from ATTRS, an href through safeUrl.
   function attr(e, name, value) {
@@ -42,20 +49,29 @@
     e.setAttribute(name, value);
     return e;
   }
-  // Same-site relative paths ("../diffs/t/b.patch") and https://github.com/ links; else null.
+  // Paths on this site ("../diffs/t/b.patch", climbing at most to ROOT) and
+  // https://github.com/ links; else null.
   function safeUrl(u) {
     if (typeof u !== "string") return null;
     if (u.indexOf("https://github.com/") === 0) return /^https:\/\/github\.com\/[A-Za-z0-9._~\/-]*$/.test(u) ? u : null;
-    var rest = u.replace(/^(\.\.\/)+/, "");
+    var up = /^(\.\.\/)*/.exec(u)[0];
+    if (up.length > ROOT.length) return null;
+    var rest = u.slice(up.length);
     return /^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/.test(rest) ? u : null;
   }
+  // The only ways this file makes an element: a name from TAGS, a class of plain words.
   function el(tag, cls, text) {
+    if (!has(TAGS, tag)) throw new Error("element not allowed: " + tag);
     var e = document.createElement(tag);
-    if (cls) e.className = cls;
+    if (cls) {
+      if (!/^[a-z][a-z0-9 -]*$/.test(cls)) throw new Error("class not allowed");
+      e.className = cls;
+    }
     if (text !== undefined && text !== null) e.textContent = String(text);
     return e;
   }
   function svg(tag, attrs) {
+    if (!has(TAGS, tag)) throw new Error("element not allowed: " + tag);
     var e = document.createElementNS(SVG, tag);
     for (var k in attrs) if (has(attrs, k)) attr(e, k, attrs[k]);
     return e;
@@ -467,13 +483,14 @@
   }
   var dialog = null;
   function openDiff(path, id, title) {
+    if (!diffPath(path)) return;
     if (!dialog) {
       dialog = el("dialog", "diff-dialog");
       dialog.addEventListener("click", function (e) { if (e.target === dialog) dialog.close(); });
       document.body.appendChild(dialog);
     }
     dialog.textContent = "";
-    var raw = attr(attr(el("a", "ghost", "Raw patch"), "href", ROOT + path), "download", id + ".patch");
+    var raw = attr(attr(el("a", "ghost", "Raw patch"), "href", ROOT + diffPath(path)), "download", id + ".patch");
     var close = attr(el("button", "ghost", "Close"), "type", "button");
     close.addEventListener("click", function () { if (dialog.close) dialog.close(); else dialog.removeAttribute("open"); });
     var bodyBox = add(el("div", "diff-scroll"), el("p", "empty", "Loading…"));
@@ -482,7 +499,7 @@
     close.focus();
     var failed = function () { bodyBox.textContent = ""; add(bodyBox, empty("The diff could not be loaded.")); };
     if (typeof fetch !== "function") return failed();
-    fetch(ROOT + path).then(function (r) {
+    fetch(ROOT + diffPath(path)).then(function (r) {
       if (!r.ok) throw new Error(String(r.status));
       return r.text();
     }).then(function (t) {
@@ -541,20 +558,10 @@
     stat("Rejected", String(num(a.rejected) || 0));
     return dl;
   }
-  function researchAside() {
-    var s = section("research-rules", "Rules at a glance");
-    var dl = el("dl", "facts");
-    function row(k, v) { add(dl, add(el("div"), el("dt", null, k), el("dd", null, v))); }
-    row("Axes", axesOf().map(function (a) { return str(a.id); }).join(", ") || "–");
-    row("Open contracts", list(c.contracts).filter(function (k) { return k && k.status !== "deferred"; }).map(function (k) { return str(k.id); }).join(", ") || "–");
-    row("Runner", str(c.runner) || "–");
-    return add(s, dl);
-  }
-
   // ---------- mount ----------
   // Replaces the page's no-script sentence; the page's own heading and header stay as they are.
   app.textContent = "";
-  add(app, researchStats(), mapSection(), treeSection(), subPanel(), taxSection(), deferredSection(), researchAside());
+  add(app, researchStats(), mapSection(), treeSection(), subPanel(), taxSection(), deferredSection());
   if (MAP) drawMap(MAP);
   var resizeTimer = null, lastW = window.innerWidth;
   window.addEventListener("resize", function () {

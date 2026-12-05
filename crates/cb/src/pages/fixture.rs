@@ -360,6 +360,17 @@ fn entry(i: usize, row: &Row) -> Value {
         "infra_failed" | "rejected" => status,
         _ => "valid",
     };
+    // A promotion's runs are paired: candidate/record on one sample, here the value over the
+    // record standing before the entry (4 decimals), so the ratio agrees with the decision.
+    let record_then = ROWS[..i - 1]
+        .iter()
+        .rev()
+        .find(|r| r.2 == "baseline" || (r.1 == "promotion" && r.2 == "promoted"))
+        .and_then(|r| r.5);
+    let ratio = match (value, record_then) {
+        (Some(v), Some(rec)) => (v / rec * 10_000.0).round() / 10_000.0,
+        _ => 1.0,
+    };
     let n_runs = match (stage, value) {
         ("pr", Some(_)) => 1,
         ("pr", None) => 0,
@@ -373,7 +384,7 @@ fn entry(i: usize, row: &Row) -> Value {
                 "value": value,
                 "status": run_status,
                 "sandboxed": true,
-                "paired": if stage == "promotion" { json!({"ratio": 1.0}) } else { Value::Null },
+                "paired": if stage == "promotion" { json!({"ratio": ratio}) } else { Value::Null },
                 "host": HOST,
                 "metrics": metrics(id, value.or(claim).unwrap_or(1.0)),
             })
@@ -608,7 +619,7 @@ mod tests {
         );
         assert_eq!(rec["value"], 1.3418);
         assert_eq!(rec["runs"][0]["metrics"]["script_bytes"], 1672);
-        assert_eq!(rec["runs"][0]["paired"]["ratio"], 1.0);
+        assert_eq!(rec["runs"][0]["paired"]["ratio"], 1.1179); // 1.3418 / 1.2003
         let base = &r[0];
         assert_eq!(
             (base["status"].as_str(), base["value"].as_f64()),
