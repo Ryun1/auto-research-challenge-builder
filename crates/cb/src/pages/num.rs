@@ -189,22 +189,138 @@ fn bar(t: f64, dec: usize, up: bool) -> String {
     }
 }
 
-/// "≥ 1.3553" / "> …" / "≤ …" / "< …": to_beat rounded away from the record at `decimals`. None without to_beat.
-pub(crate) fn target_text(c: &Value) -> Option<String> {
-    bar_text(c, c["to_beat"].as_f64()?)
+/// `value_text` of `v`, with more decimals when the usual ones would print it on the other
+/// side of the challenge's bar than it is (`1.009996` beside `≥ 1.0100` reads `1.009996`, not
+/// `1.0100`), as `ratio_text` does for ratios.
+pub(crate) fn value_by_bar(c: &Value, v: Option<f64>) -> String {
+    let s = value_text(c, v);
+    let (Some(v), Some(bar)) = (v.filter(|v| v.is_finite()), challenge_bar(c)) else {
+        return s;
+    };
+    let maxi = c["direction"] == "maximise";
+    let side = clears(maxi, v, bar);
+    let x = if is_speedup(c) { "×" } else { "" };
+    let printed = |t: &str| parse(t.trim_end_matches('×'));
+    if printed(&s).is_none_or(|p| clears(maxi, p, bar) == side) {
+        return s;
+    }
+    for d in decimals(c).max(1) + 1..=17 {
+        let t = fixed(v, d);
+        if printed(&t).is_some_and(|p| clears(maxi, p, bar) == side) {
+            return t + x;
+        }
+    }
+    s
 }
 
-/// `target_text` for a bar `t` other than the challenge's own `to_beat` (the bar an earlier
-/// promotion had to clear). None when `t` is not finite.
-pub(crate) fn bar_text(c: &Value, t: f64) -> Option<String> {
+/// The step `bips` as a fraction (bips / 10 000). A step over 10 000 bips (100%) is not one a
+/// challenge is configured with; the site treats it as no step rather than print a bar or a
+/// ratio past zero.
+pub(crate) fn step_frac(bips: u64) -> f64 {
+    if bips > 10_000 {
+        0.0
+    } else {
+        bips as f64 / 10_000.0
+    }
+}
+
+/// The bar a value must clear against `record` with step `bips`: `(threshold, strict)`, from
+/// `pipeline::unpaired_bar`, the rule `pipeline::record` decides by. The one derivation of a
+/// bar on the site: `to_beat` and `to_beat_strict` in the challenge JSON, and every sentence
+/// that names what a decision had to beat or reach (a paired ratio is this against 1). None
+/// when the numbers overflow.
+pub(crate) fn bar_for(maximise: bool, record: f64, bips: u64) -> Option<(f64, bool)> {
+    crate::pipeline::unpaired_bar(record, step_frac(bips), maximise)
+}
+
+/// What a paired promotion's runs had to measure against the record, with step `bips`: `at
+/// least 1.0100×`, `more than 1×` (no step), `at most 0.9900×`, `less than 1×`.
+pub(crate) fn ratio_needed(maximise: bool, bips: u64) -> String {
+    let (t, strict) = bar_for(maximise, 1.0, bips).unwrap_or((1.0, true));
+    let t = if t == 1.0 {
+        "1".to_string()
+    } else {
+        format!("{t:.4}")
+    };
+    match (maximise, strict) {
+        (true, false) => format!("at least {t}×"),
+        (true, true) => format!("more than {t}×"),
+        (false, false) => format!("at most {t}×"),
+        (false, true) => format!("less than {t}×"),
+    }
+}
+
+/// Whether the challenge's promotions are decided against the record on the same samples
+/// (`cb score --against-record`, the Promote workflow's mode for every promotion): its newest
+/// decision on main (`promoted` or `valid_not_promoted`) carries a paired ratio on every run.
+/// The page knows only from the entries: before the first decision on main, false.
+pub(crate) fn paired_promotions(c: &Value) -> bool {
+    let attempts = c["attempts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    attempts
+        .iter()
+        .find(|e| {
+            e["stage"] == "promotion"
+                && matches!(
+                    e["status"].as_str(),
+                    Some("promoted" | "valid_not_promoted")
+                )
+        })
+        .and_then(|e| e["runs"].as_array())
+        .is_some_and(|runs| {
+            !runs.is_empty() && runs.iter().all(|r| r["paired_ratio"].as_f64().is_some())
+        })
+}
+
+/// Said under the bar (page, hub and brief) when promotions are paired and there is a bar:
+/// the bar is what a claim must reach at the pull request; on main the runs are compared with
+/// the record on the same samples.
+pub(crate) fn paired_bar_note(c: &Value) -> Option<String> {
+    if c["state"] == "closed" || challenge_bar(c).is_none() || !paired_promotions(c) {
+        return None;
+    }
+    let bips = c["min_improvement_bips"].as_u64().unwrap_or(0);
+    Some(format!(
+        "At the pull request a claim must reach this; on main both runs must measure {} the \
+         record on the same samples.",
+        ratio_needed(c["direction"] == "maximise", bips)
+    ))
+}
+
+/// Whether `x` clears the bar `(t, strict)` in the challenge's direction.
+pub(crate) fn clears(maximise: bool, x: f64, (t, strict): (f64, bool)) -> bool {
+    match (maximise, strict) {
+        (true, false) => x >= t,
+        (true, true) => x > t,
+        (false, false) => x <= t,
+        (false, true) => x < t,
+    }
+}
+
+/// The challenge's own bar: `to_beat` with `to_beat_strict` (the producer's `bar_for`). An
+/// entry without `to_beat_strict` is strict only when it has no step.
+pub(crate) fn challenge_bar(c: &Value) -> Option<(f64, bool)> {
+    let t = c["to_beat"].as_f64().filter(|t| t.is_finite())?;
+    let strict = c["to_beat_strict"]
+        .as_bool()
+        .unwrap_or_else(|| step_frac(c["min_improvement_bips"].as_u64().unwrap_or(0)) == 0.0);
+    Some((t, strict))
+}
+
+/// "≥ 1.3553" / "> …" / "≤ …" / "< …": the challenge's bar (`challenge_bar`) rounded away from
+/// the record at `decimals`. None without one.
+pub(crate) fn target_text(c: &Value) -> Option<String> {
+    bar_text(c, challenge_bar(c)?)
+}
+
+/// `target_text` for the bar `(t, strict)`; strict reads `>`/`<`. None when `t` is not finite.
+pub(crate) fn bar_text(c: &Value, (t, strict): (f64, bool)) -> Option<String> {
     let t = Some(t).filter(|t| t.is_finite())?;
     let maxi = c["direction"] == "maximise";
-    let step = c["min_improvement_bips"].as_u64().unwrap_or(0) > 0;
-    let op = match (maxi, step) {
-        (true, true) => "≥",
-        (true, false) => ">",
-        (false, true) => "≤",
-        (false, false) => "<",
+    let op = match (maxi, strict) {
+        (true, false) => "≥",
+        (true, true) => ">",
+        (false, false) => "≤",
+        (false, true) => "<",
     };
     let b = bar(t, decimals(c), maxi);
     let x = if is_speedup(c) { "×" } else { "" };
@@ -488,6 +604,82 @@ pub(crate) fn utc(s: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Review B Important 2: the bar is the pipeline's rule. `x` is what the pipeline's
+    /// unpaired `clears` would decide, written out here as in `pipeline::record`.
+    #[test]
+    fn the_bar_is_the_pipelines_rule() {
+        let pipeline = |maxi: bool, rec: f64, m: f64, x: f64| {
+            if maxi {
+                x > rec && x >= rec * (1.0 + m)
+            } else {
+                x < rec && x <= rec * (1.0 - m)
+            }
+        };
+        for maxi in [true, false] {
+            for rec in [-2.0, -0.5, 0.0, 1e-12, 0.5, 1.0, 2.0, 1234.5] {
+                for bips in [0, 1, 100, 2500, 10_000] {
+                    let bar = bar_for(maxi, rec, bips).unwrap();
+                    for k in -400..=400 {
+                        let x = rec + k as f64 * 0.01 * rec.abs().max(0.01);
+                        assert_eq!(
+                            clears(maxi, x, bar),
+                            pipeline(maxi, rec, bips as f64 / 10_000.0, x),
+                            "maxi {maxi} rec {rec} bips {bips} x {x}"
+                        );
+                    }
+                }
+            }
+        }
+        // The cases the review named.
+        let text = |dir: &str, rec: f64, bips: u64| {
+            let bar = bar_for(dir == "maximise", rec, bips).unwrap();
+            let c = json!({"direction": dir, "metric": "m", "min_improvement_bips": bips,
+                "record": {"value": rec}, "to_beat": bar.0, "to_beat_strict": bar.1,
+                "attempts": [{"value": 0.5}]});
+            minus(&target_text(&c).unwrap())
+        };
+        assert_eq!(text("maximise", -2.0, 100), "> −2.0000");
+        assert_eq!(text("maximise", 0.0, 100), "> 0.0000");
+        assert_eq!(text("maximise", 2.0, 100), "≥ 2.0200");
+        assert_eq!(text("minimise", 2.0, 100), "≤ 1.9800");
+        assert_eq!(text("minimise", -2.0, 100), "< −2.0000");
+        assert_eq!(text("minimise", 0.0, 100), "< 0.0000");
+        assert_eq!(text("maximise", 2.0, 0), "> 2.0000");
+        assert_eq!(text("minimise", 2.0, 0), "< 2.0000");
+        // A step over 100% is no step: never a bar past zero.
+        assert_eq!(text("minimise", 2.0, 10_001), "< 2.0000");
+        assert_eq!(text("maximise", 2.0, 10_001), "> 2.0000");
+        assert_eq!(step_frac(10_000), 1.0);
+        // Overflow: no bar.
+        assert_eq!(bar_for(true, f64::MAX, 100), None);
+        assert_eq!(bar_for(false, f64::NAN, 100), None);
+        // A paired ratio's bar is the same rule with the record at 1.
+        assert_eq!(ratio_needed(true, 100), "at least 1.0100×");
+        assert_eq!(ratio_needed(false, 100), "at most 0.9900×");
+        assert_eq!(ratio_needed(true, 0), "more than 1×");
+        assert_eq!(ratio_needed(false, 10_001), "less than 1×");
+    }
+
+    /// Review B Minor 2: a value is never printed on the other side of the bar than it is.
+    #[test]
+    fn a_value_is_never_printed_across_the_bar() {
+        let c = json!({"direction": "maximise", "metric": "m", "min_improvement_bips": 100,
+            "record": {"value": 1.0}, "to_beat": 1.01, "to_beat_strict": false,
+            "attempts": [{"value": 1.009996}]});
+        assert_eq!(target_text(&c).unwrap(), "≥ 1.0100");
+        assert_eq!(value_text(&c, Some(1.009996)), "1.0100");
+        assert_eq!(value_by_bar(&c, Some(1.009996)), "1.009996");
+        assert_eq!(value_by_bar(&c, Some(1.01)), "1.0100");
+        assert_eq!(value_by_bar(&c, Some(1.2)), "1.2000");
+        let c = json!({"direction": "minimise", "metric": "m", "min_improvement_bips": 0,
+            "record": {"value": 5.0}, "to_beat": 5.0, "to_beat_strict": true,
+            "attempts": [{"value": 4.99996}]});
+        // 4.99996 clears `< 5.0000`; at four decimals it would read 5.0000.
+        assert_eq!(value_by_bar(&c, Some(4.99996)), "4.99996");
+        assert_eq!(value_by_bar(&c, Some(5.0)), "5.0000");
+        assert_eq!(value_by_bar(&c, None), "–");
+    }
 
     /// A challenge whose `to_beat` is `t`; `whole` keeps every other value whole.
     fn ch(dir: &str, metric: &str, t: f64) -> Value {

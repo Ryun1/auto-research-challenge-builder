@@ -837,6 +837,25 @@ fn check_patch_runs(
     Ok(())
 }
 
+/// The bar an unpaired value must clear against the record `rec` with step `m`, by the rule
+/// `record`'s `clears` applies (maximise: `x > rec && x >= rec * (1 + m)`; minimise mirrored):
+/// the threshold, and whether reaching it exactly falls short (strict). When the step term lies
+/// on the near side of the record (a record at or below zero, or a step of 0), the record
+/// itself decides, strictly. None when either number is not finite. The status site states the
+/// bar from this, so the page and the pipeline cannot disagree.
+pub(crate) fn unpaired_bar(rec: f64, m: f64, maximise: bool) -> Option<(f64, bool)> {
+    let t = if maximise {
+        rec * (1.0 + m)
+    } else {
+        rec * (1.0 - m)
+    };
+    if !rec.is_finite() || !t.is_finite() {
+        return None;
+    }
+    let past = if maximise { t > rec } else { t < rec };
+    Some(if past { (t, false) } else { (rec, true) })
+}
+
 /// Decides and appends one attempt. `runs` are score outputs: two independent
 /// runs for promotion and baseline, one claim for a PR.
 pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Value, String> {

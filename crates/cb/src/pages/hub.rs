@@ -205,8 +205,11 @@ fn record_lines(c: &Value, closed: bool) -> Html {
             out.push(line(
                 "bar",
                 "Next record needs",
-                el("strong", &[("class", "bar-value")], text(&t)),
+                el("strong", &[("class", "bar-value")], text(&num::minus(&t))),
             ));
+        }
+        if let Some(note) = num::paired_bar_note(c) {
+            out.push(el("p", &[("class", "bar-note")], text(&note)));
         }
     }
     out

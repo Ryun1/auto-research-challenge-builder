@@ -152,6 +152,9 @@ fn standing(c: &Value) -> Vec<String> {
             "To set a record: {} {t} ({better} is better)",
             one_line(str_of(&c["metric"]))
         ));
+        if let Some(note) = super::num::paired_bar_note(c) {
+            out.push(note);
+        }
     }
     out
 }

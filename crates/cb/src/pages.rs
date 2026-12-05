@@ -438,18 +438,13 @@ pub fn challenge(
     let spec = Spec::load(&dir)?;
     let results = read_results(root, slug)?;
     let maximise = spec.challenge.direction == "maximise";
-    let m = spec.objective.min_improvement_bips as f64 / 10_000.0;
     let baseline = results.iter().find(|r| r["status"] == "baseline");
     let record = current_record(&results).filter(|r| r["status"] == "promoted");
     let current = current_record(&results).and_then(|r| r["value"].as_f64());
-    // What a promotion must reach (pipeline::record, unpaired form).
-    let to_beat = current.map(|v| {
-        if maximise {
-            v * (1.0 + m)
-        } else {
-            v * (1.0 - m)
-        }
-    });
+    // What a promotion must reach, and whether exactly reaching it falls short (the rule of
+    // pipeline::record, unpaired form).
+    let bar = current
+        .and_then(|v| num::bar_for(maximise, v, u64::from(spec.objective.min_improvement_bips)));
     let state = match (spec.challenge.status.as_str(), baseline.is_some()) {
         ("open", false) => "pending",
         ("open", true) => "open",
@@ -606,7 +601,8 @@ pub fn challenge(
             }
             rec
         }),
-        "to_beat": to_beat,
+        "to_beat": bar.map(|b| b.0),
+        "to_beat_strict": bar.map(|b| b.1),
         "board": board,
         "attempts": attempts,
         "submit_steps": submit_steps(&dir),
@@ -1643,6 +1639,68 @@ mod tests {
         assert!(!out.join("index.html").exists());
         let e = write(&root, &out, &["toy".into()], "t", "https://x").unwrap_err();
         assert!(e.contains("toy"), "{e}");
+    }
+
+    /// Review B Important 2, end to end: a record at or below zero is beaten only past itself,
+    /// so the JSON, the page, the hub and the brief all say so strictly.
+    #[test]
+    fn a_record_at_or_below_zero_is_a_strict_bar_everywhere() {
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let root = dir.join("challenges");
+        append_result(
+            &root,
+            json!({"stage": "promotion", "status": "promoted", "submission": "bob-lower", "value": -2.0,
+                   "by": "bob", "at": "2026-01-02T00:00:00Z"}),
+        );
+        let c = challenge_for_test(&root, "toy");
+        assert_eq!(c["to_beat"], -2.0);
+        assert_eq!(c["to_beat_strict"], true);
+        let op = if c["direction"] == "maximise" {
+            ">"
+        } else {
+            "<"
+        };
+        let out = dir.join("site");
+        write(&root, &out, &["toy".into()], "t", "https://x").unwrap();
+        let read = |p: &str| std::fs::read_to_string(out.join(p)).unwrap();
+        let want = format!("{} \u{2212}2<", if op == ">" { "&gt;" } else { "&lt;" });
+        assert!(
+            read("toy/index.html").contains(&want),
+            "{}",
+            read("toy/index.html")
+        );
+        assert!(read("index.html").contains(&want), "{}", read("index.html"));
+        assert!(
+            read("toy/agent.md").contains(&format!(" {op} ")),
+            "{}",
+            read("toy/agent.md")
+        );
+        assert!(!read("toy/agent.md").contains("≥") && !read("toy/agent.md").contains("≤"));
+    }
+
+    /// Review B Important 3: where promotions are paired against the record, the page, the hub
+    /// and the brief say the bar is the pull request's, and what decides on main.
+    #[test]
+    fn a_paired_challenge_says_what_decides_on_main() {
+        let (out, d) = crate::pages::layout::fixture_site("paired-note");
+        let c = &d["challenges"][0];
+        assert!(num::paired_promotions(c));
+        let note = num::paired_bar_note(c).unwrap();
+        assert!(note.starts_with(
+            "At the pull request a claim must reach this; on main both runs must measure at least 1."
+        ), "{note}");
+        assert!(
+            note.ends_with("× the record on the same samples."),
+            "{note}"
+        );
+        let read = |p: &str| std::fs::read_to_string(out.join(p)).unwrap();
+        assert!(read("aiken-lms/index.html").contains(&note));
+        assert!(read("index.html").contains(&note));
+        assert!(read("aiken-lms/agent.md").contains(&note));
+        // No paired decision on main yet: no such sentence.
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let c = challenge_for_test(&dir.join("challenges"), "toy");
+        assert!(!num::paired_promotions(&c) && num::paired_bar_note(&c).is_none());
     }
 
     #[test]

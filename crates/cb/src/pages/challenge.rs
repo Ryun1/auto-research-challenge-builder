@@ -193,6 +193,9 @@ fn bar_section(c: &Value) -> Html {
             if let Some(t) = num::target_text(c) {
                 body.push(el("p", &[("class", "bar-value")], text(&num::minus(&t))));
             }
+            if let Some(note) = num::paired_bar_note(c) {
+                body.push(el("p", &[("class", "bar-note")], text(&note)));
+            }
         }
     }
     let metric = format!("{}, {}", metric_label(c), better_words(c));
@@ -502,7 +505,7 @@ use crate::patch::strip_invisible;
 
 /// A number as the page prints it: `value_text`, with U+2212 for minus.
 fn value_html(c: &Value, v: Option<f64>) -> Html {
-    text(&num::minus(&num::value_text(c, v)))
+    text(&num::minus(&num::value_by_bar(c, v)))
 }
 
 /// Text with `code` spans between backticks, as `brief::limit_rows` writes them.

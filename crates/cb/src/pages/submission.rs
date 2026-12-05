@@ -144,11 +144,6 @@ fn entry_bips(e: &Value) -> Option<u64> {
     e["min_improvement_bips"].as_u64()
 }
 
-/// The step as a fraction: bips / 10 000.
-fn frac(bips: u64) -> f64 {
-    bips as f64 / 10_000.0
-}
-
 /// The step in percent: `1%`, `2.5%`; None when it is 0.
 fn step_pct(bips: u64) -> Option<String> {
     if bips == 0 {
@@ -161,23 +156,25 @@ fn step_pct(bips: u64) -> Option<String> {
     ))
 }
 
-/// Whether a candidate/record ratio clears a step `m`, as `pipeline::record`'s `clears`.
-fn ratio_clears(c: &Value, m: f64, x: f64) -> bool {
-    if c["direction"] == "maximise" {
-        x > 1.0 && x >= 1.0 + m
-    } else {
-        x < 1.0 && x <= 1.0 - m
-    }
+/// The bar a paired mean ratio had to clear with step `bips`: the record's own bar
+/// (`num::bar_for`) with the record at 1.
+fn ratio_bar(c: &Value, bips: u64) -> (f64, bool) {
+    num::bar_for(c["direction"] == "maximise", 1.0, bips).unwrap_or((1.0, true))
+}
+
+/// Whether a candidate/record ratio clears the step `bips`, as `pipeline::record`'s `clears`.
+fn ratio_clears(c: &Value, bips: u64, x: f64) -> bool {
+    num::clears(c["direction"] == "maximise", x, ratio_bar(c, bips))
 }
 
 /// A mean ratio as `1.0209×`: at least 4 decimals, more when 4 would put it on the other
-/// side of the bar (of step `m`; with no step known, of 1) than it is.
-fn ratio_text(c: &Value, m: f64, x: f64) -> String {
-    let side = ratio_clears(c, m, x);
+/// side of the bar (of step `bips`; with no step known, of 1) than it is.
+fn ratio_text(c: &Value, bips: u64, x: f64) -> String {
+    let side = ratio_clears(c, bips, x);
     for d in 4..=15 {
         let s = format!("{x:.d$}");
         if s.parse::<f64>()
-            .is_ok_and(|p| ratio_clears(c, m, p) == side)
+            .is_ok_and(|p| ratio_clears(c, bips, p) == side)
         {
             return format!("{s}×");
         }
@@ -187,21 +184,16 @@ fn ratio_text(c: &Value, m: f64, x: f64) -> String {
 
 /// The ratio a paired promotion had to reach with step `bips`.
 fn ratio_needed(c: &Value, bips: u64) -> String {
-    let m = frac(bips);
-    match (c["direction"] == "maximise", bips > 0) {
-        (true, true) => format!("at least {:.4}×", 1.0 + m),
-        (true, false) => "more than 1×".into(),
-        (false, true) => format!("at most {:.4}×", 1.0 - m),
-        (false, false) => "less than 1×".into(),
-    }
+    num::ratio_needed(c["direction"] == "maximise", bips)
 }
 
-/// `<record>, by <by><step>` for an unpaired decision; just `<record>` when the step is 0 or
-/// the record is at or below zero (the bar `record × (1 ± m)` then lies on the near side of
-/// the record, so the record itself is what had to be beaten).
+/// `<record>, by <by><step>` for an unpaired decision; just `<record>` when the bar
+/// (`num::bar_for`) is the record itself: a step of 0, or a record at or below zero (the step
+/// term `record × (1 ± m)` then lies on the near side of the record).
 fn record_and_step(c: &Value, record: f64, bips: u64, by: &str) -> String {
     let rec = vt(c, Some(record));
-    match step_pct(bips).filter(|_| record > 0.0) {
+    let strict = num::bar_for(c["direction"] == "maximise", record, bips).is_none_or(|b| b.1);
+    match step_pct(bips).filter(|_| !strict) {
         Some(pct) => format!("{rec}, by {by}{pct}"),
         None => rec,
     }
@@ -214,12 +206,12 @@ fn record_sentence(c: &Value, e: Option<&Value>) -> Html {
     let sentence = match (e.and_then(rule_of), bips) {
         (Some(Rule::Paired { mean }), Some(b)) => format!(
             "Record: on main its runs averaged {} the record on the same samples; it needed {}.",
-            ratio_text(c, frac(b), mean),
+            ratio_text(c, b, mean),
             ratio_needed(c, b)
         ),
         (Some(Rule::Paired { mean }), None) => format!(
             "Record: on main its runs averaged {} the record on the same samples.",
-            ratio_text(c, 0.0, mean)
+            ratio_text(c, 0, mean)
         ),
         (Some(Rule::Unpaired { record }), Some(b)) => format!(
             "Record: both runs on main beat the record before it, {}.",
@@ -243,18 +235,18 @@ fn valid_sentence(c: &Value, e: Option<&Value>) -> Html {
         (Some(Rule::Paired { mean }), Some(0)) => format!(
             "Valid on main, but it did not beat the record on the same samples: its runs \
              averaged {}; it needed {}.",
-            ratio_text(c, 0.0, mean),
+            ratio_text(c, 0, mean),
             ratio_needed(c, 0)
         ),
         (Some(Rule::Paired { mean }), Some(b)) => format!(
             "Valid on main, but not past the record by the minimum step: its runs averaged {} \
              the record on the same samples; it needed {}.",
-            ratio_text(c, frac(b), mean),
+            ratio_text(c, b, mean),
             ratio_needed(c, b)
         ),
         (Some(Rule::Paired { mean }), None) => format!(
             "{NOT} Its runs averaged {} the record on the same samples.",
-            ratio_text(c, 0.0, mean)
+            ratio_text(c, 0, mean)
         ),
         (Some(Rule::Unpaired { record }), Some(b)) => format!(
             "Valid on main, but its runs did not beat the record before it, {}.",
@@ -308,6 +300,19 @@ fn with_reason(lead: &str, reason: &str, tail: &str) -> Html {
 
 const UNKNOWN: &str = "The outcome recorded for this submission is not one this page knows.";
 
+/// In place, a promotion whose runs failed: `promote.yml` reverts every promotion that is not
+/// promoted, and nothing runs it again.
+pub(crate) const FAILED_ON_MAIN_REVERTED: &str = "Its runs on main failed for reasons outside the change, and the change was reverted. Open a new pull request to try again.";
+/// Either mode, a pull request whose run failed: a new push runs the check again.
+pub(crate) const FAILED_AT_PR: &str =
+    "The last run failed for reasons outside the submission; push again to re-run.";
+/// Patch mode, a landed patch whose newest promotion entry is `infra_failed`: the drain stops
+/// retrying it, and a maintainer decides what happens next.
+pub(crate) const FAILED_ON_MAIN_LANDED: &str = "Landed; its runs on main failed for reasons outside the submission, and it is waiting for a maintainer.";
+/// Patch mode, a run that failed on main for a patch that is not in the tree.
+const FAILED_ON_MAIN: &str =
+    "Its runs on main failed for reasons outside the submission; it is waiting for a maintainer.";
+
 /// The verdict sentence of a patch, from `data::verdict`.
 fn patch_verdict(c: &Value, item: &Value, entries: &[(usize, &Value)]) -> Html {
     let last = entries.last().map(|(_, e)| *e);
@@ -339,16 +344,26 @@ fn patch_verdict(c: &Value, item: &Value, entries: &[(usize, &Value)]) -> Html {
             reason("rejected"),
             " Its patch was removed.",
         ),
-        "deciding" if item["landed"] == true => text("Landed; waiting for the two runs on main."),
+        "deciding" if item["landed"] == true => {
+            // The newest decision on main failed: nothing re-runs it on its own.
+            let newest_promotion = entries
+                .iter()
+                .rev()
+                .find(|(_, e)| e["stage"] == "promotion");
+            if newest_promotion.is_some_and(|(_, e)| e["status"] == "infra_failed") {
+                text(FAILED_ON_MAIN_LANDED)
+            } else {
+                text("Landed; waiting for the two runs on main.")
+            }
+        }
         "deciding" => text("Checked at the pull request. Not on main."),
         "failed_checks" => with_reason(
             "Failed checks at the pull request",
             last.map_or("", |e| str_of(&e["reason"])),
             " Not on main.",
         ),
-        "run_failed" => {
-            text("The last run failed for reasons outside the submission; it will be retried.")
-        }
+        "run_failed" if last.is_some_and(|e| e["stage"] == "promotion") => text(FAILED_ON_MAIN),
+        "run_failed" => text(FAILED_AT_PR),
         _ => text(UNKNOWN),
     }
 }
@@ -382,9 +397,9 @@ fn inplace_verdict(c: &Value, newest: usize) -> Html {
         ("pr", "valid_not_promoted") => {
             text("Valid at the pull request, but not past the record by the minimum step.")
         }
-        (_, "infra_failed") => {
-            text("The last run failed for reasons outside the submission; it will be retried.")
-        }
+        ("promotion", "infra_failed") => text(FAILED_ON_MAIN_REVERTED),
+        ("pr", "infra_failed") => text(FAILED_AT_PR),
+        (_, "infra_failed") => text("The last run failed for reasons outside the submission."),
         _ => text(UNKNOWN),
     }
 }
@@ -681,6 +696,7 @@ fn inplace_page(
 mod tests {
     use super::super::html;
     use super::super::layout::{check_links, fixture_site};
+    use super::{FAILED_AT_PR, FAILED_ON_MAIN_LANDED, FAILED_ON_MAIN_REVERTED};
     use serde_json::json;
 
     fn page(out: &std::path::Path, rel: &str) -> String {
@@ -832,12 +848,7 @@ mod tests {
                 "valid_claim_better",
                 "Checked at the pull request. Not on main.",
             ),
-            (
-                "run_failed",
-                false,
-                "infra_failed",
-                "The last run failed for reasons outside the submission; it will be retried.",
-            ),
+            ("run_failed", false, "infra_failed", FAILED_AT_PR),
             ("weird", true, "promoted", "not one this page knows"),
             ("", true, "promoted", "not one this page knows"),
         ] {
@@ -951,6 +962,82 @@ mod tests {
             super::submission_page(&c, &"1".repeat(40), &cfg(), &[]),
             None
         );
+    }
+
+    /// Review B Important 1, on the fixture: a run that failed at the pull request says to push
+    /// again; a landed patch whose newest decision on main failed waits for a maintainer.
+    #[test]
+    fn a_failed_run_says_what_happens_next_on_the_fixture() {
+        let repo = crate::pages::fixture::pq_repo();
+        let results = repo.join("challenges/aiken-lms/results.jsonl");
+        let text = std::fs::read_to_string(&results).unwrap();
+        // frank-w-batch is landed and claims a record; its first run on main fails. A new
+        // id's only run, at its pull request, fails too.
+        let more = [
+            json!({"at": "2026-12-04T14:00:00Z", "stage": "promotion", "status": "infra_failed",
+                   "submission": "frank-w-batch", "by": "frank", "value": null, "runs": [],
+                   "reason": "a run failed for infrastructure reasons"}),
+            json!({"at": "2026-12-04T15:00:00Z", "stage": "pr", "status": "infra_failed",
+                   "submission": "erin-again", "by": "erin", "value": null, "runs": [],
+                   "reason": "a run failed for infrastructure reasons", "pr": 9}),
+        ];
+        let more: String = more.iter().map(|e| format!("{e}\n")).collect();
+        std::fs::write(&results, format!("{text}{more}")).unwrap();
+        let out = crate::paths::scratch("failed-runs-fixture");
+        crate::pages::write(&repo.join("challenges"), &out, &[], "t", "https://x/").unwrap();
+        let frank = page(&out, "aiken-lms/s/frank-w-batch.html");
+        assert!(frank.contains(FAILED_ON_MAIN_LANDED), "{frank}");
+        let erin = page(&out, "aiken-lms/s/erin-again.html");
+        assert!(erin.contains(FAILED_AT_PR), "{erin}");
+        // alice-unrolled's failed run was followed by a decision: its page reads the decision.
+        let alice = page(&out, "aiken-lms/s/alice-unrolled.html");
+        assert!(!alice.contains("reasons outside"), "{alice}");
+        for p in [&frank, &erin, &alice] {
+            assert!(!p.contains("retried"));
+        }
+    }
+
+    /// Review B Important 1, on the two real shapes in this repository's ledger-cbor results:
+    /// in place, a promotion whose runs failed was reverted (one run failed; two runs disagreed).
+    #[test]
+    fn a_failed_run_says_what_happens_next_on_ledger_cbor() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges");
+        let lines = std::fs::read_to_string(root.join("ledger-cbor/results.jsonl")).unwrap();
+        let failed: Vec<(String, String)> = lines
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|e| e["status"] == "infra_failed")
+            .map(|e| {
+                (
+                    e["stage"].as_str().unwrap().into(),
+                    e["commit"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        let on_main: Vec<&String> = failed
+            .iter()
+            .filter(|(s, _)| s == "promotion")
+            .map(|(_, c)| c)
+            .collect();
+        assert_eq!(on_main.len(), 2, "{failed:?}");
+        let mut patches = Vec::new();
+        let c =
+            crate::pages::challenge(&root, &root.join("none"), "ledger-cbor", true, &mut patches)
+                .unwrap();
+        for commit in on_main {
+            let h = render(&c, commit);
+            assert!(h.contains(FAILED_ON_MAIN_REVERTED), "{commit}: {h}");
+            assert!(!h.contains("retried"));
+        }
+        // Its pull request's three failed runs were followed by a push that ran: the page reads
+        // the newest entry, a claim (the push the sentence asks for).
+        let at_pr = failed
+            .iter()
+            .find(|(s, _)| s == "pr")
+            .map(|(_, c)| c)
+            .unwrap();
+        let h = render(&c, at_pr);
+        assert!(h.contains("Claims a record at the pull request") && !h.contains("retried"));
     }
 
     /// Found by eye (Task 16): a replaced in-place record's page said "Was the record until …"

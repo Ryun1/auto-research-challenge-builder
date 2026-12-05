@@ -413,15 +413,26 @@ The other verdicts:
 - "Was the record until <the next record>."
 - "Rejected on main: <reason>. Its patch was removed." (in place: "The change
   was reverted.")
-- "Landed; waiting for the two runs on main."
+- "Landed; waiting for the two runs on main." When the newest decision on main
+  of a landed patch failed for reasons outside it (`infra_failed`), nothing
+  runs it again on its own: "Landed; its runs on main failed for reasons
+  outside the submission, and it is waiting for a maintainer."
 - "Checked at the pull request. Not on main."
 - "Failed checks at the pull request: <reason>. Not on main." (in place, without
   "Not on main.")
 - In place, at the pull request: "Claims a record at the pull request; only the
   two runs on main decide." and "Valid at the pull request, but not past the
   record by the minimum step."
-- "The last run failed for reasons outside the submission; it will be
-  retried."
+- A run that failed for reasons outside the submission (`infra_failed`):
+  - at the pull request (either mode): "The last run failed for reasons outside
+    the submission; push again to re-run." A new push runs the check again;
+  - in place, on main: "Its runs on main failed for reasons outside the change,
+    and the change was reverted. Open a new pull request to try again." The
+    Promote workflow reverts every promotion that does not become the record,
+    and nothing runs it again;
+  - patch mode, on main, for a patch that is not in the tree: "Its runs on main
+    failed for reasons outside the submission; it is waiting for a
+    maintainer."
 - For an outcome the page does not know: "The outcome recorded for this
   submission is not one this page knows."
 
@@ -467,6 +478,26 @@ The notes and the diff are rendered on the server as text, with no script: a
 - Halves round away from zero, a zero never has a minus sign, a non-finite
   value prints as `–`, and very large or very small values print in scientific
   form. A bar is never rounded toward the record.
+- **The bar is the pipeline's rule.** `pipeline::record` lets a value `x` beat
+  the record `r` with step `m` (`min_improvement_bips / 10000`) when
+  `x > r and x ≥ r × (1 + m)` (maximise; mirrored for minimise). The site
+  derives every bar it prints from one function beside that rule
+  (`pipeline::unpaired_bar`): normally `≥ r × (1 + m)` (`≤ r × (1 − m)`); but
+  when that term lies on the near side of the record (a record at or below
+  zero, or a step of 0) the record itself decides, and the bar reads `> r`
+  (`< r`). The challenge JSON carries it as `to_beat` and `to_beat_strict`
+  (an addition). A step over 10000 bips is treated as no step, and a bar that
+  overflows is not shown. The verdict sentences use the same function.
+- A value printed beside the bar (the attempts table, the leaderboard) gets
+  more decimals when the usual ones would put it on the other side of the bar
+  than it is: a claim of 1.009996 under `≥ 1.0100` reads `1.009996`.
+- **Paired challenges.** When the newest decision on main carries a paired
+  ratio on every run (the Promote workflow scores every promotion with
+  `--against-record`), the page, the hub and the brief add under the bar: "At
+  the pull request a claim must reach this; on main both runs must measure at
+  least 1.0100× the record on the same samples." (with the challenge's own
+  step; `at most …` when lower is better). The page knows this only from the
+  entries, so a challenge with no decision on main yet does not say it.
 - A headline value (a record, the baseline, the bar, a chart label) of 1000 or
   more is printed as a whole number grouped with commas (`3,383,000,000`).
 - A measured value of a million or more is shown in groups of three digits,
