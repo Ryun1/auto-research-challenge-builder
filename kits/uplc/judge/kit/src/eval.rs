@@ -1643,8 +1643,33 @@ mod tests {
         };
         let two64 = BigInt::from(1u8) << 64u32;
         let neg64 = -two64.clone();
+        // Row 1: a constrData tag below 0 or of 2^64 or more is "overflow".
+        for n in [&BigInt::from(-1), &two64] {
+            assert_eq!(
+                code(&format!(
+                    "(program 1.1.0 [[(builtin constrData) (con integer {n})] (con (list data) [])])"
+                )),
+                "overflow",
+                "{n}"
+            );
+        }
         // Row 3: a start or a length of 2^64 or more panics; a negative
-        // start is clamped to 0 and returns a value.
+        // start or length is clamped to 0 and returns a value.
+        assert_eq!(
+            code(&format!(
+                "(program 1.1.0 [[[(builtin sliceByteString) (con integer {two64})] \
+                 (con integer 1)] (con bytestring #0000)])"
+            )),
+            "evaluator-panic"
+        );
+        assert_eq!(
+            eval_src(&format!(
+                "(program 1.1.0 [[[(builtin sliceByteString) (con integer 0)] \
+                 (con integer {neg64})] (con bytestring #0000)])"
+            ))
+            .outcome,
+            Outcome::Bytes(vec![])
+        );
         assert_eq!(
             code(&format!(
                 "(program 1.1.0 [[[(builtin sliceByteString) (con integer 0)] \
@@ -1674,17 +1699,19 @@ mod tests {
                     "{b} {n}"
                 );
             }
-            let inside = format!(
-                "(program 1.1.0 [[(builtin {b}) (con bytestring #00)] (con integer {})])",
-                i64::MAX
-            );
-            assert!(
-                matches!(eval_src(&inside).outcome, Outcome::Bytes(_)),
-                "{inside}"
-            );
+            for n in [i64::MAX, i64::MIN] {
+                let inside = format!(
+                    "(program 1.1.0 [[(builtin {b}) (con bytestring #00)] (con integer {n})])"
+                );
+                assert!(
+                    matches!(eval_src(&inside).outcome, Outcome::Bytes(_)),
+                    "{inside}"
+                );
+            }
         }
         // Row 2: a base or an exponent outside [-2^8191, 2^8191 - 1] is
-        // "overflow" (with a modulus other than 1).
+        // "overflow" when the modulus is in [2, 2^8191 - 1]; modulus 1
+        // returns 0 first, and a modulus outside [1, 2^8191 - 1] is row 5.
         let ub = (BigInt::from(1u8) << 8191u32) - 1;
         let lb = -(BigInt::from(1u8) << 8191u32);
         let expmod = |b: &BigInt, e: &BigInt, m: &BigInt| {
@@ -1702,6 +1729,11 @@ mod tests {
         ] {
             assert_eq!(code(&expmod(&b, &e, &seven)), "overflow", "{b} {e}");
         }
+        assert_eq!(code(&expmod(&(&ub + 1), &two, &ub)), "overflow");
+        assert_eq!(
+            eval_src(&expmod(&(&ub + 1), &two, &BigInt::from(1u8))).outcome,
+            Outcome::Int(BigInt::from(0u8))
+        );
         assert!(matches!(
             eval_src(&expmod(&ub, &ub, &seven)).outcome,
             Outcome::Int(_)
@@ -1715,6 +1747,25 @@ mod tests {
             "outside-natural-bounds"
         );
         assert!(EVALUATION_ERROR_CODES.contains(&"outside-natural-bounds"));
+        // Row 6: an indexByteString index outside the signed 128-bit range
+        // [-2^127, 2^127 - 1] panics; at the range's ends it is the ordinary
+        // out-of-bounds error.
+        let i128_over = BigInt::from(1u8) << 127u32;
+        let i128_under = -(BigInt::from(1u8) << 127u32) - 1;
+        let index = |n: &BigInt| {
+            format!("(program 1.1.0 [[(builtin indexByteString) (con bytestring #00)] (con integer {n})])")
+        };
+        for n in [&i128_over, &i128_under] {
+            assert_eq!(code(&index(n)), "evaluator-panic", "{n}");
+        }
+        for n in [i128::MAX, i128::MIN] {
+            assert_eq!(
+                code(&index(&BigInt::from(n))),
+                "bytestring-out-of-bounds",
+                "{n}"
+            );
+        }
+        assert!(EVALUATION_ERROR_CODES.contains(&"bytestring-out-of-bounds"));
         assert!(EVALUATION_ERROR_CODES.contains(&"error-term"));
     }
 

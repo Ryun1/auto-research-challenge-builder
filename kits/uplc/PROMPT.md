@@ -94,7 +94,8 @@ lovelace to run plus 285 for its bytes. `λa b. a + b` (14 bytes) gets
   from the node"): `constrData` with a tag below 0 or of 2^64 or more,
   `expModInteger` with a base or exponent outside [−2^8191, 2^8191 − 1] or
   a modulus above 2^8191 − 1, `sliceByteString` with a start or a length of 2^64
-  or more, and `shiftByteString` or `rotateByteString` by an amount outside
+  or more, `indexByteString` with an index outside [−2^127, 2^127 − 1], and
+  `shiftByteString` or `rotateByteString` by an amount outside
   [−2^63, 2^63 − 1].
 
 On mainnet an integer past ±2^262143 or a bytestring over 65,536 bytes
