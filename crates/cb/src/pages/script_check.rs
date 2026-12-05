@@ -30,7 +30,8 @@
 //!   `href` through `safeUrl`. The words in [`PIN_WORDS`] may appear only inside the exact
 //!   texts a row pins, each the number of times it says: this is also how the few navigation
 //!   and storage calls a script needs are allowed (`location.replace(legacy)` right after
-//!   `CB.legacyTarget`, `localStorage` under one key, `document.execCommand("copy")`).
+//!   `CB.legacyTarget`, `localStorage` under one key, `document.execCommand("copy")`,
+//!   `removeAttribute` of one named attribute).
 //! - **Every `/` in code is on a pinned line.** Outside strings and comments a `/` may appear
 //!   only on a line whose whole text (leading whitespace trimmed) is one of the row's
 //!   [`Expect::lines`], each the number of times it says: every regular expression and
@@ -270,6 +271,7 @@ const PIN_WORDS: &[&str] = &[
     "replaceState",
     "localStorage",
     "sessionStorage",
+    "removeAttribute",
 ];
 
 /// Element names a script's `TAGS` table may list.
@@ -592,6 +594,16 @@ pub(crate) const RESEARCH_JS: Expect = Expect {
         ("className", "e.className = cls", Some(1)),
         ("ATTRS", "has(ATTRS, key)", Some(1)),
         ("TAGS", "has(TAGS, tag)", Some(2)),
+        (
+            "removeAttribute",
+            "n.removeAttribute(\"aria-current\")",
+            Some(1),
+        ),
+        (
+            "removeAttribute",
+            "dialog.removeAttribute(\"open\")",
+            Some(1),
+        ),
     ],
     guards: HELPER_GUARDS,
     lines: &[
@@ -657,6 +669,10 @@ const LEGACY_REDIRECT: &str = "var legacy = CB.legacyTarget(location.hash, slugs
 const THEME_GET: &str = "localStorage.getItem(\"cb-theme\")";
 const THEME_SET: &str = "localStorage.setItem(\"cb-theme\", t)";
 const COPY_FALLBACK: &str = "document.execCommand(\"copy\")";
+/// The system theme: `<html>` loses its `data-theme`.
+const THEME_SYSTEM: &str = "html.removeAttribute(\"data-theme\")";
+/// A click outside or Escape closes the header's menu: only its `open` goes.
+const MENU_CLOSE: &str = "m.removeAttribute(\"open\")";
 
 pub(crate) const ENHANCE_JS: Expect = Expect {
     name: "enhance.js",
@@ -706,6 +722,8 @@ pub(crate) const ENHANCE_JS: Expect = Expect {
         ("localStorage", THEME_GET, Some(1)),
         ("localStorage", THEME_SET, Some(1)),
         ("execCommand", COPY_FALLBACK, Some(1)),
+        ("removeAttribute", THEME_SYSTEM, Some(1)),
+        ("removeAttribute", MENU_CLOSE, Some(1)),
     ],
     guards: HELPER_GUARDS,
     lines: &[
@@ -1750,12 +1768,19 @@ mod tests {
                 "var legacy = s; if (legacy !== null) location.replace(legacy);",
                 R_PIN,
             ),
-            // history: none at all, the attempts filter's own hash included
+            // history: none at all
             ("history.replaceState(null, \"\", s);", R_PIN),
             ("history.replaceState(null, \"\", \"/evil\");", R_PIN),
-            ("history.replaceState(null, \"\", CB.filterHash(f));", R_PIN),
-            ("history.pushState(null, \"\", CB.filterHash(f));", R_WORD),
-            ("CB.filterHash(f);", R_GLOBAL),
+            ("history.pushState(null, \"\", s);", R_WORD),
+            // removeAttribute: the theme's data-theme and a menu's open, once each
+            ("x.removeAttribute(\"onclick\");", R_PIN),
+            ("x.removeAttribute(\"hidden\");", R_PIN),
+            ("x.removeAttribute(k);", R_PIN),
+            ("x.removeAttribute(\"open\");", R_PIN),
+            ("html.removeAttribute(\"data-theme\");", R_PIN),
+            // the join page's picker: no class but through el() and attr()
+            ("c.className = \"joincard hidden\";", R_PIN),
+            ("c.classList.add(\"hidden\");", R_WORD),
             // localStorage: one key, read and written as pinned
             ("localStorage.setItem(k, v);", R_PIN),
             ("localStorage.getItem(k);", R_PIN),
@@ -1787,8 +1812,11 @@ mod tests {
             ("localStorage.getItem(\"cb-theme\");", R_PIN),
             ("document.execCommand(\"copy\");", R_PIN),
             ("navigator.clipboard.writeText(s);", R_GLOBAL),
-            ("history.replaceState(null, \"\", CB.filterHash(f));", R_PIN),
+            ("history.replaceState(null, \"\", s);", R_PIN),
             ("CB.relTime(s);", R_GLOBAL),
+            ("x.removeAttribute(\"onclick\");", R_PIN),
+            ("x.removeAttribute(\"open\");", R_PIN),
+            ("n.removeAttribute(\"aria-current\");", R_PIN),
         ] {
             refused(&RESEARCH_JS, super::super::RESEARCH, snippet, rule);
         }

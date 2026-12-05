@@ -14,10 +14,11 @@
 
   // helpers (the same text as research.js's; the scan pins both)
   var ATTRS = Object.freeze({
-    "class": 1, href: 1, rel: 1, title: 1, "aria-label": 1, "aria-live": 1, "data-theme": 1
+    "class": 1, href: 1, rel: 1, title: 1, id: 1, "for": 1, value: 1, "aria-label": 1,
+    "aria-live": 1, "data-theme": 1
   });
   var TAGS = Object.freeze({
-    a: 1, bdi: 1, li: 1, p: 1, span: 1, ul: 1
+    a: 1, bdi: 1, label: 1, li: 1, option: 1, p: 1, select: 1, span: 1, ul: 1
   });
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   // The one way this file sets an attribute: a name from ATTRS, an href through safeUrl.
@@ -187,6 +188,68 @@
     }).catch(function () { /* no state: the link to GitHub stays */ });
   }
 
+  // the header's Challenges menu: a click outside it or Escape closes it
+  function menus() {
+    var list = document.querySelectorAll("details.menu");
+    // Closes every open menu that `target` is outside of (any, when `all`); the focus goes
+    // back to the summary of a menu that held it.
+    function shut(target, all) {
+      each(list, function (m) {
+        var inside = m.contains(target);
+        if (!m.open || (inside && !all)) return;
+        m.removeAttribute("open");
+        var s = m.querySelector("summary");
+        if (inside && s) s.focus();
+      });
+    }
+    if (!list.length) return;
+    document.addEventListener("click", function (ev) { shut(ev.target, false); });
+    document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") shut(ev.target, true); });
+  }
+
+  // the join page: a select of the patch-mode challenges (the cards with a prompt) shows
+  // one of their cards at a time; the in-place and research cards always show
+  function joinPicker() {
+    if (!document.querySelector(".joinlist")) return;
+    var cards = [];
+    each(document.querySelectorAll("article.joincard"), function (c) {
+      var id = c.getAttribute("id") || "";
+      if (id.indexOf("join-") === 0 && c.querySelector("pre.code")) cards.push(c);
+    });
+    if (!cards.length) return;
+    var pick = attr(el("select"), "id", "joinpick");
+    cards.forEach(function (c) {
+      var h = c.querySelector("h2");
+      var slug = c.getAttribute("id").slice(5);
+      add(pick, attr(el("option", null, h && h.textContent ? h.textContent : slug), "value", slug));
+    });
+    function show(slug) {
+      cards.forEach(function (c) {
+        if (c.getAttribute("id") === "join-" + slug) attr(c, "class", "joincard");
+        else attr(c, "class", "joincard hidden");
+      });
+      pick.value = slug;
+    }
+    // the slug of the card `ref` ("#join-<slug>") names, or null
+    function named(ref) {
+      for (var i = 0; i < cards.length; i++) {
+        if ("#" + cards[i].getAttribute("id") === ref) return cards[i].getAttribute("id").slice(5);
+      }
+      return null;
+    }
+    pick.addEventListener("change", function () { show(pick.value); });
+    // the list's links to these cards pick the card they name
+    each(document.querySelectorAll(".joinlist a"), function (a) {
+      a.addEventListener("click", function () {
+        var s = named(a.getAttribute("href"));
+        if (s !== null) show(s);
+      });
+    });
+    var label = attr(el("label", null, "Show the prompt for "), "for", "joinpick");
+    cards[0].parentNode.insertBefore(add(el("p"), label, pick), cards[0]);
+    show(named(location.hash) || cards[0].getAttribute("id").slice(5));
+  }
+
   function guarded(f) {
     try { f(); } catch (e) { /* this feature stays as the server rendered it */ }
   }
@@ -197,5 +260,7 @@
     guarded(copyButtons);
     guarded(times);
     guarded(openPrs);
+    guarded(menus);
+    guarded(joinPicker);
   });
 })();

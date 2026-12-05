@@ -58,7 +58,8 @@ const STYLE: &str = include_str!("../assets/site/style.css");
 const RESEARCH: &str = include_str!("../assets/site/research.js");
 /// Pure functions every page's scripts share (the global `CB`); tested by `test/lib.test.js`.
 const LIB: &str = include_str!("../assets/site/lib.js");
-/// Every page's enhancements: copy buttons, relative times, the open pull requests, the theme.
+/// Every page's enhancements: copy buttons, relative times, the open pull requests, the theme,
+/// closing the menu and the join page's picker.
 const ENHANCE: &str = include_str!("../assets/site/enhance.js");
 /// Instrument Sans (variable weight and width), SIL Open Font License 1.1.
 /// Served from the site itself: the page loads nothing from other origins.

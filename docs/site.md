@@ -765,7 +765,9 @@ Then a card per open or pending challenge, in the same order
 A closed challenge has no card. When any card is patch mode, "What your agent
 reads" (`#reads`, `ul.joinreads`) follows: `AGENT.md`,
 `challenges/<slug>/PROMPT.md` and `challenges/<slug>/RULES.md`, each with what
-it is for. Without a script every card shows, one after the other.
+it is for. Without a script every card shows, one after the other; with
+`enhance.js`, a select shows one patch-mode card at a time (see "Without
+JavaScript").
 
 ### Numbers
 
@@ -1028,6 +1030,14 @@ What only the scripts add:
 - the list of open pull requests that touch the challenge, from `state.json`,
   with how old the list is ("as of 2 h ago", from its `generated_at`);
 - the redirect of an old `index.html#<slug>` link to `<slug>/index.html`;
+- closing the header's Challenges menu on a click outside it or on Escape
+  (Escape inside the menu puts the focus back on its summary);
+- on the join page, a "Show the prompt for" `select#joinpick` (with its
+  `<label for>`) of the patch-mode challenges, the cards that carry a prompt:
+  every other patch-mode card gets the `hidden` class, the first is shown at
+  load (or the one the address's `#join-<slug>` names), and the list's links
+  to a patch-mode card pick it. In-place and research cards, which have no
+  prompt to switch, and the upcoming list always show;
 - on a research challenge, the trade-off map, the direction tree, the
   submission panel and its diff view. Without scripts, that page says what only
   the script draws and links the same data.
@@ -1142,8 +1152,8 @@ preview, because the placeholder `state.json` has no `generated_at`.
 
 ## Testing the scripts
 
-`lib.js` holds the pure functions the scripts share (relative times, the filter
-hash, the legacy redirect target, the GitHub URL checks, the pull-request
+`lib.js` holds the pure functions the scripts share (relative times, the legacy
+redirect target, the GitHub URL checks, the pull-request
 lookup). Its tests run under Node's test runner:
 
 ```sh
