@@ -32,6 +32,7 @@ mod data;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod html;
+mod hub;
 mod layout;
 mod num;
 
@@ -958,28 +959,10 @@ fn submission_pages(c: &Value) -> Vec<(String, String)> {
     out
 }
 
-/// The hub, until Task 7: the site title and intro, and each listed challenge as a link with
-/// its record holder.
+/// The hub, `index.html`: its `<main>` is `hub::hub`.
 fn hub_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String {
-    use html::{a, el, text, untrusted, Href, Html, Mime};
-    let items = data["challenges"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|c| {
-            let href = c["page"].as_str().and_then(|p| Href::internal(p, 0));
-            let mut li = a(href.as_ref(), text(title_of(c)));
-            if let Some(by) = c["record"]["by"].as_str().filter(|b| !b.is_empty()) {
-                li.push(text(": record by "));
-                li.push(untrusted(by));
-            }
-            el("li", &[], li)
-        });
-    let mut main = el("h1", &[], text(&cfg.title));
-    if !cfg.intro.is_empty() {
-        main.push(el("p", &[], text(&cfg.intro)));
-    }
-    main.push(el("ul", &[("class", "challenges")], Html::concat(items)));
+    use html::{Href, Mime};
+    let main = hub::hub(data, cfg);
     let alternates = [
         (Mime::Json, "challenges.json"),
         (Mime::Markdown, "agent.md"),

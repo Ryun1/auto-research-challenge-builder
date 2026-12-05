@@ -205,6 +205,132 @@ pub(crate) fn target_text(c: &Value) -> Option<String> {
     Some(format!("{op} {b}{x}"))
 }
 
+/// How an attempt's (stage, status) reads everywhere on the site: (glyph, word, class), the
+/// class naming its colour (`out-<class>`). An unknown pair reads as `?` `Unrecognised`.
+pub(crate) fn outcome(stage: &str, status: &str) -> (&'static str, &'static str, &'static str) {
+    match (stage, status) {
+        (_, "baseline") => ("◆", "Baseline", "base"),
+        (_, "promoted") => ("▲", "Record", "good"),
+        (_, "valid_claim_better") => ("◌", "Claims a record", "wait"),
+        (_, "valid_not_promoted") => ("●", "Valid, not a record", "plain"),
+        ("promotion", "rejected") => ("✕", "Rejected on main", "bad"),
+        (_, "rejected") => ("✕", "Failed checks", "bad"),
+        (_, "infra_failed") => ("!", "Run failed", "warn"),
+        _ => ("?", "Unrecognised", "plain"),
+    }
+}
+
+/// Days from 1970-01-01 to the proleptic Gregorian date `y-m-d` (H. Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The date `days` after 1970-01-01, as (year, month, day).
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Seconds since 1970-01-01T00:00:00Z of `YYYY-MM-DDTHH:MM:SS[.fraction](Z|+HH:MM|-HH:MM)`
+/// (the fraction is dropped), or None for anything else, including an impossible date.
+fn epoch_seconds(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    // Every byte is checked before any slice, so a slice never splits a character.
+    let num = |from: usize, len: usize| -> Option<i64> {
+        let d = b.get(from..from + len)?;
+        d.iter()
+            .all(u8::is_ascii_digit)
+            .then(|| d.iter().fold(0, |n, c| n * 10 + i64::from(c - b'0')))
+    };
+    let at = |i: usize, c: u8| b.get(i) == Some(&c);
+    if !(at(4, b'-') && at(7, b'-') && at(10, b'T') && at(13, b':') && at(16, b':')) {
+        return None;
+    }
+    let (y, mo, d) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let (h, mi, se) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    if !(1..=12).contains(&mo) || d < 1 || d > days_in_month(y, mo) || h > 23 || mi > 59 || se > 59
+    {
+        return None;
+    }
+    let mut i = 19;
+    if at(i, b'.') {
+        i += 1;
+        let start = i;
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        if i == start || i - start > 9 {
+            return None;
+        }
+    }
+    let offset = match b.get(i) {
+        Some(b'Z') if b.len() == i + 1 => 0,
+        Some(&sign @ (b'+' | b'-')) if b.len() == i + 6 && at(i + 3, b':') => {
+            let (oh, om) = (num(i + 1, 2)?, num(i + 4, 2)?);
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let o = oh * 3600 + om * 60;
+            if sign == b'-' {
+                -o
+            } else {
+                o
+            }
+        }
+        _ => return None,
+    };
+    Some(days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se - offset)
+}
+
+/// (year, month, day, hour, minute, second) in UTC of `s` as [`epoch_seconds`] reads it,
+/// when the year is 0000–9999 in UTC.
+fn utc_parts(s: &str) -> Option<[i64; 6]> {
+    let t = epoch_seconds(s)?;
+    let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    let (y, m, d) = civil_from_days(days);
+    (0..=9999)
+        .contains(&y)
+        .then_some([y, m, d, secs / 3600, secs % 3600 / 60, secs % 60])
+}
+
+/// `s` as `YYYY-MM-DDTHH:MM:SSZ` in UTC (for `<time datetime>`), or None when it is not an
+/// ISO time [`utc`] understands.
+pub(crate) fn utc_iso(s: &str) -> Option<String> {
+    let [y, m, d, h, mi, se] = utc_parts(s)?;
+    Some(format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{se:02}Z"))
+}
+
+/// `2026-12-04T13:00:00Z` → `2026-12-04 13:00 UTC` (seconds dropped; an offset converted to
+/// UTC). Anything else is returned unchanged, for the caller to escape as text.
+pub(crate) fn utc(s: &str) -> String {
+    match utc_parts(s) {
+        Some([y, m, d, h, mi, _]) => format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02} UTC"),
+        None => s.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,5 +450,87 @@ mod tests {
         assert_eq!(value_text(&four, None), "–");
         assert_eq!(target_text(&json!({"direction": "maximise"})), None);
         assert_eq!(target_text(&json!({"to_beat": "1.5"})), None);
+    }
+
+    #[test]
+    fn outcomes_read_the_same_everywhere() {
+        assert_eq!(outcome("baseline", "baseline"), ("◆", "Baseline", "base"));
+        assert_eq!(outcome("promotion", "promoted"), ("▲", "Record", "good"));
+        assert_eq!(
+            outcome("pr", "valid_claim_better"),
+            ("◌", "Claims a record", "wait")
+        );
+        for stage in ["pr", "promotion"] {
+            assert_eq!(
+                outcome(stage, "valid_not_promoted"),
+                ("●", "Valid, not a record", "plain")
+            );
+            assert_eq!(outcome(stage, "infra_failed"), ("!", "Run failed", "warn"));
+        }
+        assert_eq!(outcome("pr", "rejected"), ("✕", "Failed checks", "bad"));
+        assert_eq!(
+            outcome("promotion", "rejected"),
+            ("✕", "Rejected on main", "bad")
+        );
+        assert_eq!(outcome("", ""), ("?", "Unrecognised", "plain"));
+        assert_eq!(outcome("pr", "<b>x</b>"), ("?", "Unrecognised", "plain"));
+    }
+
+    #[test]
+    fn times_print_in_utc_or_as_given() {
+        assert_eq!(utc("2026-12-04T13:00:00Z"), "2026-12-04 13:00 UTC");
+        assert_eq!(
+            utc_iso("2026-12-04T13:00:00Z").as_deref(),
+            Some("2026-12-04T13:00:00Z")
+        );
+        // Seconds and fractions are dropped, not rounded.
+        assert_eq!(utc("2026-12-04T13:00:59.999Z"), "2026-12-04 13:00 UTC");
+        // An offset is converted, across a day, a month and a year.
+        assert_eq!(utc("2026-12-04T13:30:00+02:00"), "2026-12-04 11:30 UTC");
+        assert_eq!(utc("2026-12-31T23:30:00-01:00"), "2027-01-01 00:30 UTC");
+        assert_eq!(utc("2024-03-01T00:10:00+00:30"), "2024-02-29 23:40 UTC");
+        assert_eq!(utc("1970-01-01T00:00:00Z"), "1970-01-01 00:00 UTC");
+        assert_eq!(utc("2000-02-29T12:00:00Z"), "2000-02-29 12:00 UTC");
+        // Anything else comes back unchanged (the caller escapes it).
+        for s in [
+            "",
+            "t0",
+            "2026-12-04",
+            "2026-12-04 13:00:00Z",
+            "2026-12-04T13:00:00",
+            "2026-12-04T13:00:00z",
+            "2026-12-04T13:00:00ZZ",
+            "2026-12-04T13:00:00Z ",
+            "2026-13-04T13:00:00Z",
+            "2026-02-29T13:00:00Z",
+            "1900-02-29T13:00:00Z",
+            "2026-12-00T13:00:00Z",
+            "2026-12-04T24:00:00Z",
+            "2026-12-04T13:60:00Z",
+            "2026-12-04T13:00:60Z",
+            "2026-12-04T13:00:00.Z",
+            "2026-12-04T13:00:00.1234567890Z",
+            "2026-12-04T13:00:00+2:00",
+            "2026-12-04T13:00:00+24:00",
+            "2026-12-04T13:00:00+02:00Z",
+            "+026-12-04T13:00:00Z",
+            "２０２６-12-04T13:00:00Z",
+            "2026-12-04T13:00:00\u{202E}Z",
+            "2026-12-04T13:00:0é",
+            "0000-01-01T00:30:00+01:00",
+            "9999-12-31T23:30:00-01:00",
+            "<script>alert(1)</script>",
+        ] {
+            assert_eq!(utc(s), s, "{s:?}");
+            assert_eq!(utc_iso(s), None, "{s:?}");
+        }
+        assert_eq!(utc("0000-01-01T00:00:00Z"), "0000-01-01 00:00 UTC");
+        assert_eq!(utc("9999-12-31T23:59:59Z"), "9999-12-31 23:59 UTC");
+        // No panic on any prefix of a time with a multi-byte character in it.
+        let s = "2026-12-04T13:00:00.5+02:00—é🦀";
+        for (i, _) in s.char_indices() {
+            let _ = utc(&s[..i]);
+            let _ = utc(&s[i..]);
+        }
     }
 }
