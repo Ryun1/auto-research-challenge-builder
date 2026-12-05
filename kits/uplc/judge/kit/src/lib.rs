@@ -5,3 +5,5 @@
 pub const UPLC_CRATE: &str = "1.1.24";
 
 pub mod costs;
+pub mod data;
+pub mod program;

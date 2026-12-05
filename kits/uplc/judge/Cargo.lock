@@ -961,6 +961,8 @@ dependencies = [
  "num-bigint",
  "pallas-codec",
  "pallas-primitives",
+ "rand_chacha",
+ "rand_core",
  "serde",
  "serde_json",
  "sha2",
