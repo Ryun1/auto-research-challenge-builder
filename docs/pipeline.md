@@ -132,6 +132,7 @@ Participants:
 ```sh
 cb work <slug> [--from <id>]       # baseline (or baseline + a landed patch) → work/<slug>/
 # edit work/<slug>/, keep work/ out of git
+cb score <slug>                    # score work/<slug>/ as the patch cb patch would write
 cb patch <slug> --id <login>-<name> --summary "..."   # → challenges/<slug>/submissions/<id>.patch
 cb score <slug> --patch challenges/<slug>/submissions/<id>.patch
 ```
@@ -142,7 +143,13 @@ with the gate's rules 7 and 8 (below) against the `<id>.patch` files in the
 working tree's `submissions/`, and deletes it if any refuses it. A file
 there that `materialise` refuses is skipped with a note on stderr. With
 `--work <dir>` it needs `--builds-on`. `cb score` on a patch-mode challenge
-needs one of `--patch`, `--id`, `--baseline` or `--submission`.
+takes one of `--patch`, `--id`, `--baseline` or `--submission`, or none of
+them to score `work/<slug>/`: it builds the patch `cb patch` would write from
+the work tree (Builds-on from `work/<slug>.from`, the same `max_patch_bytes`
+limit), applies it with `materialise` as `--patch` does, writes `--out` and
+prints `scored work/<slug>/: <status> <value>×` on stderr. It writes nothing
+into `submissions/` and does not run rules 7 and 8. Without `work/<slug>/` it
+says to run `cb work <slug>` first.
 
 ### Gate rules
 

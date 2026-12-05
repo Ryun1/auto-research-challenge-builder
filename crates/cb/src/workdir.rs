@@ -144,7 +144,6 @@ pub fn write_patch_listed(
         ));
     }
     let c = Located::new(root, slug)?;
-    let sub = c.sub();
     let out = c.dir.join("submissions").join(format!("{}.patch", a.id));
     if std::fs::symlink_metadata(&out).is_ok() {
         return Err(format!(
@@ -152,6 +151,79 @@ pub fn write_patch_listed(
             out.display()
         ));
     }
+    let text = patch_text(&c, slug, a)?;
+    let dir = out.parent().unwrap_or(&c.dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&out)
+            .map_err(|e| format!("{}: {e}", out.display()))?;
+        f.write_all(text.as_bytes())
+            .map_err(|e| format!("{}: {e}", out.display()))?;
+    }
+    let check = paths::scratch(&format!("patch-check-{slug}"));
+    let result =
+        patch::materialise(&c.dir, &c.spec, text.as_bytes(), &check).and_then(
+            |p| match landed_rules(&c, slug, a.id, &p.header.builds_on, &check) {
+                errors if errors.is_empty() => Ok(p),
+                errors => Err(errors),
+            },
+        );
+    let _ = std::fs::remove_dir_all(&check);
+    let p = match result {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = std::fs::remove_file(&out);
+            return Err(format!(
+                "{} was refused, so it was deleted: {}",
+                out.display(),
+                e.join("; ")
+            ));
+        }
+    };
+    let listed = p
+        .files
+        .iter()
+        .map(|f| {
+            let what = match f.kind {
+                patch::Kind::Add => "added",
+                patch::Kind::Modify => "modified",
+                patch::Kind::Delete => "deleted",
+            };
+            format!("{what} {}", esc(&f.path))
+        })
+        .collect();
+    Ok((out, listed))
+}
+
+/// The patch text `cb patch` would write for the default work tree, `<repo top>/work/<slug>`,
+/// with Builds-on from `work/<slug>.from`, refused over `max_patch_bytes`. Nothing is written.
+pub fn work_patch_text(root: &Path, slug: &str, summary: &str) -> Result<String, String> {
+    let c = Located::new(root, slug)?;
+    if !c.work_dir(slug).is_dir() {
+        return Err(format!(
+            "no work/{slug}/ yet: run `cb work {slug}` (or scripts/join.sh {slug}) first"
+        ));
+    }
+    let a = PatchArgs {
+        id: "",
+        summary,
+        builds_on: None,
+        model: None,
+        harness: None,
+        notes: None,
+        work: None,
+    };
+    patch_text(&c, slug, &a)
+}
+
+/// The header and diff of a patch from `a`'s work tree (`a.id` is not used), checked
+/// against `max_patch_bytes`.
+fn patch_text(c: &Located, slug: &str, a: &PatchArgs) -> Result<String, String> {
+    let sub = c.sub();
     let work = match a.work {
         Some(w) => std::path::absolute(w).map_err(|e| format!("{}: {e}", w.display()))?,
         None => c.work_dir(slug),
@@ -218,51 +290,7 @@ pub fn write_patch_listed(
             largest.join(", ")
         ));
     }
-    let dir = out.parent().unwrap_or(&c.dir);
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&out)
-            .map_err(|e| format!("{}: {e}", out.display()))?;
-        f.write_all(text.as_bytes())
-            .map_err(|e| format!("{}: {e}", out.display()))?;
-    }
-    let check = paths::scratch(&format!("patch-check-{slug}"));
-    let result =
-        patch::materialise(&c.dir, &c.spec, text.as_bytes(), &check).and_then(
-            |p| match landed_rules(&c, slug, a.id, &p.header.builds_on, &check) {
-                errors if errors.is_empty() => Ok(p),
-                errors => Err(errors),
-            },
-        );
-    let _ = std::fs::remove_dir_all(&check);
-    let p = match result {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = std::fs::remove_file(&out);
-            return Err(format!(
-                "{} was refused, so it was deleted: {}",
-                out.display(),
-                e.join("; ")
-            ));
-        }
-    };
-    let listed = p
-        .files
-        .iter()
-        .map(|f| {
-            let what = match f.kind {
-                patch::Kind::Add => "added",
-                patch::Kind::Modify => "modified",
-                patch::Kind::Delete => "deleted",
-            };
-            format!("{what} {}", esc(&f.path))
-        })
-        .collect();
-    Ok((out, listed))
+    Ok(text)
 }
 
 /// The gate's rules 7 and 8, run locally: `builds_on` is `baseline` or one of the

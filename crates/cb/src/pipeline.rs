@@ -483,7 +483,8 @@ pub fn score(
     let editable = spec.candidate_dir()?;
     let patch_mode = spec.patch_mode().is_some();
     if patch_mode && matches!(source, Source::AsIs) {
-        return Err("patch mode: give --patch, --id, --baseline or --submission".into());
+        return Err("patch mode: give --patch, --id, --baseline or --submission, or none to score work/<slug>/"
+                .into());
     }
     // World-readable scratch copy: `nobody` can read and run it, not write it.
     let ws = paths::scratch(&format!("score-{slug}"));

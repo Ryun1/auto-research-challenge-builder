@@ -416,8 +416,14 @@ fn main() -> ExitCode {
             against_record,
             out,
         } => {
-            // --patch / --id: the patched tree, built in a scratch dir.
+            // --patch / --id: the patched tree, built in a scratch dir. No flags in patch
+            // mode: the patch `cb patch` would write from work/<slug>/, applied the same way.
+            let no_flags = !baseline && submission.is_none();
             let patched = match (&patch, &id) {
+                (None, None) if no_flags => match challenge::Spec::load(&root.join(&slug)) {
+                    Ok(spec) if spec.patch_mode().is_some() => work_tree(&root, &slug).map(Some),
+                    _ => Ok(None),
+                },
                 (None, None) => Ok(None),
                 _ => challenge::Spec::load(&root.join(&slug)).and_then(|spec| {
                     if spec.patch_mode().is_none() {
@@ -434,6 +440,7 @@ fn main() -> ExitCode {
                     pipeline::patched_tree(&root, &slug, &file).map(Some)
                 }),
             };
+            let from_work = patch.is_none() && id.is_none() && matches!(patched, Ok(Some(_)));
             let rec = if against_record {
                 pipeline::record_tree(&root, &slug)
             } else {
@@ -462,6 +469,9 @@ fn main() -> ExitCode {
             scored.and_then(|v| {
                 let text = serde_json::to_string_pretty(&v).unwrap();
                 println!("{text}");
+                if from_work {
+                    eprintln!("{}", work_summary(&slug, &v));
+                }
                 std::fs::write(&out, text + "\n").map_err(|e| e.to_string())
             })
         }
@@ -933,6 +943,31 @@ fn refusal(errors: &[String]) -> String {
         .map(|e| format!("  - {}", pipeline::esc(e)))
         .collect();
     format!("gate refused:\n{}", lines.join("\n"))
+}
+
+/// `cb score <slug>` with no flags in patch mode: writes the patch `cb patch` would write
+/// from `work/<slug>/` into a scratch dir, and returns the patched tree (a scratch dir the
+/// caller removes). The patch's scratch dir is removed on every path.
+fn work_tree(root: &Path, slug: &str) -> Result<PathBuf, String> {
+    let text = workdir::work_patch_text(root, slug, &format!("work/{slug}/"))?;
+    let dir = paths::scratch(&format!("score-work-{slug}"));
+    let file = dir.join("work.patch");
+    let tree = std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::write(&file, text))
+        .map_err(|e| format!("{}: {e}", file.display()))
+        .and_then(|_| pipeline::patched_tree(root, slug, &file));
+    let _ = std::fs::remove_dir_all(&dir);
+    tree
+}
+
+/// The line `cb score <slug>` prints on stderr after scoring `work/<slug>/`.
+fn work_summary(slug: &str, v: &serde_json::Value) -> String {
+    let status = v["status"].as_str().unwrap_or("?");
+    match (v["value"].as_f64(), v["reason"].as_str()) {
+        (Some(value), _) => format!("scored work/{slug}/: {status} {value}×"),
+        (None, Some(reason)) => format!("scored work/{slug}/: {status} ({reason})"),
+        (None, None) => format!("scored work/{slug}/: {status}"),
+    }
 }
 
 #[cfg(test)]
