@@ -18,8 +18,7 @@ curl -s https://api.koios.rest/api/v1/cli_protocol_params
 
 fetched 2026-12-04 23:23:15 UTC, epoch 671. `plutusv3-costs.json` is that
 response's `.costModels.PlutusV3`, byte for byte as saved then (no trailing
-newline). The full response is kept as the test fixture
-`kit/tests/data/koios_cli_protocol_params.json`. From the same response:
+newline). From the same response:
 `protocolVersion.major` 11; `executionUnitPrices` `priceMemory` 0.0577 and
 `priceSteps` 0.0000721 (pinned as the exact fractions 577/10000 and
 721/10000000 lovelace per unit); `maxTxExecutionUnits` 10,000,000,000 steps
@@ -57,8 +56,12 @@ that they do).
 
 ## Re-pinning
 
-`check-koios.sh` exits 1 when mainnet differs from the pin. Then freeze
-ranking, and re-pin:
+`check-koios.sh` exits 1 when mainnet differs from the pin. Its tests
+(`kit/tests/check_koios.rs`) build their Koios response from
+`plutusv3-costs.json` and `mainnet.json`, so re-pinning needs no fixture
+update.
+
+When it exits 1, freeze ranking and re-pin:
 
 1. Replace both files: `plutusv3-costs.json` with the new
    `.costModels.PlutusV3`, and `mainnet.json` with the new protocol major,

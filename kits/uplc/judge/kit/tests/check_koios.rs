@@ -1,29 +1,67 @@
-//! `cost-model/check-koios.sh` against the saved Koios response it was pinned
-//! from (`tests/data/koios_cli_protocol_params.json`, fetched 2026-12-04
-//! 23:23:15 UTC, epoch 671) and edited copies of it. No network.
+//! `cost-model/check-koios.sh` against a Koios `cli_protocol_params` response
+//! built from the pin itself (`cost-model/plutusv3-costs.json` and
+//! `cost-model/mainnet.json`), and edited copies of it. Re-pinning therefore
+//! needs no fixture update. No network.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SAVED: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/koios_cli_protocol_params.json"
-);
-const PIN_SHA: &str = "6b74a19b00bcca178a4c723c0ce871d41fc5c5a417d738798faea60930961b4e";
+const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../cost-model/check-koios.sh");
+const COSTS: &str = include_str!("../../cost-model/plutusv3-costs.json");
+const PIN: &str = include_str!("../../cost-model/mainnet.json");
 
-/// Runs the script on `response`; (exit code, the one JSON object on stdout).
+fn pin() -> Value {
+    serde_json::from_str(PIN).unwrap()
+}
+
+/// The response Koios gives when mainnet matches the pin, with the field names
+/// of the real response (`protocolVersion.major`, `costModels.PlutusV3`,
+/// `executionUnitPrices.{priceMemory,priceSteps}` as decimals,
+/// `maxTxExecutionUnits.{steps,memory}`, `maxTxSize`) and a few of its other
+/// fields, which the script must ignore.
+fn matching_response() -> Value {
+    let p = pin();
+    let costs: Value = serde_json::from_str(COSTS).unwrap();
+    let price = |k: &str| p[k][0].as_u64().unwrap() as f64 / p[k][1].as_u64().unwrap() as f64;
+    json!({
+        "collateralPercentage": 150,
+        "costModels": {"PlutusV1": [100788, 420], "PlutusV3": costs},
+        "executionUnitPrices": {
+            "priceMemory": price("price_memory"),
+            "priceSteps": price("price_steps"),
+        },
+        "maxBlockExecutionUnits": {"memory": 72000000, "steps": 20000000000_u64},
+        "maxTxExecutionUnits": {"memory": p["max_tx_mem"], "steps": p["max_tx_cpu"]},
+        "maxTxSize": p["max_tx_size"],
+        "protocolVersion": {"major": p["protocol_major"], "minor": 0},
+        "txFeeFixed": 155381,
+    })
+}
+
+/// Runs the script on `response`: (exit code, the one JSON object on stdout).
+/// Fails unless stdout is exactly one JSON object.
 fn check(response: &Path) -> (i32, Value) {
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../cost-model/check-koios.sh");
-    let out = Command::new(script)
+    let out = Command::new(SCRIPT)
         .env("CHECK_KOIOS_RESPONSE", response)
         .output()
         .unwrap();
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    let v: Value = serde_json::from_str(&stdout)
-        .unwrap_or_else(|e| panic!("stdout is not one JSON object ({e}): {stdout:?}"));
-    assert!(v.is_object(), "{stdout}");
-    (out.status.code().unwrap(), v)
+    (out.status.code().unwrap(), one_object(&out.stdout))
+}
+
+fn one_object(stdout: &[u8]) -> Value {
+    let text = String::from_utf8(stdout.to_vec()).unwrap();
+    let values: Vec<Value> = serde_json::Deserializer::from_str(&text)
+        .into_iter::<Value>()
+        .collect::<Result<_, _>>()
+        .unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {text:?}"));
+    assert_eq!(
+        values.len(),
+        1,
+        "stdout must hold exactly one JSON value: {text:?}"
+    );
+    assert!(values[0].is_object(), "{text}");
+    values.into_iter().next().unwrap()
 }
 
 /// Writes `contents` to a file under cargo's per-test scratch directory.
@@ -35,9 +73,9 @@ fn scratch(name: &str, contents: &[u8]) -> PathBuf {
     p
 }
 
-/// The saved response with `edit` applied.
+/// The matching response with `edit` applied, written out.
 fn edited(name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
-    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(SAVED).unwrap()).unwrap();
+    let mut v = matching_response();
     edit(&mut v);
     scratch(name, serde_json::to_string_pretty(&v).unwrap().as_bytes())
 }
@@ -53,20 +91,32 @@ fn assert_differs(v: &Value, code: i32, field: &str) {
     }
 }
 
+fn assert_cannot_check(what: &str, path: &Path) {
+    let (code, v) = check(path);
+    assert_eq!(code, 2, "{what}: {v}");
+    assert_eq!(v["ok"], false, "{what}: {v}");
+    assert!(v["detail"].is_string(), "{what}: {v}");
+}
+
 #[test]
-fn the_saved_response_matches_the_pin() {
-    let (code, v) = check(Path::new(SAVED));
-    assert_eq!(code, 0, "{v}");
+fn a_response_matching_the_pin_is_ok() {
+    let expected = json!({
+        "ok": true, "protocol_major": 11, "plutus_v3_params": 350,
+        "plutus_v3_sha256": pin()["plutus_v3_sha256"], "prices_match": true, "max_tx_match": true,
+    });
     assert_eq!(
-        v,
-        serde_json::json!({
-            "ok": true, "protocol_major": 11, "plutus_v3_params": 350,
-            "plutus_v3_sha256": PIN_SHA, "prices_match": true, "max_tx_match": true,
-        })
+        expected["plutus_v3_sha256"],
+        "6b74a19b00bcca178a4c723c0ce871d41fc5c5a417d738798faea60930961b4e"
     );
-    // Re-serialised (other layout, prices written as 5.77e-2 and 7.21e-5): same.
     let (code, v) = check(&edited("same.json", |_| {}));
-    assert_eq!((code, v["ok"].clone()), (0, Value::Bool(true)), "{v}");
+    assert_eq!((code, &v), (0, &expected));
+    // Layout does not matter: compact, and prices as the decimals Koios prints.
+    let compact = serde_json::to_string(&matching_response())
+        .unwrap()
+        .replace("5.77e-2", "0.0577")
+        .replace("7.21e-5", "0.0000721");
+    let (code, v) = check(&scratch("compact.json", compact.as_bytes()));
+    assert_eq!((code, &v), (0, &expected));
 }
 
 #[test]
@@ -77,7 +127,7 @@ fn one_parameter_changed_is_a_difference() {
     }));
     assert_differs(&v, code, "plutus_v3_sha256");
     assert_eq!(v["plutus_v3_params"], 350);
-    assert_ne!(v["plutus_v3_sha256"], PIN_SHA);
+    assert_ne!(v["plutus_v3_sha256"], pin()["plutus_v3_sha256"]);
 }
 
 #[test]
@@ -104,7 +154,7 @@ fn the_protocol_changed_is_a_difference() {
     }));
     assert_differs(&v, code, "protocol_major");
     assert_eq!(v["protocol_major"], 12);
-    assert_eq!(v["plutus_v3_sha256"], PIN_SHA);
+    assert_eq!(v["plutus_v3_sha256"], pin()["plutus_v3_sha256"]);
 }
 
 #[test]
@@ -138,28 +188,82 @@ fn a_limit_changed_is_a_difference() {
 
 #[test]
 fn an_unreadable_or_foreign_response_cannot_be_checked() {
+    let good = serde_json::to_string(&matching_response()).unwrap();
     let missing = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check_koios/does-not-exist.json");
-    for (what, path) in [
-        ("missing", missing),
-        (
-            "html",
-            scratch("html.json", b"<html>502 Bad Gateway</html>"),
-        ),
-        ("empty", scratch("empty.json", b"")),
+    assert_cannot_check("missing", &missing);
+    for (what, body) in [
+        ("html", "<html>502 Bad Gateway</html>".to_string()),
+        ("empty", String::new()),
+        ("whitespace", " \n".to_string()),
         (
             "truncated",
-            scratch("truncated.json", b"{\"costModels\": {\"PlutusV3\": [1,"),
+            "{\"costModels\": {\"PlutusV3\": [1,".to_string(),
         ),
         (
             "no model",
-            scratch("nomodel.json", b"{\"protocolVersion\": {\"major\": 11}}"),
+            "{\"protocolVersion\": {\"major\": 11}}".to_string(),
         ),
-        ("array", scratch("array.json", b"[]")),
+        ("empty array", "[]".to_string()),
+        ("array of the response", format!("[{good}]")),
+        ("a number", "11".to_string()),
+        // Several values: the reviewer's case (a first value whose empty
+        // string adds nothing to the hash), the other order, and twice.
+        (
+            "decoy then response",
+            format!("{{\"costModels\":{{\"PlutusV3\":\"\"}}}}\n{good}"),
+        ),
+        (
+            "response then decoy",
+            format!("{good}\n{{\"costModels\":{{\"PlutusV3\":\"\"}}}}"),
+        ),
+        ("response twice", format!("{good}\n{good}")),
+        ("response then junk", format!("{good} x")),
+        ("nested one level deeper", format!("{{\"data\": {good}}}")),
     ] {
-        let (code, v) = check(&path);
-        assert_eq!(code, 2, "{what}: {v}");
-        assert_eq!(v["ok"], false, "{what}: {v}");
-        assert!(v["detail"].is_string(), "{what}: {v}");
+        assert_cannot_check(what, &scratch(&format!("{what}.json"), body.as_bytes()));
+    }
+}
+
+#[test]
+fn a_malformed_field_cannot_be_checked() {
+    type Edit = fn(&mut Value);
+    let cases: [(&str, Edit); 11] = [
+        ("cost string", |v| {
+            v["costModels"]["PlutusV3"][3] = "1".into()
+        }),
+        ("cost float", |v| {
+            v["costModels"]["PlutusV3"][3] = 1.5.into()
+        }),
+        ("cost whole float", |v| {
+            v["costModels"]["PlutusV3"][3] = 1.0.into()
+        }),
+        ("cost null", |v| {
+            v["costModels"]["PlutusV3"][3] = Value::Null
+        }),
+        ("costs not a list", |v| {
+            v["costModels"]["PlutusV3"] = "".into()
+        }),
+        ("major float", |v| {
+            v["protocolVersion"]["major"] = 11.5.into()
+        }),
+        ("major string", |v| {
+            v["protocolVersion"]["major"] = "11".into()
+        }),
+        ("steps float", |v| {
+            v["maxTxExecutionUnits"]["steps"] = 1e10.into()
+        }),
+        ("size missing", |v| {
+            v.as_object_mut().unwrap().remove("maxTxSize");
+        }),
+        ("price string", |v| {
+            v["executionUnitPrices"]["priceSteps"] = "0.0000721".into()
+        }),
+        ("prices missing", |v| {
+            v.as_object_mut().unwrap().remove("executionUnitPrices");
+        }),
+    ];
+    for (what, edit) in cases {
+        assert_cannot_check(what, &edited(&format!("{what}.json"), edit));
     }
 }
 
@@ -177,14 +281,13 @@ fn koios_unreachable_cannot_be_checked() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../cost-model/check-koios.sh");
-    let out = Command::new(script)
+    let out = Command::new(SCRIPT)
         .env_remove("CHECK_KOIOS_RESPONSE")
         .env("PATH", path)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v = one_object(&out.stdout);
     assert_eq!(v["ok"], false);
     assert!(
         v["detail"].as_str().unwrap().contains("cannot be reached"),

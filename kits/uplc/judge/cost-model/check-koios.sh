@@ -8,7 +8,11 @@
 # with exit 0 when everything matches the pin and exit 1 on any difference
 # (mainnet changed: freeze ranking and re-pin, see SOURCE.md); or
 #   {"ok": false, "detail": "..."} with exit 2 when the comparison cannot be
-# made (Koios unreachable, a response that is not protocol parameters, no jq).
+# made (Koios unreachable, no jq, or a response that is not exactly one JSON
+# object with integer costModels.PlutusV3, protocolVersion.major,
+# maxTxExecutionUnits.{steps,memory} and maxTxSize and numeric
+# executionUnitPrices.{priceMemory,priceSteps}). The exit code is derived
+# from the printed object.
 #
 # plutus_v3_sha256 is the canonical hash: sha256 of `jq -cj .costModels.PlutusV3`.
 # prices_match: priceMemory and priceSteps equal the pinned fractions.
@@ -52,14 +56,37 @@ else
         cannot "Koios cannot be reached at $url"
 fi
 
-jq -e '(type == "object") and (.costModels.PlutusV3 | type == "array")' "$resp" >/dev/null 2>&1 ||
-    cannot "the response is not protocol parameters with costModels.PlutusV3"
+# Decide from exactly one parsed value: the response must be a single JSON
+# object (not several concatenated values, not an array) whose fields have the
+# expected types. Anything else cannot be compared: exit 2.
+jq -se '
+    def int: type == "number" and (tojson | test("^-?[0-9]+$"));
+    def obj: type == "object";
+    length == 1 and (.[0]
+        | obj
+        and (.costModels | obj)
+        and (.costModels.PlutusV3 | type == "array" and all(.[]; int))
+        and (.protocolVersion | obj) and (.protocolVersion.major | int)
+        and (.executionUnitPrices | obj)
+        and (.executionUnitPrices.priceMemory | type == "number")
+        and (.executionUnitPrices.priceSteps | type == "number")
+        and (.maxTxExecutionUnits | obj)
+        and (.maxTxExecutionUnits.steps | int)
+        and (.maxTxExecutionUnits.memory | int)
+        and (.maxTxSize | int))
+' "$resp" >/dev/null 2>&1 ||
+    cannot "the response is not one protocol-parameters object with the expected fields"
 
-sha=$(jq -cj '.costModels.PlutusV3' "$resp" | shasum -a 256 | cut -c1-64) ||
+sha=$(jq -scj '.[0].costModels.PlutusV3' "$resp" | shasum -a 256 | cut -c1-64) ||
     cannot "cannot hash costModels.PlutusV3"
+case "$sha" in
+*[!0-9a-f]* | "") cannot "cannot hash costModels.PlutusV3" ;;
+esac
+[ ${#sha} -eq 64 ] || cannot "cannot hash costModels.PlutusV3"
 
-out=$(jq -c --slurpfile pin "$pin" --arg sha "$sha" '
+out=$(jq -sc --slurpfile pin "$pin" --arg sha "$sha" '
     $pin[0] as $p
+    | .[0]
     | {
         protocol_major: .protocolVersion.major,
         plutus_v3_params: (.costModels.PlutusV3 | length),
@@ -78,8 +105,11 @@ out=$(jq -c --slurpfile pin "$pin" --arg sha "$sha" '
             and .prices_match and .max_tx_match)} + .
 ' "$resp") || cannot "cannot compare the response with $pin"
 
-printf '%s\n' "$out" >&3
-case "$out" in
-'{"ok":true,'*) exit 0 ;;
-*) exit 1 ;;
+# The exit code comes from the object that is printed, parsed again.
+ok=$(printf '%s\n' "$out" | jq -sr 'if length == 1 and (.[0].ok | type == "boolean") then .[0].ok else "bad" end') ||
+    cannot "the comparison did not produce one object"
+case "$ok" in
+true) printf '%s\n' "$out" >&3; exit 0 ;;
+false) printf '%s\n' "$out" >&3; exit 1 ;;
+*) cannot "the comparison did not produce one object" ;;
 esac
