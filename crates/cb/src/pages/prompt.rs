@@ -114,11 +114,12 @@ pub(crate) fn is_patch(c: &Value) -> bool {
     c["submission_mode"] == "patch" && c["type"] != "research"
 }
 
-/// The lines that set up `work/<slug>/`: `<join> <slug>`, or the `site.toml` setup lines and
-/// `cb work <slug>`.
+/// The lines that set up `work/<slug>/`: `<join> <slug>` and `source .cb/env` (the join
+/// script runs as a child, so the pinned cb it writes to `.cb/env` is not yet on this
+/// shell's PATH), or the `site.toml` setup lines and `cb work <slug>`.
 fn setup_lines(slug: &str, cfg: &SiteConfig) -> Vec<String> {
     match &cfg.join {
-        Some(j) => vec![format!("{j} {slug}")],
+        Some(j) => vec![format!("{j} {slug}"), "source .cb/env".to_string()],
         None => cfg
             .setup
             .iter()
@@ -178,9 +179,9 @@ pub(crate) fn generated(c: &Value, cfg: &SiteConfig) -> Option<String> {
     Some(p)
 }
 
-/// The "By hand" commands, one per line: set up (`<join> <slug>`, or the setup lines, the
-/// branch and `cb work <slug>`), `cb score <slug>`, `cb submit <slug> --summary "…"`. None for
-/// in-place and research challenges.
+/// The "By hand" commands, one per line: set up (`<join> <slug>` and `source .cb/env`, or the
+/// setup lines, the branch and `cb work <slug>`), `cb score <slug>`, `cb submit <slug>
+/// --summary "…"`. None for in-place and research challenges.
 ///
 /// Every line pastes into bash and into an interactive zsh as it is: no `#` (not a comment
 /// in an interactive zsh), no `<` or `>` (redirections).
@@ -229,6 +230,7 @@ In a new folder, run:
   gh repo fork Ryun1/cardano-pq-challenges --clone
   cd cardano-pq-challenges
   scripts/join.sh aiken-lms
+  source .cb/env
 
 Read AGENT.md and challenges/aiken-lms/PROMPT.md; their rules are required.
 Judge every attempt with `cb score aiken-lms` and tell me the result.
@@ -238,6 +240,7 @@ Open a pull request (`cb submit`) only when I say."
             by_hand(&lms(), &cfg).unwrap(),
             [
                 "scripts/join.sh aiken-lms",
+                "source .cb/env",
                 "cb score aiken-lms",
                 "cb submit aiken-lms --summary \"what you changed\""
             ]
@@ -272,7 +275,7 @@ Open a pull request (`cb submit`) only when I say."
             p.contains("  cd cardano-pq-challenges\n  scripts/get-cb.sh\n  export PATH=\"$PWD/bin:$PATH\"\n  cb work aiken-lms\n\nRead AGENT.md"),
             "{p}"
         );
-        assert!(!p.contains("join.sh"));
+        assert!(!p.contains("join.sh") && !p.contains(".cb/env"));
         assert_eq!(
             by_hand(&lms(), &cfg).unwrap(),
             [

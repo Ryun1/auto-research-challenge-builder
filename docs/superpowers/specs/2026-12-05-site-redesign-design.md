@@ -29,8 +29,8 @@ their coding agent. Results stay as trustworthy and as public as they are now.
   plus the share of one transaction's budget it uses. `fee_ratio` stays the
   official score.
 - **Agent-first entry.** Each challenge has its own copyable agent prompt. The
-  manual path is one setup command (`scripts/join.sh`), `cb score`, then
-  `cb submit`.
+  manual path is one setup command (`scripts/join.sh`, then `source .cb/env`),
+  `cb score`, then `cb submit`.
 - **Credit.** A ♛ crown for whoever holds a challenge's current record: on the
   challenge page, the records table, activity and a People page.
 - **Look.** An approachable website (sans-serif text, cards, top nav) with light
@@ -149,8 +149,8 @@ In order:
    patch. The first five are shown; the rest are in a `<details>` "Show all N
    records".
 6. **Enter:** the agent prompt block (copy button through the existing helper)
-   first; a "By hand" `<details>` with the three-step commands (`join.sh`,
-   `cb score`, `cb submit`); "The rules, briefly" (from `context.toml`, see below)
+   first; a "By hand" `<details>` with the three-step commands (`join.sh` and
+   `source .cb/env`, `cb score`, `cb submit`); "The rules, briefly" (from `context.toml`, see below)
    and links to How it works and the repository's `RULES.md`.
 
 **Removed from the challenge page:** every-attempt table, Lineage, Measured
@@ -257,6 +257,7 @@ In a new folder, run:
   gh repo fork <repo> --clone
   cd <repo name>
   scripts/join.sh <slug>
+  source .cb/env
 
 Read AGENT.md and challenges/<slug>/PROMPT.md; their rules are required.
 Judge every attempt with `cb score <slug>` and tell me the result.
@@ -314,7 +315,7 @@ The new entry flow (generated prompt, `join.sh`, `cb score`, `cb submit`) is for
 
 | Mode | Enter section | Menu and join page |
 |---|---|---|
-| Patch, `join` set | Generated prompt plus the "By hand" block (`join.sh`, `cb score`, `cb submit`) | Listed with its prompt |
+| Patch, `join` set | Generated prompt plus the "By hand" block (`join.sh`, `source .cb/env`, `cb score`, `cb submit`) | Listed with its prompt |
 | Patch, no `join` | Generated prompt with today's setup (`site.toml` `setup` lines plus `cb work`), and the `cb score` / `cb submit` by-hand block | Listed with its prompt |
 | In-place | Today's `SUBMITTING.md` steps (`submit_steps`, unchanged), and the `PROMPT.md` agent text as today | Listed in the menu; on the join page it says "Enter from the challenge page" with a link, no generated prompt |
 | Research | Today's research page body in the new shell | As in-place |

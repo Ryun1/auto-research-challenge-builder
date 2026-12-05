@@ -231,8 +231,10 @@ What each key does:
 - `wordmark`: the text art in the footer of every page, in place of the site
   title. It is shown as text, hidden from screen readers.
 - `join`: the repository's join script. With it, a patch-mode challenge's
-  generated agent prompt and "By hand" commands run `<join> <slug>`; without
-  it, they use the `setup` lines and `cb work`. `cb` does not check that the
+  generated agent prompt and "By hand" commands run `<join> <slug>`, then
+  `source .cb/env` (the script runs as a child process, so the pinned `cb` it
+  writes to `.cb/env` is not on the shell's `PATH` until then); without it,
+  they use the `setup` lines and `cb work`. `cb` does not check that the
   script exists.
 - `[[upcoming]]`: greyed rows at the end of the hub's challenges table, each
   with its `when` (or "Not open yet") and a "Design ↗" link to `link` when it
@@ -568,6 +570,7 @@ In a new folder, run:
   gh repo fork <repo> --clone
   cd <repo name>
   <join> <slug>
+  source .cb/env
 
 Read AGENT.md and challenges/<slug>/PROMPT.md; their rules are required.
 Judge every attempt with `cb score <slug>` and tell me the result.
@@ -576,8 +579,8 @@ Open a pull request (`cb submit`) only when I say.
 
 The display title's first letter is lower-cased unless its first word has
 another capital ("LMS", "OpenVM"), and a `.`, `?` or `!` at its end is dropped.
-Without `join` the `<join> <slug>` line becomes the `setup` lines and
-`cb work <slug>`. For a private repository the "In a new folder" line and the
+Without `join` the `<join> <slug>` and `source .cb/env` lines become the
+`setup` lines and `cb work <slug>`. For a private repository the "In a new folder" line and the
 fork and `cd` lines become the private-repository sentence and "In your clone
 of it, run:".
 
@@ -585,11 +588,12 @@ The "By hand" commands:
 
 ```sh
 <join> <slug>
+source .cb/env
 cb score <slug>
 cb submit <slug> --summary "what you changed"
 ```
 
-Without `join`, the first line is the `setup` lines, `git switch -c
+Without `join`, the first two lines are the `setup` lines, `git switch -c
 yourlogin-short-name` and `cb work <slug>`: `cb submit` refuses to send from
 `main`, and a join script makes the branch itself. The lead then asks the
 participant to change the placeholder to their login and a short name.

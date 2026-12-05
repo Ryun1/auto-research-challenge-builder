@@ -251,7 +251,7 @@ mod tests {
         assert!(page.contains(
             "<pre class=\"code\" id=\"prompt-b-patch\" tabindex=\"0\">Join the b-patch challenge on Cardano post-quantum challenges: title b-patch.\n"
         ), "{page}");
-        assert!(page.contains("  scripts/join.sh b-patch\n"));
+        assert!(page.contains("  scripts/join.sh b-patch\n  source .cb/env\n\n"));
         assert!(page.contains("<button type=\"button\" class=\"copy\" data-copy=\"prompt-b-patch\" hidden=\"\">Copy prompt</button>"));
         assert!(page.contains("id=\"prompt-d-pend\""));
         // In place and research: no prompt, a link to the challenge page.

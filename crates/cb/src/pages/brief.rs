@@ -554,7 +554,7 @@ mod tests {
                 );
             }
             let setup = if join {
-                "```sh\nscripts/join.sh aiken-lms\ncb score aiken-lms\n"
+                "```sh\nscripts/join.sh aiken-lms\nsource .cb/env\ncb score aiken-lms\n"
             } else {
                 "```sh\nscripts/get-cb.sh\nexport PATH=\"$PWD/bin:$PATH\"\ngit switch -c yourlogin-short-name\ncb work aiken-lms\ncb score aiken-lms\n"
             };
