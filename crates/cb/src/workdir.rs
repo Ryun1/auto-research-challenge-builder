@@ -208,6 +208,10 @@ pub fn work_patch_text(root: &Path, slug: &str, summary: &str) -> Result<String,
             "no work/{slug}/ yet: run `cb work {slug}` (or scripts/join.sh {slug}) first"
         ));
     }
+    // `cb score` has no --builds-on, so patch_text's advice to pass one does not apply.
+    if !c.origin_file(slug).is_file() {
+        return Err(format!("no work/{slug}.from: run `cb work {slug}` again"));
+    }
     let a = PatchArgs {
         id: "",
         summary,
@@ -746,5 +750,16 @@ mod tests {
             listed,
             ["modified answer", "deleted src/a.ak", "added src/a.ak.orig"]
         );
+    }
+
+    #[test]
+    fn work_patch_text_without_the_from_file_says_run_cb_work() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let w = work(&root, "toy", None, false).unwrap();
+        std::fs::write(w.join("answer"), "40\n").unwrap();
+        std::fs::remove_file(dir.join("work/toy.from")).unwrap();
+        let e = work_patch_text(&root, "toy", "s").unwrap_err();
+        assert_eq!(e, "no work/toy.from: run `cb work toy` again");
     }
 }

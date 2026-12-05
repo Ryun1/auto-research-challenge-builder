@@ -461,6 +461,18 @@ fn score_without_flags_and_without_work_says_run_cb_work() {
     );
 }
 
+/// An unedited work tree is refused in one line, not scored as the baseline.
+#[test]
+fn score_without_flags_and_without_edits_says_no_changes() {
+    let _serial = serial();
+    let f = Flow::new();
+    f.ok(&["work", "toy"]);
+    let e = f.refused(&["score", "toy", "--out", &f.p("x.json")]);
+    assert!(e.contains("no changes"), "{e}");
+    assert_eq!(e.trim_end().lines().count(), 1, "{e}");
+    assert!(!f.out("x.json").exists());
+}
+
 #[test]
 fn version_flag_prints_the_crate_version() {
     let _serial = serial();
