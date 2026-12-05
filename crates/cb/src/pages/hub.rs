@@ -360,13 +360,13 @@ fn challenges_table(challenges: &[Value], upcoming: &[Value]) -> Html {
 }
 
 /// An activity row's pill: `♛ New record` for a promotion that was promoted, `Scored` for a
-/// valid pull request, `Landed` for a valid entry on main that is not a record, `Refused` for
-/// one that failed; anything else reads its outcome's word.
+/// valid pull request, `Landed` for a valid entry on main that is not a record; anything else
+/// reads its outcome's word. (`data::activity` leaves out refused pull requests and failed
+/// runs.)
 fn activity_pill(r: &Value) -> Html {
     let (stage, status) = (str_of(&r["stage"]), str_of(&r["status"]));
     match (stage, status) {
         ("promotion", "promoted") => pill("pill rec", text("♛ New record")),
-        (_, "rejected") => pill("pill rej", text("Refused")),
         ("pr", "valid_claim_better" | "valid_not_promoted") => pill("pill claim", text("Scored")),
         ("promotion", "valid_not_promoted") => pill("pill", text("Landed")),
         _ => pill("pill", text(num::outcome(stage, status).1)),
@@ -635,7 +635,7 @@ mod tests {
 
     #[test]
     fn the_fixture_hub_reads_in_order() {
-        let (out, _) = crate::pages::layout::fixture_site("hub-sections");
+        let (out, d) = crate::pages::layout::fixture_site("hub-sections");
         let h = std::fs::read_to_string(out.join("index.html")).unwrap();
         assert_eq!(html::dropped_attrs(), 0);
         let main = &h[h.find("<main").unwrap()..h.find("</main>").unwrap()];
@@ -682,19 +682,18 @@ mod tests {
         assert!(slh.starts_with("<tr class=\"soon\"") && slh.contains("After aiken-lms"));
         assert!(slh.contains("https://github.com/Ryun1/auto-research-challenge-builder/issues/121"));
         assert_eq!(main.matches("<tr class=\"soon\"").count(), 2);
-        // Activity: newest first, at most 15, with its pills.
+        // Activity: one row per submission, newest first, at most 15, with its pills; the
+        // fixture's refused pull requests are not among them.
         let feed = &main[at("id=\"activity\"")..at("id=\"new\"")];
         assert!(feed.contains("<a href=\"people/index.html\">Everyone →</a>"));
         // The head row, then the rows.
-        assert_eq!(
-            feed.matches("<tr role=\"row\">").count(),
-            1 + crate::pages::ACTIVITY
-        );
+        let shown = d["activity"].as_array().unwrap().len();
+        assert!((1..=crate::pages::ACTIVITY).contains(&shown), "{shown}");
+        assert_eq!(feed.matches("<tr role=\"row\">").count(), 1 + shown);
+        assert!(!feed.contains("Refused"), "{feed}");
         for p in [
             "<span class=\"pill rec\">♛ New record</span>",
-            "<span class=\"pill claim\">Scored</span>",
             "<span class=\"pill\">Landed</span>",
-            "<span class=\"pill rej\">Refused</span>",
         ] {
             assert!(feed.contains(p), "{p}");
         }
@@ -705,7 +704,8 @@ mod tests {
             feed.contains("<time datetime=\"2026-12-04T20:30:00Z\">2026-12-04 20:30 UTC</time>")
         );
         assert!(feed.contains("<td class=\"num\" role=\"cell\" data-label=\"Score\">3.4817</td>"));
-        assert!(feed.contains("<td class=\"num\" role=\"cell\" data-label=\"Score\">–</td>"));
+        // Every row shown was scored: no refused pull request with a blank score.
+        assert!(!feed.contains("<td class=\"num\" role=\"cell\" data-label=\"Score\">–</td>"));
         // New here: How it works and Bring your agent.
         let new = &main[at("id=\"new\"")..];
         assert!(new.contains("<a href=\"how/index.html\">How it works →</a>"));

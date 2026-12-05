@@ -322,7 +322,11 @@ pub(crate) fn threat_model(dir: &Path) -> Value {
         .collect()
 }
 
-/// The n newest non-baseline attempts across challenges: {slug, at, by, submission?, commit?, stage, status, value}.
+/// The n newest submissions across challenges, one row each: {slug, at, by, submission?,
+/// commit?, stage, status, value}. A submission is its newest attempt (attempts sharing a
+/// submission id, else a commit, are one submission: a pull request's claim and the decision
+/// on main that followed it are one row, the decision). One whose newest attempt was
+/// refused (`rejected`) or whose run failed (`infra_failed`) is left out, as is the baseline.
 ///
 /// Newest by `at` read as a time (an offset converted to UTC, so `13:00+01:00` is before
 /// `12:30Z`); an `at` that is not a time sorts after every one that is, by its text; ties
@@ -338,8 +342,23 @@ pub(crate) fn activity(challenges: &[Value], n: usize) -> Vec<Value> {
         let (Some(slug), Some(attempts)) = (c["slug"].as_str(), c["attempts"].as_array()) else {
             continue;
         };
+        // Attempts are newest first: the first attempt seen of a submission is its newest.
+        let mut seen: Vec<&str> = Vec::new();
         for (i, a) in attempts.iter().enumerate() {
             if a["stage"] == "baseline" || a["status"] == "baseline" {
+                continue;
+            }
+            let key = a["submission"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| a["commit"].as_str().filter(|s| !s.is_empty()));
+            if let Some(k) = key {
+                if seen.contains(&k) {
+                    continue;
+                }
+                seen.push(k);
+            }
+            if matches!(a["status"].as_str(), Some("rejected" | "infra_failed")) {
                 continue;
             }
             let at = text(&a["at"], MAX_AT).unwrap_or_default();
@@ -1169,7 +1188,7 @@ mod tests {
     #[test]
     fn activity_is_newest_first_and_re_checked() {
         let row = |at: &str, id: Value, by: &str| {
-            json!({"at": at, "stage": "pr", "status": "rejected", "submission": id, "by": by,
+            json!({"at": at, "stage": "pr", "status": "valid_not_promoted", "submission": id, "by": by,
                    "value": 1.5, "page": "p/s/x.html", "summary": "never copied"})
         };
         let a = json!({"slug": "a", "page": "a/index.html", "attempts": [
@@ -1207,7 +1226,7 @@ mod tests {
         let commit = "c".repeat(40);
         let rows = |c: Value| {
             let a = json!({"slug": "ip", "attempts": [
-                {"at": "2026-01-01", "stage": "pr", "status": "rejected", "commit": c}]});
+                {"at": "2026-01-01", "stage": "promotion", "status": "promoted", "commit": c}]});
             activity(&[a], 1)
         };
         assert_eq!(rows(json!(commit))[0]["commit"], commit);
@@ -1233,6 +1252,39 @@ mod tests {
             .map(|r| r["submission"].clone())
             .collect();
         assert_eq!(ids, [json!("c-utc"), json!("c-offset"), json!("c-text")]);
+    }
+
+    /// One row per submission, its newest attempt: a pull request's claim and the record on
+    /// main that followed it are one row; refused pull requests and failed runs are not shown.
+    #[test]
+    fn activity_shows_each_submission_once_and_no_refusals() {
+        let e = |at: &str, stage: &str, status: &str, id: &str, v: Value| json!({"at": at, "stage": stage, "status": status, "submission": id, "by": "r", "value": v});
+        // As aiken-lms's results read, newest first.
+        let c = json!({"slug": "lms", "attempts": [
+            e("2026-12-05T14:09:52Z", "pr", "rejected", "r-live-l7", Value::Null),
+            e("2026-12-05T14:04:54Z", "pr", "rejected", "r-live-l4", Value::Null),
+            e("2026-12-05T13:00:00Z", "pr", "infra_failed", "r-flaky", Value::Null),
+            e("2026-12-05T12:00:00Z", "pr", "valid_claim_better", "r-waiting", json!(3.6)),
+            e("2026-12-05T11:31:02Z", "promotion", "promoted", "r-unrolled", json!(3.4817)),
+            e("2026-12-05T11:28:35Z", "pr", "valid_claim_better", "r-unrolled", json!(3.4834)),
+            e("2026-12-05T11:18:10Z", "baseline", "baseline", "baseline", json!(1.0)),
+        ]});
+        let rows: Vec<(String, String)> = activity(&[c], 15)
+            .iter()
+            .map(|r| {
+                (
+                    r["submission"].as_str().unwrap().to_string(),
+                    r["status"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("r-waiting".to_string(), "valid_claim_better".to_string()),
+                ("r-unrolled".to_string(), "promoted".to_string()),
+            ]
+        );
     }
 
     #[test]

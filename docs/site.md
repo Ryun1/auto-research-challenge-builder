@@ -125,7 +125,9 @@ deletes `assets/app.js`, the script of the old single-page site.
 
 `challenges.json` holds `site_schema_version` (2), `generated_at`, `site` (the
 title, intro, accents and, only when `public_repo` is true, `repo`),
-`upcoming`, `activity` (the hub's 15 most recent attempts) and `challenges`.
+`upcoming`, `activity` (the hub's 15 most recent submissions, one row each: its
+newest attempt; refused pull requests and failed runs left out; cb 0.4.0 on,
+where 0.3.0 listed every attempt, with the same fields) and `challenges`.
 Changes to the feeds are additions only, and so, from version 2 on, are changes
 to `challenges.json`: a field is removed or changes meaning only with a new
 `site_schema_version`. Version 2 removed
@@ -453,10 +455,14 @@ in its place. Its links (header and footer alike) are absolute, under
    login rule, as on the People page); and a "View →" link. A
    research challenge has no crown line. With nothing listed or upcoming: "No
    challenges are open yet."
-4. **Latest activity**: the 15 newest attempts (who, what, challenge, score,
-   when), each with a pill: "♛ New record" (a decision on main that promoted
-   it), "Scored" (a valid pull request), "Landed" (valid on main, not a record),
-   "Refused" (failed checks, or rejected on main); any other outcome reads its word ("Run failed").
+4. **Latest activity**: the 15 newest submissions, one row each (who, what,
+   challenge, score, when), from its newest attempt: a pull request's claim and
+   the decision on main that followed it are one row, the decision. A
+   submission whose newest attempt was refused (failed checks, or rejected on
+   main) or whose run failed is not listed. Each row has a pill: "♛ New record"
+   (a decision on main that promoted it), "Scored" (a valid pull request not
+   yet decided on main), "Landed" (valid on main, not a record); any other
+   outcome reads its word.
    "Everyone →" links to People. With none: "Quiet so far. Be the first."
 5. **New here?**: two plain sentences, then links to How it works and Bring
    your agent.

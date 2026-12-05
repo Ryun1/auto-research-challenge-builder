@@ -2434,7 +2434,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["plutus-slh-dsa", "zkposp-guest-cycles"]
         );
-        assert_eq!(d["activity"].as_array().unwrap().len(), 15);
+        // One row per submission that was not refused: the fixture has eight.
+        assert_eq!(d["activity"].as_array().unwrap().len(), 8);
+        assert!(d["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] != "rejected" && r["status"] != "infra_failed"));
         assert_eq!(d["activity"][0]["submission"], "heidi-flat-chains"); // entry 22, newest
         assert!(d["activity"][0].get("page").is_none());
         let c = &d["challenges"][0];

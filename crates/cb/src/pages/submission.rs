@@ -22,6 +22,16 @@ pub(crate) const DEPTH: usize = 2;
 /// A file with more lines than this starts folded.
 const FOLD_LINES: usize = 400;
 
+/// A line longer than this marks a file as compiled output, not source.
+const LONG_LINE: usize = 2000;
+
+/// Compiled output rather than source a person reads: a `.hex` file (the flat-encoded
+/// program), or one with a line over `LONG_LINE` characters (a generated one-line program).
+/// The page lists it after the source files, folded.
+fn is_compiled(f: &File) -> bool {
+    f.name.ends_with(".hex") || f.lines.iter().any(|l| l.chars().count() > LONG_LINE)
+}
+
 fn str_of(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
@@ -112,12 +122,20 @@ fn file_html(i: usize, f: &File) -> Html {
             .count()
     };
     let (adds, dels) = (body_lines('+'), body_lines('-'));
+    let compiled = is_compiled(f);
     let mut summary = el("span", &[("class", "diff-name")], untrusted_plain(f.name));
     summary.push(el(
         "span",
         &[("class", "diff-stat")],
         text(&format!("+{adds} −{dels}")),
     ));
+    if compiled {
+        summary.push(el(
+            "span",
+            &[("class", "diff-stat")],
+            text("compiled output, folded"),
+        ));
+    }
     let mut body = Html::default();
     for l in &f.lines {
         // A space keeps an empty line one line tall.
@@ -132,7 +150,7 @@ fn file_html(i: usize, f: &File) -> Html {
     let mut d = el("summary", &[], summary);
     d.push(el("div", &[("class", "diff-body")], body));
     let mut attrs: Vec<(&'static str, &str)> = vec![("class", "diff-file"), ("id", &id)];
-    if f.lines.len() <= FOLD_LINES {
+    if !compiled && f.lines.len() <= FOLD_LINES {
         attrs.push(("open", ""));
     }
     el("details", &attrs, d)
@@ -254,7 +272,9 @@ pub(crate) fn submission_page(c: &Value, a_: &Value, patch: &str, cfg: &SiteConf
     }
 
     // The patch
-    let (desc, files) = split(patch);
+    let (desc, mut files) = split(patch);
+    // Source first, in the patch's order; compiled output after it.
+    files.sort_by_key(is_compiled);
     let mut sec = el("h2", &[], text("What they changed"));
     if !desc.is_empty() {
         // One element per line: the escaper turns a newline into a space.
@@ -321,12 +341,12 @@ mod tests {
     #[test]
     fn a_patch_splits_into_its_words_and_files() {
         let p = "Challenge: a\nModel: m\nSummary: s\n\nWhy it works.\n\nMore.\n\
-                 diff --git a/x.hex b/x.hex\n--- a/x.hex\n+++ b/x.hex\n@@ -1 +1 @@\n-old\n+new\n \
+                 diff --git a/x.ak b/x.ak\n--- a/x.ak\n+++ b/x.ak\n@@ -1 +1 @@\n-old\n+new\n \
                  same\ndiff --git a/y b/y\nnew file mode 100644\n";
         let (desc, files) = split(p);
         assert_eq!(desc, "Why it works.\n\nMore.");
         assert_eq!(files.len(), 2);
-        assert_eq!(files[0].name, "x.hex");
+        assert_eq!(files[0].name, "x.ak");
         assert_eq!(files[1].name, "y");
         let classes: Vec<&str> = files[0].lines.iter().map(|l| line_class(l)).collect();
         assert_eq!(
@@ -344,6 +364,39 @@ mod tests {
         assert!(
             h.contains("+1 −1") && h.contains(" open") && h.contains("id=\"f0\""),
             "{h}"
+        );
+    }
+
+    #[test]
+    fn source_comes_first_and_compiled_output_folds() {
+        let long = "a".repeat(LONG_LINE + 1);
+        let p = format!(
+            "diff --git a/program.flat.hex b/program.flat.hex\n+0101\n\
+             diff --git a/src/lib/lms.ak b/src/lib/lms.ak\n+fn x() {{}}\n\
+             diff --git a/src/out.uplc b/src/out.uplc\n+{long}\n\
+             diff --git a/src/gen.py b/src/gen.py\n+print(1)\n"
+        );
+        let (_, mut files) = split(&p);
+        files.sort_by_key(is_compiled);
+        let names: Vec<&str> = files.iter().map(|f| f.name).collect();
+        assert_eq!(
+            names,
+            [
+                "src/lib/lms.ak",
+                "src/gen.py",
+                "program.flat.hex",
+                "src/out.uplc"
+            ]
+        );
+        let ak = file_html(0, &files[0]).to_string();
+        let hex = file_html(2, &files[2]).to_string();
+        assert!(
+            ak.contains(" open") && !ak.contains("compiled output"),
+            "{ak}"
+        );
+        assert!(
+            !hex.contains(" open") && hex.contains("compiled output, folded"),
+            "{hex}"
         );
     }
 

@@ -246,7 +246,6 @@ tr.soon td, tr.soon .name { color: var(--dim); }
 .pill.open { background: var(--good-soft); color: var(--good); }
 .pill.rec { background: color-mix(in srgb, var(--bar) 14%, var(--card)); color: var(--bar); }
 .pill.claim { background: color-mix(in srgb, var(--accent) 12%, var(--card)); color: var(--accent); }
-.pill.rej { background: color-mix(in srgb, var(--red) 12%, var(--card)); color: var(--red); }
 main > #new { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: var(--s3) var(--s4); }
 /* People: the crown in the hero, the invitation under the standings */
 .asciiart {
