@@ -1633,6 +1633,91 @@ mod tests {
         );
     }
 
+    /// The divergences THREAT_MODEL.md lists, as the pinned evaluator
+    /// behaves (Ruling K14): each row's program and outcome.
+    #[test]
+    fn the_documented_divergences_are_what_the_evaluator_does() {
+        let code = |src: &str| match eval_src(src).outcome {
+            Outcome::Error { code, .. } => code,
+            other => panic!("{src}: {other:?}"),
+        };
+        let two64 = BigInt::from(1u8) << 64u32;
+        let neg64 = -two64.clone();
+        // Row 3: a start or a length of 2^64 or more panics; a negative
+        // start is clamped to 0 and returns a value.
+        assert_eq!(
+            code(&format!(
+                "(program 1.1.0 [[[(builtin sliceByteString) (con integer 0)] \
+                 (con integer {two64})] (con bytestring #0000)])"
+            )),
+            "evaluator-panic"
+        );
+        assert_eq!(
+            eval_src(&format!(
+                "(program 1.1.0 [[[(builtin sliceByteString) (con integer {neg64})] \
+                 (con integer 1)] (con bytestring #0000)])"
+            ))
+            .outcome,
+            Outcome::Bytes(vec![0])
+        );
+        // Row 4: a shift or rotation amount outside the signed 64-bit range
+        // is an evaluation failure ("error-term"); just inside it is a value.
+        let i64_over = BigInt::from(1u8) << 63u32;
+        let i64_under = -(BigInt::from(1u8) << 63u32) - 1;
+        for b in ["shiftByteString", "rotateByteString"] {
+            for n in [&i64_over, &i64_under, &two64, &neg64] {
+                assert_eq!(
+                    code(&format!(
+                        "(program 1.1.0 [[(builtin {b}) (con bytestring #00)] (con integer {n})])"
+                    )),
+                    "error-term",
+                    "{b} {n}"
+                );
+            }
+            let inside = format!(
+                "(program 1.1.0 [[(builtin {b}) (con bytestring #00)] (con integer {})])",
+                i64::MAX
+            );
+            assert!(
+                matches!(eval_src(&inside).outcome, Outcome::Bytes(_)),
+                "{inside}"
+            );
+        }
+        // Row 2: a base or an exponent outside [-2^8191, 2^8191 - 1] is
+        // "overflow" (with a modulus other than 1).
+        let ub = (BigInt::from(1u8) << 8191u32) - 1;
+        let lb = -(BigInt::from(1u8) << 8191u32);
+        let expmod = |b: &BigInt, e: &BigInt, m: &BigInt| {
+            format!(
+                "(program 1.1.0 [[[(builtin expModInteger) (con integer {b})] \
+                 (con integer {e})] (con integer {m})])"
+            )
+        };
+        let (two, seven) = (BigInt::from(2u8), BigInt::from(7u8));
+        for (b, e) in [
+            (&ub + 1, BigInt::from(1u8)),
+            (&lb - 1, BigInt::from(1u8)),
+            (two.clone(), &ub + 1),
+            (two.clone(), &lb - 1),
+        ] {
+            assert_eq!(code(&expmod(&b, &e, &seven)), "overflow", "{b} {e}");
+        }
+        assert!(matches!(
+            eval_src(&expmod(&ub, &ub, &seven)).outcome,
+            Outcome::Int(_)
+        ));
+        // Row 5: a modulus above 2^8191 - 1 is "outside-natural-bounds", an
+        // accepted code (also raised for a modulus of 0 or less, where the
+        // node fails too).
+        let over = &ub + 1;
+        assert_eq!(
+            code(&expmod(&two, &BigInt::from(1u8), &over)),
+            "outside-natural-bounds"
+        );
+        assert!(EVALUATION_ERROR_CODES.contains(&"outside-natural-bounds"));
+        assert!(EVALUATION_ERROR_CODES.contains(&"error-term"));
+    }
+
     /// The longest run of decimal digits in `s`.
     fn longest_digit_run(s: &str) -> usize {
         s.split(|c: char| !c.is_ascii_digit())

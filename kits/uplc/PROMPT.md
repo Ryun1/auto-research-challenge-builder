@@ -92,9 +92,10 @@ lovelace to run plus 285 for its bytes. `λa b. a + b` (14 bytes) gets
   the edges where the judge's evaluator is known or believed to differ from
   the node (listed in `challenges/@SLUG@/THREAT_MODEL.md`, "Known divergences
   from the node"): `constrData` with a tag below 0 or of 2^64 or more,
-  `expModInteger` with a base or exponent outside ±2^8191, and
-  `sliceByteString`, `shiftByteString` or `rotateByteString` by ±2^64 or
-  more.
+  `expModInteger` with a base or exponent outside [−2^8191, 2^8191 − 1] or
+  a modulus above 2^8191 − 1, `sliceByteString` with a start or a length of 2^64
+  or more, and `shiftByteString` or `rotateByteString` by an amount outside
+  [−2^63, 2^63 − 1].
 
 On mainnet an integer past ±2^262143 or a bytestring over 65,536 bytes
 passed to an arithmetic or bytestring builtin fails; the judge cannot check
