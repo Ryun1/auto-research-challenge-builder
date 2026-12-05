@@ -16,7 +16,7 @@ use super::config::SiteConfig;
 use super::data::display_name;
 use super::html::{
     a, a_attrs, caption, el, stack_cell, stack_col, stack_row, stack_table, text, untrusted,
-    untrusted_plain, Href, Html,
+    untrusted_plain, visible, Href, Html,
 };
 use super::hub::{has_record, holder, mini, section, NO_ONE_YET};
 use super::num;
@@ -44,7 +44,8 @@ const COLS: [&str; 6] = [
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Person {
     pub login: String,
-    /// Promotions on main that set a record (`status` `promoted`), the beaten ones included.
+    /// Promotions on main that set a record (stage `promotion`, status `promoted`), the
+    /// beaten ones included.
     pub records: u32,
     /// Distinct entries: a submission id counts once however many rows it has; a row without
     /// one counts on its own.
@@ -52,7 +53,8 @@ pub(crate) struct Person {
     /// The best record they set, as (slug, value): on the challenge where it beats the
     /// baseline by the most, in that challenge's direction.
     pub best: Option<(String, f64)>,
-    /// The `--model` of their entries, distinct, sorted.
+    /// The `--model` of their entries as they show (whitespace controls as spaces, invisible
+    /// characters dropped), distinct, sorted.
     pub models: Vec<String>,
     /// The time of their first entry, as the results give it.
     pub joined: String,
@@ -102,7 +104,7 @@ pub(crate) fn people(challenges: &[Value]) -> Vec<Person> {
         let slug = str_of(&c["slug"]);
         let maxi = c["direction"] == "maximise";
         for e in arr(&c["attempts"]) {
-            if e["stage"] == "baseline" {
+            if e["stage"] == "baseline" || e["status"] == "baseline" {
                 continue;
             }
             let Some(who) = login(&e["by"]) else {
@@ -142,12 +144,15 @@ pub(crate) fn people(challenges: &[Value]) -> Vec<Person> {
             if x.p.joined.is_empty() || joined_key(at) < joined_key(&x.p.joined) {
                 x.p.joined = at.to_string();
             }
-            let model = str_of(&e["model"]).trim();
+            // Compared as it shows, so two names that render alike count once.
+            let model = visible(str_of(&e["model"]));
+            let model = model.trim();
             if !model.is_empty() && !x.p.models.iter().any(|m| m == model) {
                 x.p.models.push(model.to_string());
             }
             let value = e["value"].as_f64().filter(|v| v.is_finite());
-            if let (true, Some(v)) = (e["status"] == "promoted", value) {
+            let promoted = e["stage"] == "promotion" && e["status"] == "promoted";
+            if let (true, Some(v)) = (promoted, value) {
                 x.p.records += 1;
                 let g = gain(c, v);
                 let better = match &x.best {
@@ -453,6 +458,29 @@ mod tests {
         let page = people_page(&two, &cfg()).as_str().to_string();
         assert_eq!(page.matches("Holds the x record ♛").count(), 1);
         assert!(page.contains("<h1>2 people have taken part.</h1>"));
+    }
+
+    #[test]
+    fn records_are_promotions_and_models_dedupe_on_what_shows() {
+        let cs = json!([{"slug": "x", "direction": "maximise", "state": "open",
+        "baseline": {"value": 1.0, "at": "2026-12-01T00:00:00Z"},
+        "record": {"value": 2.0, "by": "al", "at": "2026-12-02T00:00:00Z", "status": "promoted"},
+        "attempts": [
+            {"stage": "promotion", "status": "promoted", "by": "al", "submission": "al-1",
+             "value": 2.0, "at": "2026-12-02T00:00:00Z", "model": "gpt\u{200B}-6"},
+            // A pr row that says "promoted" is not a record.
+            {"stage": "pr", "status": "promoted", "by": "al", "submission": "al-2",
+             "value": 9.0, "at": "2026-12-03T00:00:00Z", "model": "gpt-6"},
+            // A baseline status on another stage is no one's entry.
+            {"stage": "promotion", "status": "baseline", "by": "bo", "submission": "bo-1",
+             "value": 1.0, "at": "2026-12-01T00:00:00Z"},
+        ]}]);
+        let list = people(cs.as_array().unwrap());
+        assert_eq!(list.len(), 1, "{list:?}");
+        let al = by(&list, "al");
+        assert_eq!((al.records, al.entries), (1, 2));
+        assert_eq!(al.best, Some(("x".into(), 2.0)));
+        assert_eq!(al.models, ["gpt-6"]);
     }
 
     #[test]

@@ -114,8 +114,8 @@ fn escape(s: &str) -> String {
 }
 
 /// Whitespace controls (`\n`, `\r`, `\t`, U+0085, U+2028, U+2029) as one space each, then
-/// every other `patch::is_invisible` character dropped.
-fn spaced(s: &str) -> String {
+/// every other `patch::is_invisible` character dropped: the text as `untrusted` shows it.
+pub(crate) fn visible(s: &str) -> String {
     let mapped: String = s
         .chars()
         .map(|c| match c {
@@ -135,13 +135,13 @@ pub(crate) fn text(s: &str) -> Html {
 /// dropped, escaped, then `<bdi>…</bdi>` (in that order, so the text can neither reorder what
 /// follows it nor close the `<bdi>`).
 pub(crate) fn untrusted(s: &str) -> Html {
-    Html(format!("<bdi>{}</bdi>", escape(&spaced(s))))
+    Html(format!("<bdi>{}</bdi>", escape(&visible(s))))
 }
 
 /// `untrusted` without the `<bdi>`, for elements whose content is text only (`<title>`,
 /// `<option>`, an SVG `<title>`), where a tag would show as text.
 pub(crate) fn untrusted_plain(s: &str) -> Html {
-    Html(escape(&spaced(s)))
+    Html(escape(&visible(s)))
 }
 
 /// Tags `el` and `lit` accept. `script`, `style` and `link` are made only by their typed
@@ -573,7 +573,7 @@ fn attrs_markup(tag: &str, attrs: &[(&'static str, &str)]) -> String {
             "el: attribute {name:?} twice on <{tag}>"
         );
         if rule.is_some_and(|r| value_ok(r, value)) {
-            out.push_str(&format!(" {name}=\"{}\"", escape(&spaced(value))));
+            out.push_str(&format!(" {name}=\"{}\"", escape(&visible(value))));
         } else {
             DROPPED.with(|d| d.set(d.get() + 1));
         }
