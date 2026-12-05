@@ -449,8 +449,7 @@ fn measured_section(c: &Value) -> Option<Html> {
     let mut table = thead(&["Measure", "Value"]);
     table.push(el("tbody", &[], Html::concat(rows)));
     let mut details = el("summary", &[], text("All measured values"));
-    let cap = caption(text("All measured values"), false);
-    details.push(wrapped_table("measured", cap, table));
+    details.push(wrapped_table("measured", "All measured values", table));
     Some(section("measured", "Measured", el("details", &[], details)))
 }
 
@@ -1191,8 +1190,7 @@ fn targets_section(c: &Value) -> Option<Html> {
         &[("class", "block-note")],
         text("Outside results, for context. Never ranked with submissions."),
     );
-    let cap = caption(text("Reference points"), false);
-    body.push(wrapped_table("targets", cap, table));
+    body.push(wrapped_table("targets", "Reference points", table));
     let notes = Html::concat(ts.iter().map(|t| {
         let mut li = el(
             "strong",
@@ -1339,11 +1337,7 @@ fn research_subs_section(c: &Value) -> Html {
     section(
         "submissions",
         "Accepted submissions",
-        wrapped_table(
-            "research-subs",
-            caption(text("Accepted submissions"), false),
-            table,
-        ),
+        wrapped_table("research-subs", "Accepted submissions", table),
     )
 }
 
@@ -1394,8 +1388,7 @@ fn research_targets_section(c: &Value) -> Option<Html> {
         &[("class", "block-note")],
         text("Outside results, for context. Never ranked with submissions."),
     );
-    let cap = caption(text("Reference points"), false);
-    body.push(wrapped_table("targets", cap, table));
+    body.push(wrapped_table("targets", "Reference points", table));
     let notes = Html::concat(ts.iter().map(|t| {
         let note = str_of(&t["note"]);
         let mut li = el(
@@ -1515,7 +1508,8 @@ fn research_taxonomy_section(c: &Value) -> Option<Html> {
             body.push(el("p", &[("class", "tax-def")], untrusted_plain(d)));
         }
         let values = arr(&a["values"]).iter().filter_map(|v| {
-            let mut li = el("code", &[], untrusted_plain(v["id"].as_str()?));
+            // A value may be one a participant proposed (research feed): submission text.
+            let mut li = el("code", &[], untrusted(v["id"].as_str()?));
             let n = v["count"].as_u64().unwrap_or(0);
             let s = if n == 1 { "" } else { "s" };
             li.push(text(" "));

@@ -270,8 +270,10 @@ pub(crate) fn measure_text(v: f64) -> String {
 /// `measure_text` for a page: the digit groups of a large number are `<span class="grp">`s
 /// that style.css sets apart by a quarter of a digit, instead of U+202F, which Instrument
 /// Sans lacks (browsers then synthesise half a space: about a pixel). The text itself is plain
-/// digits (`3383000000`), so it copies as a number and a screen reader reads one number.
-/// A grouped number is one `<span>`, so a grid cell (a stacked table's) lays it out whole.
+/// digits (`3383000000`), so it copies as a number. The groups are separate text runs, which a
+/// screen reader may read one by one, so they are `aria-hidden` and the number is read from a
+/// visually hidden copy (`.vh`, which is not selected or copied). A grouped number is one
+/// `<span>`, so a grid cell (a stacked table's) lays it out whole.
 pub(crate) fn measure_html(v: f64) -> super::html::Html {
     use super::html::{el, text};
     let t = measure_text(v);
@@ -283,7 +285,9 @@ pub(crate) fn measure_html(v: f64) -> super::html::Html {
         grouped = true;
     }
     if grouped {
-        el("span", &[], h)
+        let mut whole = el("span", &[("class", "vh")], text(&t.replace('\u{202F}', "")));
+        whole.push(el("span", &[("aria-hidden", "true")], h));
+        el("span", &[], whole)
     } else {
         h
     }
@@ -639,11 +643,11 @@ mod tests {
         // On a page the groups are spans and the text is plain digits.
         assert_eq!(
             measure_html(3_383_000_000.0).as_str(),
-            "<span>3<span class=\"grp\">383</span><span class=\"grp\">000</span><span class=\"grp\">000</span></span>"
+            "<span><span class=\"vh\">3383000000</span><span aria-hidden=\"true\">3<span class=\"grp\">383</span><span class=\"grp\">000</span><span class=\"grp\">000</span></span></span>"
         );
         assert_eq!(
             measure_html(-2_500_000.4).as_str(),
-            "<span>\u{2212}2<span class=\"grp\">500</span><span class=\"grp\">000</span></span>"
+            "<span><span class=\"vh\">\u{2212}2500000</span><span aria-hidden=\"true\">\u{2212}2<span class=\"grp\">500</span><span class=\"grp\">000</span></span></span>"
         );
         assert_eq!(measure_html(1852.0).as_str(), "1852");
         assert_eq!(measure_html(f64::NAN).as_str(), "–");

@@ -980,18 +980,30 @@ pub(crate) fn caption(body: Html, shown: bool) -> Html {
     }
 }
 
-/// A table too wide for a phone that keeps its layout: `<div class="table-wrap">` (which
-/// scrolls sideways) around `<table class="<class>">`, `caption` and then `rest`.
-pub(crate) fn wrapped_table(class: &str, caption: Html, rest: Html) -> Html {
-    let mut t = caption;
+/// A table too wide for a phone that keeps its layout: [`table_wrap`] named `name` around
+/// `<table class="<class>">`, then `name` as its (read, not shown) caption, then `rest`.
+pub(crate) fn wrapped_table(class: &str, name: &'static str, rest: Html) -> Html {
+    let mut t = caption(text(name), false);
     t.push(rest);
-    table_wrap(el("table", &[("class", class)], t))
+    table_wrap(name, el("table", &[("class", class)], t))
 }
 
 /// `<div class="table-wrap">` around a table, so it scrolls sideways inside the column
-/// rather than changing its own `display`.
-pub(crate) fn table_wrap(table: Html) -> Html {
-    el("div", &[("class", "table-wrap")], table)
+/// rather than changing its own `display`. The box takes keyboard focus (`tabindex="0"`), so
+/// arrow keys scroll a table that holds no link, and as a `region` it is named from `name`,
+/// fixed text from `cb` (the table's caption), never submission text.
+pub(crate) fn table_wrap(name: &'static str, table: Html) -> Html {
+    let label = format!("{name}, scrolls sideways");
+    el(
+        "div",
+        &[
+            ("class", "table-wrap"),
+            ("tabindex", "0"),
+            ("role", "region"),
+            ("aria-label", &label),
+        ],
+        table,
+    )
 }
 
 /// `<table class="<class> stack" role="table">`: `caption`, a head row of `cols` (from

@@ -498,7 +498,7 @@ fn runs_table(c: &Value, e: &Value) -> Html {
             stack_row(&[], tr)
         }))
     };
-    table_wrap(stack_table("runs", caption(cap, true), head, body))
+    table_wrap("Runs", stack_table("runs", caption(cap, true), head, body))
 }
 
 fn runs_section(c: &Value, entries: &[(usize, &Value)]) -> Html {

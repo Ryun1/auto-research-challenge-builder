@@ -810,11 +810,13 @@ pub(crate) fn structure_problems(html: &str) -> Vec<String> {
             "title" if title.is_none() => title = Some(text_of(i, "title")),
             "noscript" => p.push("a <noscript>".into()),
             "table" => {
-                let next = toks[i + 1..]
-                    .iter()
-                    .find(|t| !matches!(t, Tok::Text(x) if x.trim().is_empty()));
-                let ok = matches!(next, Some(Tok::Open(n, _)) if n == "caption")
-                    && !text_of(i + 1, "caption").trim().is_empty();
+                // The first token after `<table>` that is not blank text, by its index.
+                let next = (i + 1..toks.len())
+                    .find(|&j| !matches!(&toks[j], Tok::Text(x) if x.trim().is_empty()));
+                let ok = next.is_some_and(|j| {
+                    matches!(&toks[j], Tok::Open(n, _) if n == "caption")
+                        && !text_of(j, "caption").trim().is_empty()
+                });
                 if !ok {
                     p.push(format!("<table class={classes:?}> without a caption"));
                 }
@@ -950,6 +952,10 @@ mod tests {
                 "without a caption",
             ),
             ("<table><caption> </caption></table>", "without a caption"),
+            (
+                "<table>\n<caption></caption><tr><td>x</td></tr></table>",
+                "without a caption",
+            ),
             (
                 "<table><caption>x</caption><tr><th>a</th></tr></table>",
                 "without scope",

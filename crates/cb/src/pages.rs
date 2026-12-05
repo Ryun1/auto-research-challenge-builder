@@ -2235,8 +2235,9 @@ mod tests {
         // Without a script the research page still has its taxonomy and deferred contracts.
         let coin = std::fs::read_to_string(out2.join("coin-select/index.html")).unwrap();
         assert!(coin.contains("<section id=\"taxonomy\"><h2>Taxonomy</h2>"));
-        assert!(coin
-            .contains("<code>largest-first</code> <span class=\"tax-count\">4 submissions</span>"));
+        assert!(coin.contains(
+            "<code><bdi>largest-first</bdi></code> <span class=\"tax-count\">4 submissions</span>"
+        ));
         assert!(coin.contains("<dt>Deferred contracts</dt><dd><ul class=\"deferred\"><li><code>wallet-multiasset@0</code> — admits when: "));
         let _ = std::fs::remove_dir_all(&out);
         let _ = std::fs::remove_dir_all(&out2);
@@ -2311,6 +2312,17 @@ mod tests {
              <tbody role=\"rowgroup\"><tr data-by=\"a\" role=\"row\"><th scope=\"row\" role=\"rowheader\">1</th>\
              <td class=\"num\" role=\"cell\" data-label=\"Value\">2</td></tr></tbody></table>"
         );
+        // A wide table scrolls in a box that takes focus and is named by fixed text.
+        assert_eq!(
+            html::wrapped_table("targets", "Reference points", text("x")).as_str(),
+            "<div class=\"table-wrap\" tabindex=\"0\" role=\"region\" \
+             aria-label=\"Reference points, scrolls sideways\"><table class=\"targets\">\
+             <caption class=\"vh\">Reference points</caption>x</table></div>"
+        );
+        assert!(html::table_wrap("Runs", t.clone())
+            .as_str()
+            .starts_with("<div class=\"table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"Runs, scrolls sideways\"><table class=\"runs stack\""));
+        assert!(STYLE.contains(":focus-visible { outline"));
         // The label the style sheet shows before a stacked cell is not read out again.
         assert!(STYLE.contains("content: attr(data-label) / \"\";"));
         // Every labelled (stacked) cell on the fixture's pages carries its role.
