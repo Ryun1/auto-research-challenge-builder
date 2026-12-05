@@ -2,14 +2,16 @@
 //! Toy-specific: a challenge maker replaces this file with tests of their
 //! adapter.
 
-use harness::{bench, check_expect, iface, verify, Case, Expect};
+use harness::{bench, check_expect, iface, verify, wrapper_metric, Case, Expect};
 use num_bigint::BigInt;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use uplc_kit::costs::mainnet;
+use uplc_kit::context::SpendContext;
+use uplc_kit::costs::{mainnet, ExUnits};
 use uplc_kit::data;
-use uplc_kit::eval::Outcome;
+use uplc_kit::eval::{evaluate_cases, Outcome};
+use uplc_kit::program::read_program;
 
 const BASE: &str = "01010022337006eb4008cdc01bad00148001";
 const FAST: &str = "01010022337006eb4008dd680081";
@@ -648,4 +650,337 @@ fn the_shipped_files_are_the_toy() {
         assert!(p.starts_with(&head), "{name}");
         assert!(p.contains(&format!("\n-{BASE}\n+{plus}\n")), "{name}");
     }
+}
+
+// ---- the wrapper (Task 12): fidelity_wrapper_fee, reported, never ranked ----
+
+/// The toy wrapper, located from this crate's directory (never the working
+/// directory).
+fn wrapper_hex() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../wrapper/wrapper.flat.hex"
+    ))
+    .unwrap()
+}
+
+/// A textual program as flat hex.
+fn encode(src: &str) -> String {
+    let p = uplc::parser::program(src).unwrap().to_debruijn().unwrap();
+    hex(&p.to_flat().unwrap())
+}
+
+// Measured with the pinned evaluator; the fees in 1e-7 lovelace
+// (mem × 577,000 + cpu × 721):
+//   FAST wrapped: 9,116 × 577,000 + 2,783,127 × 721
+//               = 5,259,932,000 + 2,006,634,567 = 7,266,566,567 (726.6566567)
+// The brief's 726.6566567 is this execution fee alone.
+#[test]
+fn wrapper_fee_on_the_toy() {
+    let c = mainnet().unwrap();
+    let w = read_program(&wrapper_hex(), &c).unwrap();
+    assert_eq!(w.flat.len(), 62);
+    let ctx = SpendContext::minimal(Some(data::int(&2.into())), data::int(&3.into())).to_data();
+    let run = |hex_prog: &str| {
+        let p = read_program(hex_prog.as_bytes(), &c).unwrap();
+        evaluate_cases(&p, Some(&w), &[vec![ctx.clone()]], &c, c.eval_cap())
+            .unwrap()
+            .remove(0)
+    };
+    let b = run(BASE);
+    assert_eq!(
+        (b.outcome, b.used),
+        (
+            Outcome::Unit,
+            ExUnits {
+                cpu: 2_948_335,
+                mem: 9_518
+            }
+        )
+    );
+    let f = run(FAST);
+    assert_eq!(f.outcome, Outcome::Unit);
+    assert_eq!(
+        f.used,
+        ExUnits {
+            cpu: 2_783_127,
+            mem: 9_116
+        }
+    );
+    assert_eq!(c.fee_e7(f.used), 7_266_566_567); // 726.6566567 lovelace
+    let k = run(CONSTANT);
+    assert!(matches!(
+        k.outcome,
+        Outcome::Error {
+            budget_exceeded: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        k.used,
+        ExUnits {
+            cpu: 1_280_431,
+            mem: 550
+        }
+    );
+}
+
+// Ruling K3: the fee of a wrapped run is its execution fee plus the
+// reference-script fee of the candidate's bytes and the wrapper's, each
+// wrapped once as a CBOR bytestring (as `uplc-judge eval --wrapper` charges):
+//   FAST:    14 + 1 = 15 bytes × 15 = 225 lovelace
+//   wrapper: 62 + 2 = 64 bytes × 15 = 960 lovelace
+//   fidelity_wrapper_fee = 726.6566567 + 225 + 960 = 1,911.6566567
+//   (19,116,566,567 in 1e-7 lovelace); every toy case costs the same.
+#[test]
+fn wrapper_reports_an_error_not_a_fee_when_the_candidate_is_wrong() {
+    // bench on CONSTANT is already an Err (wrong workload answers), so test the helper bench calls.
+    let c = mainnet().unwrap();
+    let w = wrapper_hex();
+    let m = wrapper_metric(CONSTANT.as_bytes(), &w, &iface::wrapper_cases(1), &c);
+    assert_eq!(m["fidelity_wrapper_fee"], Value::Null);
+    assert_eq!(m["fidelity_wrapper_exec_fee"], Value::Null);
+    assert!(
+        m["fidelity_wrapper_error"]
+            .as_str()
+            .unwrap()
+            .starts_with("case 0:"),
+        "{m:?}"
+    );
+    let m = wrapper_metric(FAST.as_bytes(), &w, &iface::wrapper_cases(1), &c);
+    assert!(
+        (m["fidelity_wrapper_exec_fee"].as_f64().unwrap() - 726.6566567).abs() < 1e-9,
+        "{m:?}"
+    );
+    assert!(
+        (m["fidelity_wrapper_fee"].as_f64().unwrap() - 1_911.6566567).abs() < 1e-9,
+        "{m:?}"
+    );
+    assert_eq!(
+        m["fidelity_wrapper_fee"].as_f64(),
+        Some(19_116_566_567.0 / 1e7)
+    );
+    assert!(m.get("fidelity_wrapper_error").is_none(), "{m:?}");
+    // Every wrapper failure is a null fee and a reason, never a panic.
+    let bad = [
+        (
+            FAST.as_bytes(),
+            &b"0101"[..],
+            "the wrapper: program refused (",
+        ),
+        (&b"zz"[..], &w[..], "the candidate: program refused ("),
+    ];
+    for (cand, wrap, want) in bad {
+        let m = wrapper_metric(cand, wrap, &iface::wrapper_cases(1), &c);
+        assert_eq!(m["fidelity_wrapper_fee"], Value::Null);
+        assert!(
+            m["fidelity_wrapper_error"]
+                .as_str()
+                .unwrap()
+                .starts_with(want),
+            "{m:?}"
+        );
+    }
+    let m = wrapper_metric(FAST.as_bytes(), &w, &[], &c);
+    assert_eq!(
+        m["fidelity_wrapper_error"],
+        "the challenge has no wrapper cases"
+    );
+}
+
+#[test]
+fn the_wrapper_cases_are_a_function_of_the_seed() {
+    let cases = iface::wrapper_cases(1);
+    assert_eq!(cases.len(), 4);
+    assert_eq!(cases, iface::wrapper_cases(1));
+    assert_ne!(cases, iface::wrapper_cases(2));
+    // SpendContext::minimal(Some(I a), I b) with a, b in [1, 2^62).
+    let bound = BigInt::from(1u8) << 62;
+    for seed in 0..50 {
+        for case in iface::wrapper_cases(seed) {
+            let in_range = |d: &uplc::PlutusData| match d {
+                uplc::PlutusData::BigInt(uplc::BigInt::Int(i)) => {
+                    let v = BigInt::from(i128::from(*i));
+                    v >= BigInt::from(1u8) && v < bound
+                }
+                other => panic!("{other:?}"),
+            };
+            let uplc::PlutusData::Constr(ctx) = &case.context else {
+                panic!("{case:?}")
+            };
+            let fields = ctx.fields.iter().cloned().collect::<Vec<_>>();
+            assert!(in_range(&fields[1]), "{case:?}");
+            let uplc::PlutusData::Constr(info) = &fields[2] else {
+                panic!("{case:?}")
+            };
+            let uplc::PlutusData::Constr(datum) = &info.fields[1] else {
+                panic!("{case:?}")
+            };
+            assert!(in_range(&datum.fields[0]), "{case:?}");
+            assert_eq!(
+                case.context,
+                SpendContext::minimal(Some(datum.fields[0].clone()), fields[1].clone()).to_data()
+            );
+        }
+    }
+}
+
+const WRAPPER_CASES: &str = env!("CARGO_BIN_EXE_wrapper-cases");
+
+#[test]
+fn wrapper_cases_prints_the_contexts_for_the_differential() {
+    let out = |args: &[&str]| {
+        let o = Command::new(WRAPPER_CASES).args(args).output().unwrap();
+        let s = String::from_utf8(o.stdout).unwrap();
+        assert_eq!(s.lines().count(), 1, "{s:?}");
+        (
+            o.status.code().unwrap(),
+            serde_json::from_str::<Value>(&s).unwrap(),
+        )
+    };
+    let (code, v) = out(&["--seed", "1"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(out(&["--seed", "1"]).1, v);
+    assert_ne!(out(&["--seed", "2"]).1, v);
+    let cases = v["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 4);
+    for (i, (case, want)) in cases.iter().zip(iface::wrapper_cases(1)).enumerate() {
+        assert_eq!(case["id"], format!("w{i}"));
+        let args = case["args"].as_array().unwrap();
+        assert_eq!(args.len(), 1);
+        assert_eq!(args[0]["cbor"], data::to_cbor_hex(&want.context));
+        assert_eq!(data::from_json(&args[0]).unwrap(), want.context);
+    }
+    for bad in [
+        &[][..],
+        &["--seed"],
+        &["--seed", "x"],
+        &["--seed", "1", "2"],
+    ] {
+        let (code, v) = out(bad);
+        assert_eq!(code, 2, "{bad:?}: {v}");
+        assert!(v["error"].as_str().unwrap().starts_with("usage"), "{v}");
+    }
+}
+
+#[test]
+fn the_wrapper_text_encodes_to_the_wrapper() {
+    let src = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../wrapper/wrapper.uplc"
+    ))
+    .unwrap();
+    assert_eq!(
+        format!("{}\n", encode(&src)),
+        String::from_utf8(wrapper_hex()).unwrap()
+    );
+    assert_eq!(iface::WRAPPER, "judge/wrapper/wrapper.flat.hex");
+}
+
+/// Writes `judge/wrapper/wrapper.flat.hex` into a test challenge directory.
+fn put_wrapper(d: &Dir, hex: &[u8]) {
+    let w = d.0.join("judge/wrapper");
+    std::fs::create_dir_all(&w).unwrap();
+    std::fs::write(w.join("wrapper.flat.hex"), hex).unwrap();
+}
+
+#[test]
+fn bench_reports_the_wrapper_fee_and_never_fails_on_the_wrapper() {
+    // With the toy wrapper: the fee of the wrapped runs (see above).
+    let d = Dir::new("wrapped", Some(FAST), Some(BASE));
+    put_wrapper(&d, &wrapper_hex());
+    let (code, v) = run(BENCH, &d, &[("CB_SEED", "1")]);
+    assert_eq!(code, 0, "{v}");
+    let m = &v["metrics"];
+    assert_eq!(m["fee_ratio"].as_f64(), Some(1.2727253149616768), "{m}");
+    assert_eq!(
+        m["fidelity_wrapper_fee"].as_f64(),
+        Some(19_116_566_567.0 / 1e7)
+    );
+    assert_eq!(
+        m["fidelity_wrapper_exec_fee"].as_f64(),
+        Some(7_266_566_567.0 / 1e7)
+    );
+    assert!(m.get("fidelity_wrapper_error").is_none(), "{m}");
+
+    // No judge/wrapper/: the same score, a null fee and the missing file named.
+    let d = Dir::new("unwrapped", Some(FAST), Some(BASE));
+    let (code, v) = run(BENCH, &d, &[("CB_SEED", "1")]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["metrics"]["fee_ratio"].as_f64(), Some(1.2727253149616768));
+    assert_eq!(v["metrics"]["fidelity_wrapper_fee"], Value::Null);
+    assert_eq!(
+        v["metrics"]["fidelity_wrapper_error"],
+        "cannot read judge/wrapper/wrapper.flat.hex"
+    );
+
+    // A candidate right on the whole workload that fails inside the wrapper
+    // (this wrapper hands it the context itself, which is not an integer):
+    // it still scores, with a null fee and the reason.
+    let d = Dir::new("fails-wrapped", Some(FAST), Some(BASE));
+    put_wrapper(
+        &d,
+        encode("(program 1.1.0 (lam f (lam ctx [f ctx ctx])))").as_bytes(),
+    );
+    let (code, v) = run(BENCH, &d, &[("CB_SEED", "1")]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["metrics"]["fee_ratio"].as_f64(), Some(1.2727253149616768));
+    assert_eq!(v["metrics"]["fidelity_wrapper_fee"], Value::Null);
+    let e = v["metrics"]["fidelity_wrapper_error"].as_str().unwrap();
+    assert!(e.starts_with("case 0: expected unit, got error ("), "{e}");
+    // A refused wrapper: the same.
+    put_wrapper(&d, b"zz");
+    let (code, v) = run(BENCH, &d, &[("CB_SEED", "1")]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v["metrics"]["fidelity_wrapper_error"]
+        .as_str()
+        .unwrap()
+        .starts_with("the wrapper: program refused ("));
+}
+
+#[test]
+fn a_wrapper_past_its_time_limit_is_a_null_fee_not_a_failure() {
+    // Debug builds only (the limits cannot be lowered in release). The
+    // wrapper conses until the evaluation cap stops it (19 s in release,
+    // longer in debug); the reference and the candidate take milliseconds.
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let slow = encode(
+        "(program 1.1.0 (lam g (lam ctx \
+        [[(lam f [(lam x [f (lam v [[x x] v])]) (lam x [f (lam v [[x x] v])])]) \
+          (lam rec (lam acc [rec [[(force (builtin mkCons)) (con integer 1)] acc]]))] \
+         (con (list integer) [])])))",
+    );
+    let d = Dir::new("slow-wrapper", Some(FAST), Some(BASE));
+    put_wrapper(&d, slow.as_bytes());
+    for limits in ["2000,600000", "600000,2000"] {
+        let env = [("CB_SEED", "1"), ("UPLC_KIT_TEST_LIMITS_MS", limits)];
+        let (code, v) = run(BENCH, &d, &env);
+        assert_eq!(code, 0, "{limits}: {v}");
+        assert_eq!(v["metrics"]["fee_ratio"].as_f64(), Some(1.2727253149616768));
+        assert_eq!(v["metrics"]["fidelity_wrapper_fee"], Value::Null);
+        assert_eq!(
+            v["metrics"]["fidelity_wrapper_error"],
+            "time limit exceeded at wrapper case 0"
+        );
+        assert_eq!(v["n"], 64);
+    }
+}
+
+#[test]
+fn the_wrapper_has_its_own_time_limit_within_cbs_hour() {
+    let secs = |l: uplc_kit::watchdog::Limits| (l.case.as_secs_f64(), l.total.as_secs_f64());
+    // The toy's 4 wrapper cases: 60 + 4 × 0.8 s, after the two 111.2 s phases.
+    let w = harness::wrapper_phase_limits(&iface::wrapper_cases(1));
+    assert_eq!(secs(w), (63.2, 63.2));
+    let bench_total = 2.0 * secs(harness::bench_phase_limits(&iface::workload(1))).1 + secs(w).1;
+    assert!(bench_total < 3_600.0, "{bench_total}");
+    // With 4 wrapper cases the judge's own messages win over cb's 3,600 s up
+    // to a workload of 2,135: 2 × (60 + 0.8 n) + 63.2 ≤ 3,600.
+    let all = |n: usize| {
+        2.0 * iface::TIME_LIMITS.for_cases(n).total.as_secs_f64()
+            + iface::TIME_LIMITS.for_cases(4).total.as_secs_f64()
+    };
+    assert!(all(2_135) <= 3_600.0 && all(2_136) > 3_600.0);
 }

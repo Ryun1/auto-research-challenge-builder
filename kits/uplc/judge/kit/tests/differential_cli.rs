@@ -116,16 +116,21 @@ impl Drop for Dir {
 #[test]
 fn run_ci_never_reports_success_without_a_comparison() {
     let script = differential_dir().join("run-ci.sh");
-    let judge = env!("CARGO_BIN_EXE_uplc-judge");
-    let out = bash(&script, &["/bin/sh", judge], &[]);
+    // The real judge, with a stand-in wrapper-cases beside it (Task 12).
+    let d = Dir::new("never");
+    let judge = d.0.join("uplc-judge");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_uplc-judge"), &judge).unwrap();
+    stand_in_wrapper_cases(&d.0);
+    let out = bash(&script, &["/bin/sh", judge.to_str().unwrap()], &[]);
     let lines = report_lines(&out);
     let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
-    // Off Linux: 6 toy programs and 6 probes (each "not run"), then the
-    // summary. On Linux, /bin/sh is not the pinned executable: the first
+    // Off Linux: 6 toy programs, 6 probes and the wrapper run (each "not
+    // run"), then the summary. On Linux, /bin/sh is not the pinned
+    // executable: the first
     // agreement run exits 2 and ends the agreement section. The divergence
     // probes before it print no JSON line, and, all "unknown", never change
     // the exit.
-    let runs = if linux { 1 } else { 12 };
+    let runs = if linux { 1 } else { 13 };
     assert_eq!(lines.len(), runs + 1, "{lines:?}");
     let summary = &lines[runs];
     assert_eq!(summary["ok"], false);
@@ -156,7 +161,11 @@ fn run_ci_never_reports_success_without_a_comparison() {
         d.0.join("toy-cases.json"),
     )
     .unwrap();
-    let out = bash(&d.0.join("run-ci.sh"), &["/bin/sh", judge], &[]);
+    let out = bash(
+        &d.0.join("run-ci.sh"),
+        &["/bin/sh", judge.to_str().unwrap()],
+        &[],
+    );
     assert_eq!(out.status.code(), Some(3));
     let lines = report_lines(&out);
     assert_eq!(lines.len(), 1);
@@ -187,6 +196,7 @@ fn run_ci_exit_status_follows_the_most_serious_run() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&judge, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    stand_in_wrapper_cases(&d.0);
     let script = differential_dir().join("run-ci.sh");
     let run = |exit: &str, ran: &str| {
         let out = bash(
@@ -201,17 +211,18 @@ fn run_ci_exit_status_follows_the_most_serious_run() {
             lines.len(),
         )
     };
+    // 6 programs, 6 probes and the wrapper run, then the summary.
     let (code, summary, n) = run("0", "true");
-    assert_eq!((code, n), (0, 13), "{summary}");
+    assert_eq!((code, n), (0, 14), "{summary}");
     assert_eq!(
         (&summary["ok"], &summary["agreed"]),
-        (&Value::Bool(true), &Value::from(12))
+        (&Value::Bool(true), &Value::from(13))
     );
     // Exit 0 without "ran": true is never success.
     let (code, summary, _) = run("0", "false");
     assert_eq!(code, 2, "{summary}");
     let (code, summary, n) = run("1", "true");
-    assert_eq!((code, n), (1, 13), "{summary}");
+    assert_eq!((code, n), (1, 14), "{summary}");
     // The first agreement run that exits 2 ends the agreement section (the
     // 30 divergence probes before it all ran).
     let (code, summary, n) = run("2", "true");
@@ -380,4 +391,17 @@ fn fetch_checks_size_and_sha256_against_a_test_pin() {
     let real = "8a994a18a0b270ff03d01fa1c55421eba798174cd7cdc9d76089e97949f66633";
     let (code, v, exists, _, _) = fetch("real", body.len(), real, None);
     assert_eq!((code, exists), (3, false), "{v}");
+}
+
+/// A stand-in `wrapper-cases` in `dir` (run-ci.sh looks for it beside the
+/// judge): one context, for any seed.
+fn stand_in_wrapper_cases(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("wrapper-cases");
+    std::fs::write(
+        &p,
+        "#!/bin/sh\necho '{\"cases\": [{\"id\": \"w0\", \"args\": [{\"cbor\": \"d87980\"}]}]}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
 }

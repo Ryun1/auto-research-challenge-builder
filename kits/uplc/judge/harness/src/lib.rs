@@ -11,6 +11,11 @@
 //!   reference-script fee (15 lovelace per byte of the program wrapped as a
 //!   CBOR bytestring). `fee_ratio` = Σ fee(reference) / Σ fee(candidate) over
 //!   the workload, from exact integer sums in 1e-7 lovelace.
+//! - `bench` then reports, never ranks, `fidelity_wrapper_fee`: the mean fee
+//!   of the candidate run inside the challenge's wrapper (a spending
+//!   validator) on mock ScriptContexts ([`wrapper_metric`]). A wrapper that
+//!   is missing, refused or fails gives `null` and `fidelity_wrapper_error`;
+//!   it never changes the score.
 //!
 //! Text in the printed JSON never quotes the submission: refusal details are
 //! `uplc_kit`'s fixed, published text; an outcome is described by its value
@@ -20,7 +25,7 @@ pub mod iface;
 
 use num_bigint::BigInt;
 use pallas_primitives::conway::PlutusData;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::Instant;
 use uplc_kit::costs::{Costs, ExUnits};
@@ -488,6 +493,140 @@ pub fn bench_watched(
             "ref_script_fee_lovelace": lovelace(r.ref_fee_e7),
         },
     }))
+}
+
+/// One mock ScriptContext the wrapper is applied to: `bench` evaluates
+/// `[[wrapper candidate] context]`. The judge's own data
+/// (`iface::wrapper_cases`), never the submission's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrapperCase {
+    pub context: PlutusData,
+}
+
+/// The wall-clock limits of `bench`'s third phase, the wrapper's runs, which
+/// begins when the candidate's ends: `iface::TIME_LIMITS` for the number of
+/// wrapper cases. A trip there gives `fidelity_wrapper_fee: null`, never a
+/// failed score.
+pub fn wrapper_phase_limits(cases: &[WrapperCase]) -> Limits {
+    iface::TIME_LIMITS.for_cases(cases.len())
+}
+
+/// The wrapper metrics when there is no fee to report: both fees `null`
+/// and `fidelity_wrapper_error` saying why.
+pub fn wrapper_unavailable(error: impl Into<String>) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("fidelity_wrapper_fee".into(), Value::Null);
+    m.insert("fidelity_wrapper_exec_fee".into(), Value::Null);
+    m.insert("fidelity_wrapper_error".into(), error.into().into());
+    m
+}
+
+/// The mean of `n` fees summing to `sum_e7`, in lovelace, for display.
+fn mean_lovelace(sum_e7: u128, n: u128) -> f64 {
+    Costs::e7_to_lovelace(sum_e7 / n) + Costs::e7_to_lovelace(sum_e7 % n) / n as f64
+}
+
+/// What the candidate costs inside the wrapper, reported and never ranked:
+/// `[[wrapper candidate] context]` for every case, under the evaluation cap.
+///
+/// `{"fidelity_wrapper_fee": f64, "fidelity_wrapper_exec_fee": f64}`: the
+/// mean fee of one wrapped run in lovelace, and its execution part alone.
+/// The fee is the execution fee plus the reference-script fee of the
+/// candidate's bytes and the wrapper's, each wrapped once as a CBOR
+/// bytestring (Ruling K3; as `uplc-judge eval --wrapper` charges).
+///
+/// Every wrapped run must return unit, as a Plutus V3 validator must. If
+/// one does not, or the candidate or the wrapper is refused, or there are no
+/// cases: both fees `null` and `"fidelity_wrapper_error": "case <i>: …"` (or
+/// the reason). The text quotes nothing from the program (see [`describe`]).
+pub fn wrapper_metric(
+    candidate_hex: &[u8],
+    wrapper_hex: &[u8],
+    cases: &[WrapperCase],
+    costs: &Costs,
+) -> Map<String, Value> {
+    wrapper_metric_watched(candidate_hex, wrapper_hex, cases, costs, None)
+}
+
+/// [`wrapper_metric`], reporting each case to `progress` for a watchdog.
+pub fn wrapper_metric_watched(
+    candidate_hex: &[u8],
+    wrapper_hex: &[u8],
+    cases: &[WrapperCase],
+    costs: &Costs,
+    progress: Option<Arc<Progress>>,
+) -> Map<String, Value> {
+    let candidate = match read_program(candidate_hex, costs) {
+        Ok(p) => p,
+        Err(r) => return wrapper_unavailable(format!("the candidate: {}", refused(&r))),
+    };
+    let wrapper = match read_program(wrapper_hex, costs) {
+        Ok(p) => p,
+        Err(r) => return wrapper_unavailable(format!("the wrapper: {}", refused(&r))),
+    };
+    if cases.is_empty() {
+        return wrapper_unavailable("the challenge has no wrapper cases");
+    }
+    for (i, c) in cases.iter().enumerate() {
+        if let Err(r) = check_data(&c.context) {
+            return wrapper_unavailable(format!(
+                "case {i}: the context refused ({}): {}",
+                r.code, r.detail
+            ));
+        }
+    }
+    let args: Vec<Vec<PlutusData>> = cases.iter().map(|c| vec![c.context.clone()]).collect();
+    let runs = match evaluate_cases_watched(
+        &candidate,
+        Some(&wrapper),
+        &args,
+        costs,
+        costs.eval_cap(),
+        progress,
+        |_, e| e.outcome == Outcome::Unit,
+    ) {
+        Ok(r) => r,
+        Err(f) => return wrapper_unavailable(fault_detail("evaluating the wrapper cases", &f)),
+    };
+    if let Some((i, e)) = runs
+        .iter()
+        .enumerate()
+        .find(|(_, e)| e.outcome != Outcome::Unit)
+    {
+        return wrapper_unavailable(format!(
+            "case {i}: expected unit, got {}",
+            describe(&e.outcome)
+        ));
+    }
+    if runs.len() != cases.len() {
+        return wrapper_unavailable("the judge evaluated fewer wrapper cases than it was given");
+    }
+    let n = runs.len() as u128;
+    // Two scripts in the transaction, each charged for its own bytes.
+    let ref_fees = [candidate.flat.len(), wrapper.flat.len()].map(|b| costs.ref_script_fee_e7(b));
+    if ref_fees.contains(&u128::MAX) {
+        return wrapper_unavailable("a program is past the reference-script fee's first tier");
+    }
+    let total = runs
+        .iter()
+        .try_fold(0u128, |sum, e| sum.checked_add(costs.fee_e7(e.used)))
+        .and_then(|exec| {
+            let refs = (ref_fees[0] + ref_fees[1]).checked_mul(n)?;
+            Some((exec, exec.checked_add(refs)?))
+        });
+    let Some((exec, total)) = total else {
+        return wrapper_unavailable("the wrapped runs' fees overflowed");
+    };
+    let mut m = Map::new();
+    m.insert(
+        "fidelity_wrapper_fee".into(),
+        mean_lovelace(total, n).into(),
+    );
+    m.insert(
+        "fidelity_wrapper_exec_fee".into(),
+        mean_lovelace(exec, n).into(),
+    );
+    m
 }
 
 /// CB_SEED as u64; Err when absent or not a number.

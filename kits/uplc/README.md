@@ -29,7 +29,7 @@ while any is left.
 | `THREAT_MODEL.md` | Answers `cb`'s threat-model questions; preflight checks every one is answered | the maker: rewrite the marked paragraphs |
 | `context.toml` | Why the challenge matters, for the public site | the maker: rewrite all of it |
 | `.gitignore` | `judge/bin/`, `judge/target/` | nobody |
-| `setup.sh` | Builds `judge/` once per source hash into a cache and copies `uplc-judge`, `verify` and `bench` into `judge/bin/` | nobody |
+| `setup.sh` | Builds `judge/` once per source hash into a cache and copies `uplc-judge`, `verify`, `bench` and `wrapper-cases` into `judge/bin/` | nobody |
 | `verifier/run` | `cb`'s verify command: runs `judge/bin/verify` | nobody |
 | `bench/run` | `cb`'s score command: runs `judge/bin/bench` | nobody |
 | `baseline/program.flat.hex` | The tree every patch applies to: the program participants start from | the maker |
@@ -39,7 +39,8 @@ while any is left.
 | `judge/Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | The judge workspace (`kit`, `harness`), Rust 1.97.1, `uplc =1.1.24` | only to add a harness dependency |
 | `judge/kit/` | `uplc-kit`, the generic judge, and the `uplc-judge` command | never |
 | `judge/harness/src/lib.rs`, `src/bin/` | The generic `verify` and `bench` | never |
-| `judge/harness/src/iface.rs` | The adapter: which cases run and what each must return | the maker |
+| `judge/harness/src/iface.rs` | The adapter: which cases run and what each must return, and the wrapper's cases (`wrapper_cases`) | the maker |
+| `judge/wrapper/` | `wrapper.uplc` and `wrapper.flat.hex`: the spending validator `bench` runs the candidate inside, for `fidelity_wrapper_fee` (the toy's) | the maker: replace or delete |
 | `judge/harness/tests/toy.rs` | The toy's tests | the maker: replace |
 | `judge/harness/tests/time_limits.rs` | The time-limit measurements (ignored test) | never |
 | `judge/cost-model/` | `plutusv3-costs.json` and `mainnet.json` (the pinned mainnet cost model and prices), `SOURCE.md`, `NODE_LIMITS.md`, `check-koios.sh` | only to re-pin (below) |
@@ -89,11 +90,42 @@ while any is left.
    cases the Haskell differential runs in CI.
 8. The marked paragraphs in `THREAT_MODEL.md`, `SUBMITTING.md`,
    `PROMPT.md` and this file, and all of `context.toml`.
+9. `judge/wrapper/` and `wrapper_cases(seed)` in `iface.rs` (see "The
+   wrapper" below): a validator that calls your program the way a real one
+   would, and the mock ScriptContexts it reads. Or delete `judge/wrapper/`:
+   `bench` then still scores, and reports `fidelity_wrapper_fee: null` with
+   `fidelity_wrapper_error` naming the missing file.
 
-There is no wrapper in this version of the kit: `bench` does not report a
-`fidelity_wrapper_fee`, and nothing runs the candidate inside a validator.
-`uplc-judge eval` and `differential` accept `--wrapper W`, but no challenge
-uses it yet.
+### The wrapper
+
+`bench` reports, and never ranks, what the candidate costs when a real
+spending validator calls it: after the score is known it evaluates
+`[[wrapper candidate] context]` on each of `iface::wrapper_cases(seed)` and
+adds to `metrics`:
+
+- `fidelity_wrapper_fee`: the mean fee of one wrapped run in lovelace, the
+  execution fee plus the reference-script fee of the candidate's bytes and
+  the wrapper's, each wrapped once as a CBOR bytestring (as `uplc-judge eval
+  --wrapper` charges);
+- `fidelity_wrapper_exec_fee`: its execution part alone.
+
+Every wrapped run must return unit, as a Plutus V3 validator must. A wrapper
+that is missing, refused, fails on a case or passes its time limit gives
+both `null` and `fidelity_wrapper_error` (`case <i>: …`, `cannot read
+judge/wrapper/wrapper.flat.hex`, …), and the score is unchanged: a candidate
+right on the workload that fails inside the wrapper still scores. The
+contexts are the judge's own data, built from the seed with
+`uplc_kit::context::SpendContext` (a V3 `ScriptContext` for spending: the
+16-field `TxInfo`, the redeemer and `SpendingScript`); nothing in them comes
+from the submission. `judge/bin/wrapper-cases --seed <n>` prints them as a
+cases file for `uplc-judge eval --wrapper` and `differential --wrapper`.
+
+The toy wrapper (`judge/wrapper/wrapper.uplc`, 62 bytes of flat) reads the
+datum `I a` and the redeemer `I b`, calls `f a b` and succeeds if the result
+is above 0; its cases have a, b in [1, 2^62). `λa b. a + b` costs 2,783,127
+cpu and 9,116 mem inside it, 726.6566567 lovelace to run plus (15 + 64) × 15
+= 1,185 lovelace for the two scripts' bytes: `fidelity_wrapper_fee`
+1911.6566567. [KIT-TOY]
 
 ### What a program should return
 
@@ -120,17 +152,21 @@ gives each program its own limit of 60 s + 0.8 s per workload case: the
 reference first, then the candidate. The per-case limit is never above the
 total. Past a limit the run prints `time limit exceeded at <class>[i]`: while
 the candidate runs that is the candidate's failure (exit 1), while the
-reference runs it is infrastructure (exit 2).
+reference runs it is infrastructure (exit 2). The wrapper's runs come
+last, in a third phase with its own limit of 60 s + 0.8 s per wrapper case;
+a trip there gives `fidelity_wrapper_fee: null` with `time limit exceeded at
+wrapper case <i>`, still exit 0 with the score.
 
-For the toy, verify's limit is 90.4 s (38 cases) and each program's bench
-limit 111.2 s (64 cases). [KIT-TOY]
+For the toy, verify's limit is 90.4 s (38 cases), each program's bench
+limit 111.2 s (64 cases) and the wrapper's 63.2 s (4 cases). [KIT-TOY]
 
 `cb` stops any verify or score run after 3,600 s and counts it as an
 infrastructure failure. The judge's own message comes first only while the
 run's limits add up to less than that: with the default limits, a verify of
-at most 4,425 cases and a bench workload of at most 2,175 cases (the
-candidate's limit starts when the reference ends, so it can trip as late as
-120 s + 1.6 s per workload case). Beyond that, or with raised limits, a slow
+at most 4,425 cases and a bench workload of at most 2,175 cases without a
+wrapper (the candidate's limit starts when the reference ends, so it can
+trip as late as 120 s + 1.6 s per workload case), or 2,135 with the toy's 4
+wrapper cases (the wrapper's 63.2 s come after). Beyond that, or with raised limits, a slow
 candidate is cut off by `cb`'s timeout as infra, not failed by the judge.
 
 These are `TimeLimits::DEFAULT` (`judge/kit/src/watchdog.rs`, with the
@@ -178,11 +214,12 @@ stderr. `verifier/run` and `bench/run` run from the challenge directory, read
 |---|---|
 | `setup.sh` | `{"ok": true, "judge": "<16-hex key>", "cached": bool, "secs": n}`, or `{"ok": false, "detail": …}` with exit 1 |
 | `verifier/run` | Exit 0: `{"ok": true, "detail": "N cases passed: <class> n, …", "cases": N}` (the toy: `"38 cases passed: edge 5, salted 32, malformed 1"`, 38 [KIT-TOY]). Exit 1, the candidate failed: `{"ok": false, "detail": "<class>[i]: expected …, got …", "cases": N}`, `{"ok": false, "detail": "program refused (<code>): …"}`, `{"ok": false, "detail": "cannot read candidate/program.flat.hex"}` or `{"ok": false, "detail": "time limit exceeded at <class>[i]"}`. Exit 2, the judge or its environment: `{"ok": false, "infra": true, "detail": …}` (a missing or bad `CB_SEED`, the cost model, a case argument past a node limit, a time limit before the first case, a judge fault) |
-| `bench/run` | Exit 0: `{"metrics": {"fee_ratio", "exec_fee_ratio", "ref_script_fee_lovelace", "cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "fits_tx"}, "n", "reference": {"cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "ref_script_fee_lovelace"}}`. Exit 1: `{"error": "workload[i]: …" \| "program refused (<code>): …" \| "time limit exceeded at workload[i]" \| …}`. Exit 2: `{"error": …, "infra": true}` (a missing or bad `CB_SEED`, the cost model, or a reference that is missing, refused, wrong or over its time limit). A missing candidate is exit 1, `cannot read candidate/program.flat.hex` |
+| `bench/run` | Exit 0: `{"metrics": {"fee_ratio", "exec_fee_ratio", "ref_script_fee_lovelace", "cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "fits_tx", "fidelity_wrapper_fee", "fidelity_wrapper_exec_fee"[, "fidelity_wrapper_error"]}, "n", "reference": {"cpu_mean", "mem_mean", "cpu_max", "mem_max", "script_bytes", "ref_script_fee_lovelace"}}`. Exit 1: `{"error": "workload[i]: …" \| "program refused (<code>): …" \| "time limit exceeded at workload[i]" \| …}`. Exit 2: `{"error": …, "infra": true}` (a missing or bad `CB_SEED`, the cost model, or a reference that is missing, refused, wrong or over its time limit). A missing candidate is exit 1, `cannot read candidate/program.flat.hex` |
 | `judge/bin/uplc-judge version` | `{"kit": "uplc", "uplc_crate": "1.1.24", "protocol_major": 11, "plutus_v3_params": 350, "plutus_v3_sha256": …}` |
 | `judge/bin/uplc-judge check F` | `{"ok": true, "script_bytes", "version"}`, or `{"ok": false, "refusal": <code>, "detail"}` with exit 1 |
 | `judge/bin/uplc-judge eval --program F --cases C [--wrapper W]` | `{"ok", "script_bytes", "version", "cap", "cases": [{"id", "result", "cpu", "mem", "fee_lovelace"}], "summary": {"n", "errors", "cpu_mean", "cpu_max", "mem_mean", "mem_max", "fee_mean_lovelace", "ref_script_fee_lovelace", "total_fee_mean_lovelace", "fits_tx"}}`. Past a time limit: `{"ok": false, "refusal": "time-limit", "detail": "time limit exceeded at case <id>"}`, exit 1 |
 | `judge/bin/uplc-judge import IN --out F` | `{"ok": true, "out", "script_bytes"}` |
+| `judge/bin/wrapper-cases --seed N` | `{"cases": [{"id": "w0", "args": [{"cbor": "<context>"}]}, …]}`, the same for the same seed; a bad argument is `{"error": "usage: …"}` with exit 2 |
 | `judge/bin/uplc-judge differential --program F --cases C --uplc EXE [--wrapper W] [--raw]` | `{"ran", "ok", "uplc", "cases": […], "detail"}`. Exit 0 agree, 1 disagree, 2 error or not compared, 3 not run (off Linux x86_64) |
 | `judge/differential/fetch-uplc.sh DIR` | `{"ok", "path", "sha256"}`. Refuses (exit 3) unless Linux x86_64 with `GITHUB_ACTIONS=true` |
 | `judge/cost-model/check-koios.sh` | `{"ok", "protocol_major", "plutus_v3_params", "plutus_v3_sha256", "prices_match", "max_tx_match", "ref_script_fee_match"}`. Exit 1 on drift, 2 if unreachable |
@@ -222,7 +259,8 @@ fetched and run only on Linux x86_64 in GitHub Actions).
 `setup.sh` builds the frozen judge (`judge/`, on `uplc =1.1.24` from the
 committed `Cargo.lock`) once per judge source hash into
 `${CB_UPLC_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cb-uplc-judge}/<key>/bin/`
-and copies `uplc-judge`, `verify` and `bench` (mode 755) into `judge/bin/`.
+and copies `uplc-judge`, `verify`, `bench` and `wrapper-cases` (mode 755)
+into `judge/bin/`.
 The key is the first 16 hex characters of the sha256 of the sorted per-file
 sha256 list of `judge/` (relative paths, excluding `target/` and `bin/`), so
 the same judge in any directory hits the same cache entry. The build is
@@ -243,5 +281,5 @@ edited, so a new key) took 26 s; two such builds racing on the same key took
 53 s each. These are numbers from one developer machine, not from a CI
 runner; the `ubuntu-24.04` runner's time has not been measured.
 
-Only the three binaries (about 1.4 MB) are kept per key; the build's
+Only the binaries are kept per key; the build's
 `target/` directory is deleted after the copy.

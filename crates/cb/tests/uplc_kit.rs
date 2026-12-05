@@ -167,6 +167,19 @@ fn assert_fast(s: &Value) {
     );
     assert_eq!(m["script_bytes"], 14, "{s}");
     assert_eq!(m["ref_script_fee_lovelace"].as_f64(), Some(225.0), "{s}");
+    // Reported, never ranked: FAST inside the kit's toy wrapper (Task 12).
+    // Execution 9,116 mem / 2,783,127 cpu = 726.6566567 lovelace; plus the
+    // reference-script fee of FAST (15 B × 15 = 225) and of the 62-byte
+    // wrapper (64 B × 15 = 960): 1,911.6566567.
+    let wrapped = m["fidelity_wrapper_fee"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{s}"));
+    assert!((wrapped - 1_911.6566567).abs() < 1e-9, "{s}");
+    let wrapped_exec = m["fidelity_wrapper_exec_fee"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{s}"));
+    assert!((wrapped_exec - 726.6566567).abs() < 1e-9, "{s}");
+    assert!(m.get("fidelity_wrapper_error").is_none(), "{s}");
 }
 
 #[test]

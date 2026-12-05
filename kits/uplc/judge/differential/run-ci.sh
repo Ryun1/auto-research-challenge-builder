@@ -333,6 +333,36 @@ for probe in "$here"/probes/*.uplc; do
   fi
 done
 
+# ---- 4b. the wrapper (Task 12) ----------------------------------------------
+# The baseline inside the challenge's wrapper on wrapper-cases --seed 1 (the
+# contexts bench uses for seed 1), one agreement run. wrapper-cases sits beside
+# uplc-judge; paths resolve from this script (judge/differential/). No
+# judge/wrapper/ (a maker deleted it): skipped, not a failure. Worst case: its
+# 4 cases x 120 s.
+wrapper=$here/../wrapper/wrapper.flat.hex
+baseline=$here/../../baseline/program.flat.hex
+if [ "$stopped" = 0 ]; then
+  if [ ! -f "$wrapper" ]; then
+    echo "-- wrapper: not run: no judge/wrapper/wrapper.flat.hex"
+  elif ! "$(dirname "$judge")/wrapper-cases" --seed 1 > "$tmp/wc.json"; then
+    echo "-- wrapper: wrapper-cases failed"
+    cat "$tmp/wc.json"
+    record 2
+  else
+    echo "-- wrapper: baseline/program.flat.hex in wrapper/wrapper.flat.hex on wrapper-cases --seed 1"
+    if out=$("$judge" differential --raw --program "$baseline" --wrapper "$wrapper" --cases "$tmp/wc.json" --uplc "$uplc"); then
+      status=0
+      case $out in *'"ran":true'*) ;; *) status=2 ;; esac
+    else
+      status=$?
+    fi
+    printf '%s\n' "$out"
+    report agreement wrapper <<< "$out"
+    record "$status"
+  fi
+fi
+# ---- end 4b -----------------------------------------------------------------
+
 if [ "$programs" = 0 ] || [ "$runs" = 0 ]; then
   echo '{"ok": false, "detail": "nothing was compared: no programs/*.flat.hex"}'
   exit 3

@@ -619,3 +619,142 @@ fn a_broken_expectations_file_is_exit_2_before_anything_runs() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stdout).contains("may not name the pinned executable"));
 }
+
+// ---- the wrapper run (Task 12) ----
+
+#[test]
+fn the_wrapper_run_is_the_baseline_inside_the_wrapper_on_wrapper_cases() {
+    use uplc_kit::context::SpendContext;
+    let d = Dir::new("wrapper");
+    // Laid out as in a challenge: <d>/judge/differential, <d>/judge/wrapper,
+    // <d>/baseline, and wrapper-cases beside the judge.
+    let judge_dir = d.0.join("judge");
+    let agree = vec![probe(1, "agrees", VALUE, ok_with("(con integer 7)"), "")];
+    let (script, judge, direct, sha) = layout(&judge_dir, &[], &agree);
+    let costs = mainnet().unwrap();
+    let wrapper_hex = std::fs::read(Path::new(KIT).join("wrapper/wrapper.flat.hex")).unwrap();
+    std::fs::create_dir_all(judge_dir.join("wrapper")).unwrap();
+    std::fs::write(judge_dir.join("wrapper/wrapper.flat.hex"), &wrapper_hex).unwrap();
+    std::fs::create_dir_all(d.0.join("baseline")).unwrap();
+    std::fs::write(d.0.join("baseline/program.flat.hex"), format!("{BASE}\n")).unwrap();
+
+    // A stand-in wrapper-cases: one context, and only for `--seed 1`.
+    let ctx = SpendContext::minimal(
+        Some(uplc_kit::data::int(&2.into())),
+        uplc_kit::data::int(&3.into()),
+    )
+    .to_data();
+    let cases_json = format!(
+        r#"{{"cases": [{{"id": "w0", "args": [{{"cbor": "{}"}}]}}]}}"#,
+        uplc_kit::data::to_cbor_hex(&ctx)
+    );
+    write_exec(
+        &judge_dir.join("wrapper-cases"),
+        &format!(
+            "#!/bin/sh\n[ \"$*\" = '--seed 1' ] || {{ echo '{{\"error\": \"bad args\"}}'; exit 2; }}\n\
+             echo '{cases_json}'\n"
+        ),
+    );
+    // The report the stand-in judge prints for the program "program": the
+    // real differential on BASE inside the real wrapper, against a fake that
+    // agrees.
+    let base = read_program(BASE.as_bytes(), &costs).unwrap();
+    let w = read_program(&wrapper_hex, &costs).unwrap();
+    let ours = evaluate_cases(
+        &base,
+        Some(&w),
+        &[vec![ctx.clone()]],
+        &costs,
+        costs.eval_cap(),
+    )
+    .unwrap();
+    let work = judge_dir.join("work");
+    let fake = work.join("fake-wrapped");
+    let fake_sha = write_exec(
+        &fake,
+        &format!(
+            "#!/bin/sh\necho '(con unit ())'; echo 'CPU budget:    {}'; echo 'Memory budget: {}'\n",
+            ours[0].used.cpu, ours[0].used.mem
+        ),
+    );
+    let pin = Pin {
+        sha256: fake_sha,
+        ..pinned()
+    };
+    let report = run(
+        &base,
+        Some(&w),
+        &[("w0".to_string(), vec![ctx])],
+        &fake,
+        &pin,
+        &costs,
+        SECS,
+    )
+    .unwrap();
+    let reports = judge_dir.join("reports");
+    std::fs::write(reports.join("program.json"), report.to_string()).unwrap();
+    std::fs::write(reports.join("program.exit"), exit_code(&report).to_string()).unwrap();
+    // A judge that logs its arguments, then is the stand-in.
+    let logged = judge_dir.join("logging-judge");
+    let args_log = d.0.join("judge-args.log");
+    write_exec(
+        &logged,
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            args_log.display(),
+            judge.display()
+        ),
+    );
+
+    let r = run_script(&d.0, &script, &logged, &direct, &sha);
+    assert_eq!(r.code, 0, "{}", r.log);
+    assert!(
+        r.log.contains(
+            "-- wrapper: baseline/program.flat.hex in wrapper/wrapper.flat.hex on wrapper-cases --seed 1\n{"
+        ),
+        "{}",
+        r.log
+    );
+    line(&r.log, "  case w0: agree");
+    assert_eq!(
+        (&r.summary["runs"], &r.summary["agreed"]),
+        (&Value::from(2), &Value::from(2))
+    );
+    let calls = std::fs::read_to_string(&args_log).unwrap();
+    let call = calls
+        .lines()
+        .find(|l| l.contains("--wrapper"))
+        .unwrap_or_else(|| panic!("{calls}"));
+    let wc = judge_dir.join("differential/../wrapper/wrapper.flat.hex");
+    let program = judge_dir.join("differential/../../baseline/program.flat.hex");
+    assert!(call.starts_with("differential --raw --program "), "{call}");
+    assert!(
+        call.contains(&format!("--program {}", program.display())),
+        "{call}"
+    );
+    assert!(
+        call.contains(&format!("--wrapper {}", wc.display())),
+        "{call}"
+    );
+    assert!(call.contains("/wc.json --uplc "), "{call}");
+
+    // Without judge/wrapper/: skipped, not a failure; the rest is unchanged.
+    std::fs::remove_dir_all(judge_dir.join("wrapper")).unwrap();
+    let r = run_script(&d.0, &script, &logged, &direct, &sha);
+    assert_eq!(r.code, 0, "{}", r.log);
+    line(
+        &r.log,
+        "-- wrapper: not run: no judge/wrapper/wrapper.flat.hex",
+    );
+    assert_eq!(r.summary["runs"], 1);
+    // wrapper-cases failing: infra, exit 2.
+    std::fs::create_dir_all(judge_dir.join("wrapper")).unwrap();
+    std::fs::write(judge_dir.join("wrapper/wrapper.flat.hex"), &wrapper_hex).unwrap();
+    write_exec(
+        &judge_dir.join("wrapper-cases"),
+        "#!/bin/sh\necho '{\"error\": \"usage\"}'; exit 2\n",
+    );
+    let r = run_script(&d.0, &script, &logged, &direct, &sha);
+    assert_eq!(r.code, 2, "{}", r.log);
+    line(&r.log, "-- wrapper: wrapper-cases failed");
+}
