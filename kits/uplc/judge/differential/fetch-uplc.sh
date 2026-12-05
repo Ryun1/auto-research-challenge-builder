@@ -12,7 +12,11 @@
 # Tests only: CB_UPLC_FETCH_TEST_PIN names another pin file. Its url must be
 # http://127.0.0.1:<port>/..., and its sha256 must not be the real pin's, so
 # the override can never fetch the real executable.
-set -euo pipefail
+set -Eeuo pipefail
+
+# Every failure prints the one JSON object: commands whose failure is not
+# handled where they run end here rather than in a bare `set -e` exit.
+trap 'finish 2 "unexpected failure at line $LINENO of fetch-uplc.sh"' ERR
 
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -23,6 +27,7 @@ esc() {
 
 finish() {
   # finish <exit> <detail>
+  trap - ERR
   printf '{"ok": false, "detail": "%s"}\n' "$(esc "$2")"
   exit "$1"
 }
@@ -75,8 +80,10 @@ if [ -n "${CB_UPLC_FETCH_TEST_PIN:-}" ]; then
   fi
   proto='=http'
 else
-  os=$(uname -s)
-  arch=$(uname -m)
+  # The refusal on a developer's machine rests on uname (the executable is
+  # Linux x86_64 only), not on GITHUB_ACTIONS, which anyone can set.
+  os=$(uname -s) || finish 2 "uname failed"
+  arch=$(uname -m) || finish 2 "uname failed"
   if [ "$os" != Linux ] || [ "$arch" != x86_64 ] || [ "${GITHUB_ACTIONS:-}" != true ]; then
     finish 3 "refused: the Haskell uplc $pin_version is a Linux x86_64 executable, fetched only on a GitHub Actions runner (here: $os $arch, GITHUB_ACTIONS=${GITHUB_ACTIONS:-unset}); nothing was downloaded"
   fi
@@ -90,19 +97,20 @@ part="$dir/.$pin_asset.part.$$"
 trap 'rm -f "$part"' EXIT
 
 if ! curl -fsSL --proto "$proto" --proto-redir "$proto" --max-time 600 --retry 3 \
-  -o "$part" "$pin_url" >&2; then
+  --max-filesize "$pin_size" -o "$part" "$pin_url" >&2; then
   finish 2 "the download of $pin_url failed"
 fi
 
-size=$(wc -c < "$part" | tr -d ' ')
+size=$(wc -c < "$part" | tr -d ' ') || finish 2 "cannot measure the download"
 if [ "$size" != "$pin_size" ]; then
   finish 1 "size mismatch: got $size bytes, the pin says $pin_size; the file was deleted"
 fi
-sha=$(shasum -a 256 "$part" | cut -d ' ' -f 1)
+sha=$(shasum -a 256 "$part" | cut -d ' ' -f 1) || finish 2 "cannot hash the download (shasum -a 256 failed)"
+printf '%s' "$sha" | grep -Eq '^[0-9a-f]{64}$' || finish 2 "cannot hash the download (shasum -a 256 printed no hash)"
 if [ "$sha" != "$pin_sha256" ]; then
   finish 1 "sha256 mismatch: got $sha, the pin says $pin_sha256; the file was deleted"
 fi
-chmod +x "$part"
-mv -f "$part" "$out"
+chmod +x "$part" || finish 2 "cannot make $out executable"
+mv -f "$part" "$out" || finish 2 "cannot move the download to $out"
 trap - EXIT
 printf '{"ok": true, "path": "%s", "sha256": "%s"}\n' "$(esc "$out")" "$sha"

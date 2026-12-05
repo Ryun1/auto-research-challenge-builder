@@ -11,6 +11,11 @@
 #   2 usage, I/O, import or infra failure, or the executable is not the pinned one;
 #   3 not run (no pinned executable for this platform), or nothing was compared.
 # Success needs at least one program run and every run to exit 0 with "ran": true.
+# The first run that exits 2 (a timeout, a crash, the wrong executable) ends
+# the script: the rest would most likely pay the same cost again. At worst a
+# run takes 120 s per case: 6 programs x 5 cases + 6 probes = 36 cases, 72 min,
+# which needs every case to finish just under its timeout; the first timeout
+# ends its differential run, and that run's exit 2 ends this script.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,6 +33,7 @@ trap 'rm -rf "$tmp"' EXIT
 runs=0
 agreed=0
 worst=0
+stopped=0
 
 # record <status>: keeps the most serious exit status (1 > 2 > 3 > 0).
 record() {
@@ -35,7 +41,10 @@ record() {
   case $1 in
     0) agreed=$((agreed + 1)) ;;
     1) worst=1 ;;
-    2) [ "$worst" = 1 ] || worst=2 ;;
+    2)
+      [ "$worst" = 1 ] || worst=2
+      stopped=1
+      ;;
     *) [ "$worst" = 1 ] || [ "$worst" = 2 ] || worst=3 ;;
   esac
 }
@@ -60,6 +69,7 @@ compare() {
 programs=0
 for program in "$here"/programs/*.flat.hex; do
   [ -f "$program" ] || continue
+  [ "$stopped" = 0 ] || break
   programs=$((programs + 1))
   compare "$program" "$here/toy-cases.json"
 done
@@ -67,6 +77,7 @@ done
 printf '%s\n' '{"cases": [{"id": "probe", "args": []}]}' > "$tmp/probe-cases.json"
 for probe in "$here"/probes/*.uplc; do
   [ -f "$probe" ] || continue
+  [ "$stopped" = 0 ] || break
   name=$(basename "$probe" .uplc)
   if out=$("$judge" import "$probe" --out "$tmp/$name.hex"); then
     compare "$tmp/$name.hex" "$tmp/probe-cases.json"
@@ -88,5 +99,6 @@ else
   ok=false
   [ "$worst" != 0 ] || worst=2
 fi
-printf '{"ok": %s, "runs": %d, "agreed": %d, "exit": %d}\n' "$ok" "$runs" "$agreed" "$worst"
+printf '{"ok": %s, "runs": %d, "agreed": %d, "stopped_early": %s, "exit": %d}\n' \
+  "$ok" "$runs" "$agreed" "$([ "$stopped" = 1 ] && echo true || echo false)" "$worst"
 exit "$worst"

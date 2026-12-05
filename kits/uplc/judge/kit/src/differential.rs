@@ -21,6 +21,28 @@
 //! evaluation failure the error on stderr, the budget lines on stdout, exit
 //! 1; a program it cannot read fails before evaluating (no budget lines),
 //! exit 1.
+//!
+//! ## When a case agrees
+//!
+//! "Evaluated" means Haskell printed exactly one `CPU budget:` and one
+//! `Memory budget:` line; a run that fails without them (it could not read
+//! the program, or its command line) never agrees.
+//!
+//! | ours \ Haskell | succeeded | failed, evaluated | failed, not evaluated |
+//! |---|---|---|---|
+//! | succeeded | agree if cpu, mem and result are equal; not compared if our result is not exact | disagree | disagree |
+//! | error (not budget) | disagree | agree if cpu and mem are equal | disagree |
+//! | out of budget | agree if Haskell's cpu or mem is above the cap | agree | disagree |
+//!
+//! Results compare exactly by value: integers, bools, unit, bytestrings,
+//! Data, and digests of results over 4,096 bytes. Any other result (strings,
+//! lists, pairs, arrays, BLS points, terms) reaches the judge only as a
+//! rendering cut to 200 characters with non-ASCII replaced by `?`; it is
+//! compared only when the rendering is shorter than the cut and has no `?`,
+//! and is otherwise "not compared" (exit 2). So a challenge whose results
+//! are differential-checked returns an integer, bool, unit, bytestring or
+//! Data. A timeout, a crash or an unexpected exit status is "not compared"
+//! too, and the first timeout ends the run (the rest are not run).
 
 use crate::costs::{Costs, ExUnits};
 use crate::eval::{apply, apply_wrapped, evaluate_cases, outcome_json, Evaluation, Outcome};
@@ -57,6 +79,9 @@ const SHOWN_IN_WHY: usize = 100;
 const SHOWN_ID: usize = 64;
 /// Nesting accepted when reading a Haskell Data result.
 const MAX_DATA_NESTING: usize = 300;
+/// The length at which the evaluator cuts an `Outcome::Other` rendering
+/// (`eval::SHOWN_CHARS`, private there).
+const OTHER_CUT: usize = 200;
 
 /// `differential/uplc.pin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,15 +172,23 @@ pub struct HaskellRun {
 }
 
 /// Budget lines are found in either stream: trimmed lines starting "CPU
-/// budget:" / "Memory budget:" followed by an integer; the last such line
-/// counts, and stdout's before stderr's (the executable prints them last, on
-/// stdout). result = stdout without its trailing budget lines, from the first
+/// budget:" / "Memory budget:" followed by an integer, exactly one of each
+/// in the two streams together (else None). result = stdout without its trailing budget lines, from the first
 /// trimmed line starting with "(", its lines joined by one space (the
 /// printer wraps long terms). ok = the exit status was success.
 pub fn parse_haskell_output(exit_ok: bool, stdout: &str, stderr: &str) -> HaskellRun {
+    // Exactly one line of each, across both streams; anything else (none,
+    // or two: say trace output, or a result that prints such a line) is
+    // "not parsed", which never agrees.
     let budget = |prefix: &str| {
-        let last = |s: &str| s.lines().rev().find_map(|l| budget_value(l, prefix));
-        last(stdout).or_else(|| last(stderr))
+        let mut found = stdout
+            .lines()
+            .chain(stderr.lines())
+            .filter(|l| l.trim().starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => budget_value(line, prefix),
+            _ => None,
+        }
     };
     let mut lines: Vec<&str> = stdout.lines().map(str::trim).collect();
     while let Some(l) = lines.last() {
@@ -191,20 +224,35 @@ fn budget_value(line: &str, prefix: &str) -> Option<i64> {
     rest.parse().ok()
 }
 
-/// Ok when: both succeed with equal cpu, equal mem and equal results; or ours
-/// is budget_exceeded and theirs succeeded above the cap; or both fail
-/// (budgets and error messages on failure are not compared).
-///
-/// Results: integers, bools, unit and bytestrings by value, parsed from
-/// "(con integer N)", "(con bool True|False)", "(con unit ())", "(con
-/// bytestring #hex)"; Data by value, parsed from "(con data …)"; a digest
-/// (a result over 4,096 bytes) against the same digest of their value; anything
-/// else by its tokens, whitespace ignored (ours is cut at 200 characters:
-/// then its tokens before the cut must start theirs).
-///
-/// Err names the disagreement and shows both budgets and both results
-/// (bounded), e.g. "cpu differs; ours vs Haskell: cpu 548004 vs 548005, …".
-pub fn compare(ours: &Evaluation, theirs: &HaskellRun, cap: ExUnits) -> Result<(), String> {
+/// How one case compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Agree,
+    /// The evaluators differ: what, with both budgets and both results.
+    Disagree(String),
+    /// Both ran, but the result cannot be compared exactly (why).
+    NotCompared(String),
+}
+
+/// Detail of a result that cannot be compared exactly.
+pub const NOT_COMPARABLE: &str = "result is too long or not plain ASCII to compare exactly \
+     (results should be an integer, bool, unit, bytestring or Data)";
+
+/// The rules (the module doc has them as a table):
+/// - both succeed: cpu and mem printed and equal, and the same result;
+///   integers, bools, unit and bytestrings by value ("(con integer N)",
+///   "(con bool True|False)", "(con unit ())", "(con bytestring #hex)"),
+///   Data by value ("(con data …)"), a digest (a result over 4,096 bytes)
+///   against the same digest of their value, and any other result only when
+///   our rendering is complete and lossless (else `NotCompared`), token by
+///   token;
+/// - both fail: Haskell must have evaluated (printed both budget lines);
+///   when ours failed with an error other than running out of budget, the
+///   budgets must also be equal;
+/// - ours ran out of budget: Haskell evaluated and either failed or
+///   succeeded above the cap;
+/// - one succeeds, the other fails: disagree.
+pub fn verdict(ours: &Evaluation, theirs: &HaskellRun, cap: ExUnits) -> Verdict {
     let both = || {
         let opt = |v: Option<i64>| v.map_or("none".to_string(), |v| v.to_string());
         let their_result = match (&theirs.result, theirs.ok) {
@@ -222,50 +270,89 @@ pub fn compare(ours: &Evaluation, theirs: &HaskellRun, cap: ExUnits) -> Result<(
             their_result
         )
     };
-    let failed = matches!(ours.outcome, Outcome::Error { .. });
-    let over_budget = matches!(
-        ours.outcome,
-        Outcome::Error {
-            budget_exceeded: true,
-            ..
+    let disagree = |what: &str| Verdict::Disagree(format!("{what}; {}", both()));
+    let evaluated = theirs.cpu.is_some() && theirs.mem.is_some();
+    let same_budget = theirs.cpu == Some(ours.used.cpu) && theirs.mem == Some(ours.used.mem);
+    let budget_diff = || {
+        let mut what = Vec::new();
+        if theirs.cpu != Some(ours.used.cpu) {
+            what.push("cpu differs");
         }
-    );
-    match (failed, theirs.ok) {
-        (true, false) => Ok(()),
-        (true, true) => {
+        if theirs.mem != Some(ours.used.mem) {
+            what.push("mem differs");
+        }
+        what
+    };
+    match (&ours.outcome, theirs.ok) {
+        (Outcome::Error { .. }, false) if !evaluated => {
+            disagree("Haskell failed without evaluating (no budget lines)")
+        }
+        (
+            Outcome::Error {
+                budget_exceeded: true,
+                ..
+            },
+            false,
+        ) => Verdict::Agree,
+        (Outcome::Error { .. }, false) if same_budget => Verdict::Agree,
+        (Outcome::Error { .. }, false) => {
+            disagree(&format!("both failed, {}", budget_diff().join(", ")))
+        }
+        (
+            Outcome::Error {
+                budget_exceeded: true,
+                ..
+            },
+            true,
+        ) => {
             let above =
                 theirs.cpu.is_some_and(|c| c > cap.cpu) || theirs.mem.is_some_and(|m| m > cap.mem);
-            if over_budget && above {
-                Ok(())
-            } else if over_budget {
-                Err(format!(
-                    "ours ran out of budget, Haskell succeeded within the cap; {}",
-                    both()
-                ))
+            if above {
+                Verdict::Agree
             } else {
-                Err(format!("ours failed, Haskell succeeded; {}", both()))
+                disagree("ours ran out of budget, Haskell succeeded within the cap")
             }
         }
-        (false, false) => Err(format!("ours succeeded, Haskell failed; {}", both())),
-        (false, true) => {
-            let mut what = Vec::new();
-            if theirs.cpu != Some(ours.used.cpu) {
-                what.push("cpu differs");
-            }
-            if theirs.mem != Some(ours.used.mem) {
-                what.push("mem differs");
-            }
+        (Outcome::Error { .. }, true) => disagree("ours failed, Haskell succeeded"),
+        (_, false) => disagree("ours succeeded, Haskell failed"),
+        (o, true) => {
+            let mut what = budget_diff();
             match &theirs.result {
                 None => what.push("Haskell printed no result"),
-                Some(r) if !same_result(&ours.outcome, r) => what.push("results differ"),
+                Some(_) if what.is_empty() && !comparable(o) => {
+                    return Verdict::NotCompared(NOT_COMPARABLE.into())
+                }
+                Some(r) if !same_result(o, r) => what.push("results differ"),
                 Some(_) => {}
             }
             if what.is_empty() {
-                Ok(())
+                Verdict::Agree
             } else {
-                Err(format!("{}; {}", what.join(", "), both()))
+                disagree(&what.join(", "))
             }
         }
+    }
+}
+
+/// [`verdict`], with "not compared" counted as a disagreement: Ok only when
+/// the evaluators were compared and agree. Err names the disagreement and
+/// shows both budgets and both results (bounded), e.g. "cpu differs; ours vs
+/// Haskell: cpu 548004 vs 548005, …".
+pub fn compare(ours: &Evaluation, theirs: &HaskellRun, cap: ExUnits) -> Result<(), String> {
+    match verdict(ours, theirs, cap) {
+        Verdict::Agree => Ok(()),
+        Verdict::Disagree(why) | Verdict::NotCompared(why) => Err(why),
+    }
+}
+
+/// Whether our result can be compared exactly. `Outcome::Other` is a
+/// rendering cut to 200 characters with every character outside printable
+/// ASCII replaced by `?`: it is exact only when shorter than the cut and
+/// free of `?`.
+fn comparable(o: &Outcome) -> bool {
+    match o {
+        Outcome::Other(s) => s.chars().count() < OTHER_CUT && !s.contains('?'),
+        _ => true,
     }
 }
 
@@ -429,23 +516,9 @@ fn cbor(d: &D) -> Option<Vec<u8>> {
     hex::decode(crate::data::to_cbor_hex(&plutus(d)?)).ok()
 }
 
-/// Our rendering against theirs, token by token. Ours is cut at 200
-/// characters, ending "..." (a whole rendering ends in ")" or "]"): then its tokens before the cut one must be the
-/// start of theirs, and theirs must go on.
+/// Our (complete, lossless) rendering against theirs, token by token.
 fn same_text(ours: &str, theirs: &str) -> bool {
-    let mut a = tokens(ours);
-    let b = tokens(theirs);
-    if ours.ends_with("...") {
-        let last = a.pop().unwrap_or_default();
-        let stem = last.strip_suffix("...").unwrap_or(&last);
-        let n = a.len();
-        b.len() > n
-            && b[..n] == a[..]
-            && b[n].starts_with(stem)
-            && (b[n].len() > stem.len() || b.len() > n + 1)
-    } else {
-        a == b
-    }
+    comparable(&Outcome::Other(ours.to_string())) && tokens(ours) == tokens(theirs)
 }
 
 fn read_theirs(text: &str) -> Theirs {
@@ -778,13 +851,14 @@ fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
     }
 }
 
-/// Runs the executable on one applied program. Err is an infra failure.
+/// Runs the executable on one applied program. Err is an infra failure:
+/// (whether it was the timeout, what happened).
 fn run_haskell(
     exe: &Path,
     dir: &Path,
     file: &str,
     timeout: Duration,
-) -> Result<HaskellRun, String> {
+) -> Result<HaskellRun, (bool, String)> {
     let mut cmd = Command::new(exe);
     cmd.args([
         "evaluate",
@@ -803,7 +877,8 @@ fn run_haskell(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .process_group(0);
-    let mut child = spawn(&mut cmd).map_err(|e| format!("cannot start the Haskell uplc: {e}"))?;
+    let mut child =
+        spawn(&mut cmd).map_err(|e| (false, format!("cannot start the Haskell uplc: {e}")))?;
     let out = child.stdout.take().map(capture);
     let err = child.stderr.take().map(capture);
     let start = Instant::now();
@@ -814,7 +889,7 @@ fn run_haskell(
             Ok(false) => {}
             Err(e) => {
                 let _ = kill_and_reap(&mut child);
-                return Err(format!("cannot wait for the Haskell uplc: {e}"));
+                return Err((false, format!("cannot wait for the Haskell uplc: {e}")));
             }
         }
         if start.elapsed() >= timeout {
@@ -830,24 +905,28 @@ fn run_haskell(
     };
     let (out, err) = (join(out), join(err));
     if timed_out {
-        return Err(format!(
-            "the Haskell uplc ran past the {}-second timeout and was killed",
-            timeout.as_secs_f64()
+        return Err((
+            true,
+            format!(
+                "the Haskell uplc ran past the {}-second timeout and was killed",
+                timeout.as_secs_f64()
+            ),
         ));
     }
-    let status = status.map_err(|e| format!("cannot wait for the Haskell uplc: {e}"))?;
+    let status = status.map_err(|e| (false, format!("cannot wait for the Haskell uplc: {e}")))?;
     let ok = match (status.code(), status.signal()) {
         (Some(0), _) => true,
         (Some(1), _) => false,
         (Some(c), _) => {
-            return Err(format!(
-                "the Haskell uplc exited with status {c} (0 is a result, 1 a failure)"
+            return Err((
+                false,
+                format!("the Haskell uplc exited with status {c} (0 is a result, 1 a failure)"),
             ))
         }
         (None, s) => {
-            return Err(format!(
-                "the Haskell uplc was killed by signal {}",
-                s.unwrap_or(0)
+            return Err((
+                false,
+                format!("the Haskell uplc was killed by signal {}", s.unwrap_or(0)),
             ))
         }
     };
@@ -937,12 +1016,21 @@ pub fn run(
 
     let mut out = Vec::with_capacity(cases.len());
     let (mut agreed, mut first_problem) = (0usize, None::<String>);
+    // After one timeout the rest are not run: a looping program would
+    // otherwise cost the whole timeout on every case.
+    let mut timed_out = false;
     for (i, ((id, _), ours)) in cases.iter().zip(&ours).enumerate() {
         let id = published(id, SHOWN_ID);
+        let file = format!("case-{i}.flat");
         let theirs = match &flats[i] {
+            _ if timed_out => Err("not run: an earlier case timed out".to_string()),
             None => Err("the judge could not encode the applied program as flat".to_string()),
-            Some(flat) => write_new(&dir.0, &format!("case-{i}.flat"), flat, 0o600)
-                .and_then(|_| run_haskell(&exe, &dir.0, &format!("case-{i}.flat"), timeout)),
+            Some(flat) => write_new(&dir.0, &file, flat, 0o600).and_then(|_| {
+                run_haskell(&exe, &dir.0, &file, timeout).map_err(|(timeout, why)| {
+                    timed_out |= timeout;
+                    why
+                })
+            }),
         };
         let mut case = json!({"id": id, "ours": ours_json(ours)});
         let why = match &theirs {
@@ -959,9 +1047,20 @@ pub fn run(
                     "result": h.result.as_deref().map(|r| published(r, SHOWN_RESULT)),
                     "raw": h.raw,
                 });
-                let verdict = compare(ours, h, cap);
-                case["agree"] = json!(verdict.is_ok());
-                verdict.err()
+                match verdict(ours, h, cap) {
+                    Verdict::Agree => {
+                        case["agree"] = json!(true);
+                        None
+                    }
+                    Verdict::Disagree(why) => {
+                        case["agree"] = json!(false);
+                        Some(why)
+                    }
+                    Verdict::NotCompared(why) => {
+                        case["agree"] = Value::Null;
+                        Some(format!("not compared: {why}"))
+                    }
+                }
             }
         };
         match why {
@@ -1063,17 +1162,24 @@ mod tests {
             (h.cpu, h.mem, h.result.as_deref()),
             (Some(548_004), Some(2_068), Some("(con integer 5)"))
         );
-        // A wrapped result is joined; budget-like text before the real lines does not count.
+        // A wrapped result is joined.
         let h = parse_haskell_output(
             true,
-            "(con (list integer)\n  [1, 2]\nCPU budget: 1\n)\nCPU budget:    7\nMemory budget: 8\n",
+            "(con (list integer)\n  [1, 2]\n)\nCPU budget:    7\nMemory budget: 8\n",
             "",
         );
         assert_eq!((h.cpu, h.mem), (Some(7), Some(8)));
-        assert_eq!(
-            h.result.as_deref(),
-            Some("(con (list integer) [1, 2] CPU budget: 1 )")
+        assert_eq!(h.result.as_deref(), Some("(con (list integer) [1, 2] )"));
+        // Two budget lines of a kind, in one stream or across both, are not parsed.
+        let h = parse_haskell_output(
+            true,
+            "(con integer 5)\nCPU budget: 1\nCPU budget:    7\nMemory budget: 8\n",
+            "",
         );
+        assert_eq!((h.cpu, h.mem), (None, Some(8)));
+        let two = "CPU budget: 7\nMemory budget: 8\n";
+        let h = parse_haskell_output(true, &format!("(con integer 5)\n{two}"), two);
+        assert_eq!((h.cpu, h.mem), (None, None));
         // No budget, or a malformed one, is None.
         let h = parse_haskell_output(false, "", "uplc: flat decoding failed\n");
         assert_eq!((h.cpu, h.mem, h.result), (None, None, None));
@@ -1121,7 +1227,27 @@ mod tests {
             },
             used: ExUnits { cpu: 1, mem: 1 },
         };
-        assert!(compare(&failed, &theirs(false, 9, 9, ""), cap).is_ok());
+        // Both failed: agree only when Haskell evaluated, with equal budgets
+        // (Fix round 1; the brief's test had 9/9 against our 1/1 here).
+        assert!(compare(&failed, &theirs(false, 1, 1, ""), cap).is_ok());
+        assert!(compare(&failed, &theirs(false, 9, 9, ""), cap)
+            .unwrap_err()
+            .contains("both failed, cpu differs, mem differs"));
+        let not_evaluated = HaskellRun {
+            ok: false,
+            cpu: None,
+            mem: None,
+            result: None,
+            raw: String::new(),
+        };
+        assert!(compare(&failed, &not_evaluated, cap)
+            .unwrap_err()
+            .contains("Haskell failed without evaluating (no budget lines)"));
+        let half = HaskellRun {
+            cpu: Some(1),
+            ..not_evaluated.clone()
+        };
+        assert!(compare(&failed, &half, cap).is_err());
         assert!(compare(&failed, &theirs(true, 9, 9, "(con integer 1)"), cap).is_err());
         let over = Evaluation {
             outcome: Outcome::Error {
@@ -1131,6 +1257,12 @@ mod tests {
             used: cap,
         };
         assert!(compare(&over, &theirs(true, cap.cpu + 1, 5, "(con integer 1)"), cap).is_ok());
+        // Out of budget on ours, failed on theirs: budgets differ by
+        // construction (theirs has no cap), but Haskell must have evaluated.
+        assert!(compare(&over, &theirs(false, 9, 9, ""), cap).is_ok());
+        assert!(compare(&over, &not_evaluated, cap)
+            .unwrap_err()
+            .contains("without evaluating"));
         // Over budget on our side but within the cap on theirs is a disagreement.
         assert!(compare(&over, &theirs(true, cap.cpu, 5, "(con integer 1)"), cap).is_err());
         // Missing budgets never agree.
@@ -1235,11 +1367,48 @@ mod tests {
             digest("data", &cbor),
             &text.replace("List", "Constr 0")
         ));
-        // Ours cut at 200 characters: the start must match, and theirs go on.
+        // A cut or lossy rendering is not compared: never agree, never disagree.
+        let not_compared = |o: Outcome, r: &str| {
+            let h = HaskellRun {
+                ok: true,
+                cpu: Some(1),
+                mem: Some(1),
+                result: Some(r.into()),
+                raw: String::new(),
+            };
+            verdict(&Evaluation { outcome: o, used }, &h, cap)
+                == Verdict::NotCompared(NOT_COMPARABLE.into())
+        };
         let long = format!("(con string \"{}\")", "a".repeat(500));
         let cut = format!("(con string \"{}...", "a".repeat(185));
-        assert!(same(Outcome::Other(cut.clone()), &long));
-        assert!(!same(Outcome::Other(cut), "(con string \"aaa\")"));
+        assert!(not_compared(Outcome::Other(cut.clone()), &long));
+        assert!(not_compared(Outcome::Other(cut), "(con string \"aaa\")"));
+        // Ours had a non-ASCII character (now `?`); theirs a literal `?`.
+        assert!(not_compared(
+            Outcome::Other("(con string \"?\")".into()),
+            "(con string \"?\")"
+        ));
+        assert!(!same(
+            Outcome::Other("(con string \"?\")".into()),
+            "(con string \"?\")"
+        ));
+        // A budget difference is still a disagreement, whatever the result.
+        let h = HaskellRun {
+            ok: true,
+            cpu: Some(2),
+            mem: Some(1),
+            result: Some(long.clone()),
+            raw: String::new(),
+        };
+        let o = Outcome::Other(format!("(con string \"{}...", "a".repeat(185)));
+        assert!(matches!(
+            verdict(&Evaluation { outcome: o, used }, &h, cap),
+            Verdict::Disagree(_)
+        ));
+        // A complete rendering of exactly 199 characters is compared.
+        let s199 = format!("(con string \"{}\")", "b".repeat(199 - 15));
+        assert_eq!(s199.len(), 199);
+        assert!(same(Outcome::Other(s199.clone()), &s199));
     }
 
     #[test]
@@ -1370,7 +1539,10 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
         // promptly (shell builtins only: no external `sleep`).
         let (tx, rx) = std::sync::mpsc::channel();
         let (exe, sha) = fake_uplc("( while :; do :; done ) & while :; do :; done");
-        let (p2, c2, cases2) = (p.clone(), c.clone(), cases.clone());
+        // Two cases: the first timeout ends the run, the second is not run.
+        let mut two = cases.clone();
+        two.push(("b".to_string(), cases[0].1.clone()));
+        let (p2, c2, cases2) = (p.clone(), c.clone(), two);
         std::thread::spawn(move || {
             let pin = Pin {
                 sha256: sha,
@@ -1392,6 +1564,11 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
             .unwrap();
         assert_eq!(r["cases"][0]["agree"], Value::Null, "{r}");
         assert!(r["detail"].as_str().unwrap().contains("timeout"), "{r}");
+        assert_eq!(r["cases"][1]["agree"], Value::Null, "{r}");
+        assert!(r["cases"][1]["why"]
+            .as_str()
+            .unwrap()
+            .contains("not run: an earlier case timed out"));
         assert_eq!(exit_code(&r), 2);
         // A crash.
         let r = run_fake("kill -9 $$", TEN);
@@ -1424,14 +1601,19 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
 
     #[test]
     fn the_probes_cost_what_the_spike_recorded() {
-        // results.tsv, rows "1.1.24 with_protocol(11)".
+        // results.tsv, rows "1.1.24 with_protocol(11)", except p05 and p11,
+        // which Fix round 1 changed so their results compare in full (string
+        // and list results render with a `?` and are never compared): p05
+        // appends two 40-character strings and encodes the result to a
+        // bytestring; p11 takes headList of the dropList result, an integer.
+        // Their budgets were measured with this judge, not by the spike.
         let expected = [
             ("p01_divideInteger_small_by_big", 604_529, 601),
             ("p03_quotientInteger_small_by_big", 165_948, 601),
-            ("p05_appendString_ascii", 6_076_800, 704),
+            ("p05_appendString_ascii", 2_171_660, 868),
             ("p09_case_on_bool", 48_100, 400),
             ("p10_expModInteger", 1_004_094, 801),
-            ("p11_dropList", 214_768, 704),
+            ("p11_dropList", 345_918, 1_036),
         ];
         let c = mainnet().unwrap();
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../differential/probes");
@@ -1453,6 +1635,7 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
             let p = read_program(hex::encode(flat).as_bytes(), &c).unwrap();
             let e = evaluate(&p, &[], &c, c.eval_cap()).unwrap();
             assert!(!matches!(e.outcome, Outcome::Error { .. }), "{name}");
+            assert!(comparable(&e.outcome), "{name}: {:?}", e.outcome);
             assert_eq!((e.used.cpu, e.used.mem), (cpu, mem), "{name}");
         }
     }
