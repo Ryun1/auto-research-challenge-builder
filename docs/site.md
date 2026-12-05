@@ -155,7 +155,7 @@ Lengths are counted in characters.
 | `accent_dark` | `#rrggbb`, at least 4.5:1 against the dark paper `#161A21` and the dark surface `#1D222B`. | `#5cc3d1` |
 | `setup` | At most 4 lines, each not blank, at most 120 characters, no control characters, and no `#`, `<` or `>` (each line is pasted into a shell). | none |
 | `headline` | Not blank; at most 120 characters; no control, bidi or zero-width character. | the hub's default headline |
-| `wordmark` | At most 4 lines of at most 60 columns, of printable ASCII, box drawing (U+2500–U+257F) and blocks (U+2580–U+259F). | the default wordmark |
+| `wordmark` | Not blank; at most 4 lines of at most 60 columns, of printable ASCII, box drawing (U+2500–U+257F) and blocks (U+2580–U+259F). | the default wordmark |
 | `join` | A relative path `scripts/<name>.sh`, the name of `a-z 0-9 _ -`. | none: the setup lines and `cb work` |
 | `[[upcoming]]` | At most 8 entries. | none |
 | `[[upcoming]]` `slug` | Required: lower-case letters, digits and `-`, 3 to 63 characters, starting with a letter or digit. | |
@@ -292,17 +292,26 @@ only once the `cb` your workflows install has this support.
 These optional keys give the redesigned pages their copy. A challenge without
 them renders with the fallbacks in the table.
 
-Unlike the rest of `context.toml`, a display field that breaks its rule does
-not fail the file. It is left out, as if absent, and `cb feed` prints one line
-for it, `site: <slug>: <field…>: <problem>; <field> left out`. The rest of
-the context, the other display fields included, is kept. A table such as
-`[cost]` or `[[budget]]` is left out whole when any of its values breaks a
-rule. Preflight does not warn. An unknown key, in the file or in one of these
-tables, still fails the whole file, as described under `[[metrics]]`.
+Unlike the rest of `context.toml`, a display field whose value breaks its rule
+(a length, a count, a character, a number that is not finite and above 0, a
+given but blank string) does not fail the file. It is left out, as if absent,
+and `cb feed` prints one line for it,
+`site: <slug>: <field…>: <problem>; <field> left out`. The rest of the
+context, the other display fields included, is kept. A table such as `[cost]`
+or `[[budget]]` is left out whole when any of its values breaks a rule.
+Preflight does not warn about these.
+
+A display field of the wrong shape still fails the whole file, as it does
+today: an unknown key (in the file or in one of these tables), a required key
+missing from a table (such as `[cost]` without `per`), or a value of the wrong
+type (such as `baseline = "643118"`, `cases = -1` or `plain = "text"`).
+Preflight fails on it, and the site leaves the challenge's context off its
+page, as described under `[[metrics]]`.
 
 Every string refuses control, bidi and zero-width characters (as `state.json`
 values do). Only `diagram` and `agent_prompt` may hold line breaks. Lengths are
-in characters. A list item must not be blank.
+in characters. A string that is given must not be blank (only spaces or line
+breaks): it would hide the fallback. A list item must not be blank.
 
 | Key | Rule | Fallback |
 |---|---|---|

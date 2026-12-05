@@ -466,6 +466,9 @@ mod tests {
             (format!("wordmark = \"{}\"", "x".repeat(61)), "wordmark"),
             ("wordmark = \"a\tb\"".to_string(), "wordmark"),
             ("wordmark = \"a…b\"".to_string(), "wordmark"),
+            ("wordmark = \"\"".to_string(), "wordmark"),
+            ("wordmark = \" \\n \"".to_string(), "wordmark"),
+            ("headline = \" \"".to_string(), "headline"),
         ] {
             let e = parse(&format!("[site]\ntitle = \"T\"\n{extra}\n"))
                 .unwrap_err()

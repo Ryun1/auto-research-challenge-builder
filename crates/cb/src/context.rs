@@ -221,9 +221,13 @@ pub(crate) fn display_text(v: &str, max: usize, multiline: bool, required: bool)
     (n > max).then(|| format!("at most {max} characters"))
 }
 
-/// Text art's problem, if any: more than `lines` lines or `cols` columns, or a character
-/// other than printable ASCII, box drawing (U+2500–U+257F), blocks (U+2580–U+259F) and `\n`.
+/// Text art's problem, if any: blank, more than `lines` lines or `cols` columns, or a
+/// character other than printable ASCII, box drawing (U+2500–U+257F), blocks
+/// (U+2580–U+259F) and `\n`.
 pub(crate) fn art(v: &str, lines: usize, cols: usize) -> Option<String> {
+    if v.trim().is_empty() {
+        return Some("must not be empty".into());
+    }
     if let Some(c) = v.chars().find(|&c| {
         !(c == '\n' || (' '..='~').contains(&c) || ('\u{2500}'..='\u{259F}').contains(&c))
     }) {
@@ -414,7 +418,8 @@ impl Context {
             w.push(format!("{p}; {field} left out"));
             true
         };
-        let line = |v: &str, max| display_text(v, max, false, false);
+        // A field given but blank would win over its fallback: it is a problem too.
+        let line = |v: &str, max| display_text(v, max, false, !v.is_empty());
         for (field, v, max) in [
             ("name", &mut self.name, MAX_SHORT),
             ("title", &mut self.title, MAX_TITLE),
@@ -437,12 +442,20 @@ impl Context {
         if check("rules", list("rules", &self.rules, MAX_RULES, MAX_RULE)) {
             self.rules.clear();
         }
-        if check("diagram", art(&self.diagram, DIAGRAM.0, DIAGRAM.1)) {
+        let diagram = (!self.diagram.is_empty())
+            .then(|| art(&self.diagram, DIAGRAM.0, DIAGRAM.1))
+            .flatten();
+        if check("diagram", diagram) {
             self.diagram.clear();
         }
         if check(
             "agent_prompt",
-            display_text(&self.agent_prompt, MAX_PROMPT, true, false),
+            display_text(
+                &self.agent_prompt,
+                MAX_PROMPT,
+                true,
+                !self.agent_prompt.is_empty(),
+            ),
         ) {
             self.agent_prompt.clear();
         }
@@ -811,6 +824,11 @@ catches = "random positions in the key"
                 "[[checks]]\ngroup = \"g\"\ncases = 1\ncatches = \"\\u0007\"".into(),
                 "checks",
             ),
+            // Given but blank: it would hide the fallback.
+            ("headline = \" \"".into(), "headline"),
+            ("name = \"  \"".into(), "name"),
+            ("diagram = \"  \"".into(), "diagram"),
+            ("agent_prompt = \"\\n\"".into(), "agent_prompt"),
         ] {
             let c = Context::parse(&format!("{base}{extra}\n"))
                 .unwrap_or_else(|e| panic!("{extra}: {e}"))
@@ -843,6 +861,26 @@ catches = "random positions in the key"
         let c = Context::parse(&ok).unwrap().unwrap();
         assert_eq!(c.warnings, Vec::<String>::new());
         assert_eq!((c.plain.len(), c.rules.len(), c.checks.len()), (4, 6, 8));
+    }
+
+    /// A display table of the wrong shape (a required key missing, a value of the wrong
+    /// type) fails the whole file, as an unknown key does: only value rules are warnings.
+    #[test]
+    fn a_display_table_of_the_wrong_shape_fails_the_file() {
+        let base = "one_line = \"o\"\nstakes = \"s\"\n";
+        for (extra, needle) in [
+            ("[cost]\nbaseline = 1\nunit = \"u\"", "per"),
+            (
+                "[cost]\nbaseline = \"643118\"\nunit = \"u\"\nper = \"p\"",
+                "baseline",
+            ),
+            ("[[checks]]\ngroup = \"g\"\ncases = -1", "cases"),
+            ("plain = \"a string\"", "plain"),
+            ("[[budget]]\nkey = \"k\"\nlabel = \"l\"", "limit"),
+        ] {
+            let e = err(&format!("{base}{extra}\n"));
+            assert!(e.contains(needle), "{extra}: {e}");
+        }
     }
 
     /// Every committed challenge's context.toml has no display field to drop.
