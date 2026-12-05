@@ -74,7 +74,10 @@ fn landed(dir: &Path) -> Result<Vec<String>, String> {
         let Some(id) = entry.file_name().to_str().and_then(patch_id) else {
             continue;
         };
-        if entry.file_type().is_ok_and(|t| t.is_file()) {
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        if kind.is_file() {
             ids.push(id);
         }
     }
@@ -90,8 +93,15 @@ fn patch_id(name: &str) -> Option<String> {
 
 /// For each id ever added as `submissions/<id>.patch`, the index of the first commit that
 /// added it (oldest first). Git runs in `dir` and names the path relative to it, so a
-/// relative `dir` is resolved once, by the OS.
+/// relative `dir` is resolved once, by the OS. A shallow clone is refused: its history makes
+/// every patch look added by one commit.
 fn landing_order(dir: &Path) -> Result<HashMap<String, usize>, String> {
+    if pipeline::git_str(dir, &["rev-parse", "--is-shallow-repository"])? == "true" {
+        return Err(
+            "the repository is a shallow clone, so the landing order is unknown: check out full history (actions/checkout `fetch-depth: 0`)"
+                .into(),
+        );
+    }
     let log = pipeline::git(
         dir,
         &[
@@ -277,6 +287,23 @@ mod tests {
         assert!(root.is_relative());
         let p = pending(&root, "toy").unwrap();
         assert_eq!(p.pending, ["alice-first", "bob-later"]);
+    }
+
+    #[test]
+    fn pending_refuses_a_shallow_clone() {
+        let dir = patch_repo();
+        land(&dir, "bob-later", 43);
+        let clone = crate::paths::scratch("shallow");
+        sh(
+            &dir,
+            &format!(
+                "git clone -q --depth 1 file://{} {}",
+                dir.display(),
+                clone.display()
+            ),
+        );
+        let e = pending(&clone.join("challenges"), "toy").unwrap_err();
+        assert!(e.contains("shallow") && e.contains("fetch-depth: 0"), "{e}");
     }
 
     #[test]

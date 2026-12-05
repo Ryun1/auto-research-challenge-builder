@@ -99,13 +99,17 @@ the first line starting `diff --git `. The file is UTF-8 with no NUL byte.
 | `Model` | no | 1–200 characters |
 | `Harness` | no | 1–200 characters |
 
-Each key at most once; any other key, a control character in a value, or a
-missing blank line refuses the file.
+Each key at most once; any other key, an invisible character in a value, or
+a missing blank line refuses the file. Invisible means a control character,
+a bidi or zero-width format character (U+061C, U+180E, U+200B–U+200F,
+U+202A–U+202E, U+2060–U+2069, U+FEFF) or U+2028/U+2029
+(`patch::is_invisible`); the refusal names it by code point (`U+202E`),
+never by the character itself.
 
 The id is 3–63 characters of `[a-z0-9-]` and starts with the PR author's
 lower-cased GitHub login and `-` (`ryun1-unrolled-chains`). An id is used
-once: one with a `promotion` entry in `results.jsonl` cannot be submitted
-again, even after its patch was removed.
+once: one already landed on `main`, or with a `promotion` entry in
+`results.jsonl`, cannot be submitted again, even after its patch was removed.
 
 The diff adds, modifies or deletes regular files (mode `100644`) at canonical
 paths inside `editable`. It may not contain renames, copies, binary patches,
@@ -132,7 +136,10 @@ needs one of `--patch`, `--id`, `--baseline` or `--submission`.
 
 ### Gate rules
 
-`cb gate` reads the PR head only as git objects and runs nothing from it. In
+`cb gate` reads the PR head only as git objects and runs nothing from it. The
+PR's diff is taken from the merge-base, but a fork can be cut from an old
+commit of `main`, so the landed patches are read both at the merge-base and
+at the tip the PR targets (`--base`); "landed" below means at either. In
 patch mode it passes `base..head` only if:
 
 1. The diff is exactly one added file, `challenges/<slug>/submissions/<id>.patch`.
@@ -141,16 +148,19 @@ patch mode it passes `base..head` only if:
 2. The challenge's status is `open`.
 3. The id is well-formed and starts with `<actor>-`, where `--actor` is the PR
    author's login. Without `--actor` the ownership check is skipped, so the
-   workflows must pass it on every PR-time gate.
-4. The id has no `promotion` entry in `results.jsonl`.
+   workflows must pass it on every PR-time gate; under GitHub Actions
+   (`GITHUB_ACTIONS=true`) a patch-mode gate without `--actor` is refused.
+4. The id is not landed on `main` ("already landed on main") and has no
+   `promotion` entry in `results.jsonl`.
 5. The file is a regular file (`100644`) of at most `max_patch_bytes`,
    checked before its contents are read.
 6. The header is well-formed and names this challenge, every path is inside
    `editable`, the diff applies to `baseline/`, the patched tree is at most
    `max_tree_bytes`, and it differs from the baseline.
-7. `Builds-on` is `baseline` or a patch landed at the merge-base.
+7. `Builds-on` is `baseline` or a landed patch.
 8. The patched tree differs from every landed patch's tree (compared by tree
-   hash), so a copy of someone else's patch cannot land as a new entry.
+   hash), so a copy of someone else's patch cannot land as a new entry, even
+   from a fork cut before that patch landed.
 
 On success the gate exports the patched tree to
 `<out>/challenges/<slug>/candidate/` and writes `gate.json` with
@@ -169,7 +179,8 @@ fork PR ─▶ Submission: gate --actor <login>, score → score.json (a claim)
 main    ─▶ Accept (the drain): cb pending; for each id in order:
                     score --id <id> --against-record twice
                     record --stage promotion --id <id>
-                    rejected → delete the file named by "remove"
+                    rejected → delete the file named by "remove",
+                               in the same commit as the results line
 ```
 
 - **Land on verify.** Every submission whose PR-stage verify passes lands on
@@ -184,13 +195,36 @@ main    ─▶ Accept (the drain): cb pending; for each id in order:
   each file, from `git log`). A patch with three `infra_failed` entries is
   `stuck`, left for the maintainer. Accept decides `pending` one at a time
   against the record as it then stands, whatever push triggered it. It must
-  check out full history (`fetch-depth: 0`): on a shallow clone every patch
-  looks added by one commit and the order falls back to the id.
+  check out full history (`fetch-depth: 0`): `cb pending` refuses a shallow
+  clone, where every patch would look added by one commit.
+- **Score claims say what they scored.** In patch mode every claim carries
+  `tree` (the tree hash of the candidate tree it scored) and, for `--id` and
+  `--baseline`, `submission` (the id, or `"baseline"`). `cb record` refuses
+  a `promotion` run whose `submission` is not the `--id`, a `baseline` run
+  whose `submission` is not `"baseline"`, and a `pr` run whose `tree` is not
+  the gate's `tree`. In-place claims carry neither.
+- **The record's patch is the one measured.** `--against-record` rebuilds
+  the record from `submissions/<id>.patch` only if the file's blob id equals
+  the `patch_sha` on its `promoted` entry (an entry with no `patch_sha` is
+  refused too).
 - **`cb record` in patch mode** prints `{"entry": ..., "remove": ...}`.
   `remove` is the patch's path when a `promotion` attempt is `rejected`, and
-  `null` otherwise; the workflow deletes that file from `main`. At stage
-  `promotion`, `--by`, `--by-id` and `--pr` default to the latest `pr` entry
-  with the same id and `patch_sha`.
+  `null` otherwise; the workflow deletes that file from `main`. It is built
+  from `--root`, so with a relative root (the default `challenges`) it is
+  relative to the working directory. The drain must commit the results line
+  and the deletion of a rejected patch in ONE commit: a deletion pushed
+  without its verdict leaves an undecided id whose patch `cb pending` can no
+  longer see. At stage `promotion`, `--by`, `--by-id` and `--pr` default to
+  the latest `pr` entry with the same id and `patch_sha`.
+- **One verdict per patch.** `cb record --stage promotion` refuses an id
+  that already has a `promoted`, `valid_not_promoted` or `rejected`
+  promotion entry; an earlier `infra_failed` does not count, so the drain
+  can try again. `remove` never names a promoted patch.
+- **Ownership at stage pr.** `cb record --stage pr --gate gate.json` refuses
+  a gate whose id does not start with `<--by>-`.
+- **The feed.** In patch mode each board row of `feeds/<slug>.json` also
+  carries `submission` and, when the entry has them, `summary`, `builds_on`
+  and `pr`.
 - **Large jumps** are promoted automatically. A result that clears the bar in
   both runs is the record, whatever its size; there is no held-for-review
   status.
@@ -201,9 +235,14 @@ main    ─▶ Accept (the drain): cb pending; for each id in order:
   from an artifact.
 - **Untrusted text.** The header (`Summary`, `Model`, `Harness`,
   `Builds-on`), the notes and the id are written by strangers, wherever they
-  are shown. `cb comment` passes them through `pipeline::md`, `cb record`
-  cuts them to 200 characters and drops control characters, error messages
-  escape them, and nothing passes them to a shell.
+  are shown. A header value with an invisible character never parses. `cb
+  comment` passes text through `pipeline::md` (the summary has invisible
+  characters dropped first). `cb record` never records the notes; it
+  validates the id (`[a-z0-9][a-z0-9-]{2,62}`) rather than cutting it, and
+  cuts `Summary`, `Harness`, `Builds-on` and `Model` to 200 characters with
+  invisible characters dropped. The feed and the status site drop invisible
+  characters from the text they show. Error messages escape it, and nothing
+  passes it to a shell.
 
 ## Launching a challenge
 
