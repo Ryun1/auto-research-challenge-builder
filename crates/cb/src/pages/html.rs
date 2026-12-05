@@ -32,12 +32,15 @@
 //!   `<link rel="alternate">`.
 //!
 //! Every check that depends only on names written in `cb`'s source (tags, attribute names,
-//! which `Href` kind goes where, `lit`'s text) is an `assert!`, on in every build profile. So is
-//! the value rule of the restricted attributes (`id`, `class`, `name`, `for`, `headers`, the
-//! `aria-` id references; `fill`/`stroke`; enumerated ones like `type`): those values must
-//! never hold submission text. A value derived from data (e.g. an anchor from a submission
-//! id) is checked first with [`ident`], which returns an `Option` for the caller to handle.
-//! Everything else that depends on data (`Href` builders, `ident`) returns an `Option`.
+//! which attribute goes on which tag, which `Href` kind goes where, `lit`'s text) is an
+//! `assert!`, on in every build profile. Data never panics: the `Href` builders, `ident` and
+//! `Href::fragment_id` return an `Option`, and the module's one deliberate drop is an
+//! attribute whose VALUE fails its rule (`id`, `class`, `name`, `for`, `headers`, `lang`,
+//! `role`, the `aria-` id references: `[A-Za-z0-9_ -]+`; `fill`/`stroke`: a colour;
+//! enumerated ones like `type`; numeric ones): `el` and `a_attrs` leave that attribute out and
+//! keep the element and its other attributes, because the value can be data. Tests count the
+//! drops with `dropped_attrs()`. Those values must never hold submission text; check a
+//! value derived from data (e.g. an anchor from a submission id) with [`ident`] first.
 //!
 //! Attribute values have whitespace controls turned into spaces and other invisible
 //! characters dropped, then `& < > " '` escaped.
@@ -170,7 +173,7 @@ pub(crate) fn visible(s: &str) -> Html {
 /// Tags `el` and `lit` accept. `script`, `style` and `link` are made only by their typed
 /// builders; anything that loads, embeds, submits or runs something is absent. Adding a name
 /// is a one-line, reviewed change.
-const TAGS: [&str; 81] = [
+const TAGS: [&str; 84] = [
     // document
     "html",
     "head",
@@ -245,6 +248,9 @@ const TAGS: [&str; 81] = [
     "label",
     "select",
     "option",
+    "optgroup",
+    "form",
+    "input",
     // SVG charts
     "svg",
     "g",
@@ -266,7 +272,13 @@ const SVG: [&str; 13] = [
 ];
 
 /// Elements with no end tag.
-const VOID: [&str; 5] = ["meta", "hr", "br", "wbr", "col"];
+const VOID: [&str; 6] = ["meta", "hr", "br", "wbr", "col", "input"];
+
+/// Whether `<tag/>` closes the element: a void element, or an SVG one other than `title`
+/// (which outside `<svg>` is HTML's `<title>`, whose `/>` is ignored).
+fn self_closes(tag: &str) -> bool {
+    VOID.contains(&tag) || (SVG.contains(&tag) && tag != "title")
+}
 
 fn tag_allowed(tag: &str) -> bool {
     TAGS.contains(&tag)
@@ -302,7 +314,7 @@ const FLAG: Val = Val::OneOf(&[""]);
 /// Attributes `el` and `lit` accept, besides `data-*` (any value) and `aria-*` (any value,
 /// except the id references below, which are `Ident`). No URL-bearing attribute, no event
 /// handler, no `style`. Adding a name is a one-line, reviewed change.
-const ATTRS: [(&str, On, Val); 61] = [
+const ATTRS: [(&str, On, Val); 66] = [
     // global
     ("id", On::Any, Val::Ident),
     ("class", On::Any, Val::Ident),
@@ -315,7 +327,7 @@ const ATTRS: [(&str, On, Val); 61] = [
     ("translate", On::Any, Val::OneOf(&["yes", "no"])),
     // document
     ("charset", On::Tags(&["meta"]), Val::OneOf(&["utf-8"])),
-    ("name", On::Tags(&["meta", "select"]), Val::Ident),
+    ("name", On::Tags(&["meta", "select", "input"]), Val::Ident),
     ("content", On::Tags(&["meta"]), Val::Any),
     // phrasing and tables
     ("datetime", On::Tags(&["time", "del", "ins"]), Val::Any),
@@ -330,11 +342,28 @@ const ATTRS: [(&str, On, Val); 61] = [
     ("span", On::Tags(&["col", "colgroup"]), Val::Plain),
     ("start", On::Tags(&["ol"]), Val::Plain),
     ("reversed", On::Tags(&["ol"]), FLAG),
-    ("value", On::Tags(&["option", "li"]), Val::Any),
+    ("value", On::Tags(&["option", "li", "input"]), Val::Any),
     ("selected", On::Tags(&["option"]), FLAG),
     ("open", On::Tags(&["details"]), FLAG),
     ("type", On::Tags(&["button"]), Val::OneOf(&["button"])),
-    ("disabled", On::Tags(&["button", "select", "option"]), FLAG),
+    (
+        "type",
+        On::Tags(&["input"]),
+        Val::OneOf(&["search", "text", "checkbox", "radio"]),
+    ),
+    ("checked", On::Tags(&["input"]), FLAG),
+    ("placeholder", On::Tags(&["input"]), Val::Any),
+    (
+        "autocomplete",
+        On::Tags(&["input"]),
+        Val::OneOf(&["on", "off"]),
+    ),
+    ("label", On::Tags(&["optgroup"]), Val::Any),
+    (
+        "disabled",
+        On::Tags(&["button", "select", "option", "optgroup", "input"]),
+        FLAG,
+    ),
     ("for", On::Tags(&["label"]), Val::Ident),
     // SVG
     ("viewBox", On::Tags(&["svg"]), Val::Plain),
@@ -456,18 +485,6 @@ fn value_ok(rule: Val, v: &str) -> bool {
     }
 }
 
-/// Checks one attribute of `tag`; the message says what is wrong.
-fn check_attr(tag: &str, name: &str, value: &str) -> Result<(), String> {
-    let rule = attr_rule(tag, name).ok_or_else(|| format!("attribute {name:?} on <{tag}>"))?;
-    if value_ok(rule, value) {
-        Ok(())
-    } else {
-        Err(format!(
-            "value {value:?} for {name:?} on <{tag}> ({rule:?})"
-        ))
-    }
-}
-
 /// A name at the start of `s`: an ASCII letter, then ASCII letters, digits and `-`.
 fn name_at(s: &str) -> Option<&str> {
     let b = s.as_bytes();
@@ -484,22 +501,25 @@ fn name_at(s: &str) -> Option<&str> {
 /// `lit`'s scanner: `s` is text and complete tags only. Text may hold `>` and `&` but no `<`
 /// that does not start a tag. A start tag is an allowlisted name, then attributes separated
 /// by spaces or newlines, each allowlisted on that tag, either bare (a flag) or `="value"`
-/// with a value that passes its rule and holds no `<`; then `>` or `/>`. No name twice. An end
-/// tag is `</name>`. `<!doctype html>` and closed `<!-- -->` comments are allowed. Anything
-/// else (including the end of `s` inside any of these) is refused.
+/// with a value that passes its rule and holds no `<`; then `>`, or `/>` on a void or SVG
+/// element. No name twice. An end tag is `</name>`. The only `<!` allowed is one
+/// `<!doctype html>` (any case) at the very start: no comments, no CDATA, no processing
+/// instructions. Anything else (including the end of `s` inside a tag) is refused. Every
+/// index it slices at is just after an ASCII byte it matched, so it never splits a character.
 fn scan(s: &str) -> Result<(), String> {
+    const DOCTYPE: &[u8] = b"<!doctype html>";
     let mut i = 0;
+    if s.as_bytes()
+        .get(..DOCTYPE.len())
+        .is_some_and(|b| b.eq_ignore_ascii_case(DOCTYPE))
+    {
+        i = DOCTYPE.len();
+    }
     while let Some(off) = s[i..].find('<') {
         i += off;
         let rest = &s[i..];
-        if let Some(body) = rest.strip_prefix("<!--") {
-            let end = body.find("-->").ok_or("unclosed comment")?;
-            i += 4 + end + 3;
-            continue;
-        }
-        if rest.len() >= 15 && rest[..15].eq_ignore_ascii_case("<!doctype html>") {
-            i += 15;
-            continue;
+        if rest.starts_with("<!") {
+            return Err("`<!` (a comment, CDATA or a second doctype)".to_string());
         }
         if let Some(body) = rest.strip_prefix("</") {
             let name = name_at(body).ok_or("a `</` that is not an end tag")?;
@@ -528,8 +548,15 @@ fn scan(s: &str) -> Result<(), String> {
             if at.is_empty() {
                 return Err(format!("ends inside <{tag}>"));
             }
-            if let Some(n) = [">", "/>"].iter().find(|e| at.starts_with(**e)) {
-                j += n.len();
+            if at.starts_with('>') {
+                j += 1;
+                break;
+            }
+            if at.starts_with("/>") {
+                if !self_closes(tag) {
+                    return Err(format!("<{tag}/> does not close <{tag}>"));
+                }
+                j += 2;
                 break;
             }
             if ws == 0 {
@@ -554,7 +581,13 @@ fn scan(s: &str) -> Result<(), String> {
             } else {
                 ""
             };
-            check_attr(tag, name, value)?;
+            let rule =
+                attr_rule(tag, name).ok_or_else(|| format!("attribute {name:?} on <{tag}>"))?;
+            if !value_ok(rule, value) {
+                return Err(format!(
+                    "value {value:?} for {name:?} on <{tag}> ({rule:?})"
+                ));
+            }
         }
         i = j;
     }
@@ -565,26 +598,44 @@ fn scan(s: &str) -> Result<(), String> {
 fn attrs_markup(tag: &str, attrs: &[(&'static str, &str)]) -> String {
     let mut out = String::new();
     for (k, (name, value)) in attrs.iter().enumerate() {
-        if let Err(e) = check_attr(tag, name, value) {
-            panic!("el: {e}");
-        }
+        let rule = attr_rule(tag, name);
+        assert!(rule.is_some(), "el: attribute {name:?} on <{tag}>");
         assert!(
             !attrs[..k].iter().any(|(n, _)| n == name),
             "el: attribute {name:?} twice on <{tag}>"
         );
-        out.push_str(&format!(" {name}=\"{}\"", escape(&spaced(value))));
+        if rule.is_some_and(|r| value_ok(r, value)) {
+            out.push_str(&format!(" {name}=\"{}\"", escape(&spaced(value))));
+        } else {
+            DROPPED.with(|d| d.set(d.get() + 1));
+        }
     }
     out
 }
 
+thread_local! {
+    /// Attributes left out because their value failed its rule, on this thread.
+    static DROPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many attributes `el` and `a_attrs` have left out on this thread since the last call,
+/// because their value failed its rule; resets to 0. Page tests assert it is 0 for an honest
+/// fixture.
+#[cfg(test)]
+pub(crate) fn dropped_attrs() -> usize {
+    DROPPED.with(|d| d.replace(0))
+}
+
 /// An element. The tag and attribute names must be on the allowlists (`TAGS`, `ATTRS`,
-/// `data-*`, `aria-*`) and each value must pass its attribute's rule: `id`, `class`, `name`,
-/// `for`, `headers` and the `aria-` id references take `[A-Za-z0-9_ -]+` (check a value
-/// derived from data with [`ident`] first; never pass submission text), `fill`/`stroke` a
-/// colour, flags `""`. Values are escaped and double-quoted. `body` is markup; a void element
-/// (`meta`, `br`, `hr`, `wbr`, `col`) takes an empty one. Panics, in every build, on a
-/// refusal: a programming error, never data. URLs, `<script>`, `<style>` and `<link>` come only
-/// from the typed builders.
+/// `data-*`, `aria-*`), each attribute allowed on that tag and given once: otherwise a panic,
+/// in every build (a programming error, never data). Each value must pass its attribute's
+/// rule: `id`, `class`, `name`, `for`, `headers` and the `aria-` id references take
+/// `[A-Za-z0-9_ -]+` (check a value derived from data with [`ident`] first; never pass
+/// submission text), `fill`/`stroke` a colour, flags `""`; an attribute whose value fails is
+/// left out (counted by `dropped_attrs()`), the rest of the element kept. Values are escaped
+/// and double-quoted. `body` is markup; a void element (`meta`, `br`, `hr`, `wbr`, `col`,
+/// `input`) takes an empty one. URLs, `<script>`, `<style>` and `<link>` come only from the
+/// typed builders.
 #[allow(dead_code)] // wired in Task 6
 pub(crate) fn el(tag: &'static str, attrs: &[(&'static str, &str)], body: Html) -> Html {
     assert!(tag_allowed(tag), "el: tag <{tag}>");
@@ -854,6 +905,17 @@ impl Href {
     pub fn fragment(id: &'static str) -> Href {
         assert!(name_at(id) == Some(id), "Href::fragment: {id:?}");
         Href::new(format!("#{id}"), Kind::Fragment)
+    }
+
+    /// `#id` for an id made at run time (e.g. `f3` for the fourth file of a diff): Some only
+    /// if `id` is `[A-Za-z][A-Za-z0-9_-]*`, at most 100 bytes.
+    pub fn fragment_id(id: &str) -> Option<Href> {
+        let b = id.as_bytes();
+        (b.len() <= 100
+            && b.first().is_some_and(u8::is_ascii_alphabetic)
+            && b.iter()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
+        .then(|| Href::new(format!("#{id}"), Kind::Fragment))
     }
 
     pub fn as_str(&self) -> &str {
@@ -1225,7 +1287,15 @@ mod tests {
             "<svg viewBox=\"0 0 10 10\" preserveAspectRatio=\"none\" role=\"img\" aria-label=\"x\">",
             "<rect x=\"1\" y=\"2\" width=\"3\" height=\"4\" fill=\"var(--accent)\" stroke=\"none\"/>",
             "<path d=\"M0 0L1.5 -2\" fill=\"#fff\" stroke=\"currentColor\" stroke-width=\"1\"/>",
-            "<!-- a comment --><br>",
+            "<br/>",
+            "<rect x=\"1\"/>",
+            "<form class=\"filters\" hidden>",
+            "<input type=\"search\" name=\"q\" placeholder=\"Filter\" autocomplete=\"off\">",
+            "<label for=\"q\">Find</label>",
+            "<select name=\"by\"><optgroup label=\"People\"><option value=\"x\" selected>",
+            "<p>aaaaaaaaaaaé</p>",
+            "<p>abcdefghijk—</p>",
+            "<p title=\"≥ 1.3553 — ok\">−2 …</p>",
             "<meta charset=\"utf-8\">",
             "<th scope=\"col\">",
         ] {
@@ -1266,7 +1336,31 @@ mod tests {
             "<marquee>",
             "<p id=\"a&quot;b\">",
             "<?xml?>",
+            "<?xml",
             "<!doctype html",
+            // Comments are refused outright: browsers also close one at `<!-->` and `--!>`.
+            "<!--><script>alert(1)</script>-->",
+            "<!-- --!><script>alert(1)</script> -->",
+            "<!--><p title=\"-->",
+            "<!---->",
+            "<!-- a comment --><br>",
+            "<![CDATA[",
+            "<p><!doctype html>",
+            "<!doctype html><!doctype html>",
+            " <!doctype html>",
+            // `/>` closes only void and SVG elements.
+            "<div/>",
+            "<p class=\"x\"/>",
+            "<title/>",
+            // Stricter than a browser (kept): no space before `>` in an end tag, no tab or CR
+            // between attributes.
+            "</p >",
+            "<p\tclass=\"x\">",
+            "<p\rclass=\"x\">",
+            // Value rules are part of `lit`'s check (its text is static).
+            "<input type=\"submit\">",
+            "<form action=\"x\">",
+            "<form method=\"post\">",
         ] {
             assert!(panics(|| lit(bad)), "{bad:?}");
         }
@@ -1318,7 +1412,7 @@ mod tests {
 
     #[test]
     fn el_takes_only_allowlisted_names_and_values() {
-        let refused: [(&'static str, &'static str, &'static str); 26] = [
+        let refused: [(&'static str, &'static str, &'static str); 23] = [
             ("x y", "id", "a"),
             ("", "id", "a"),
             ("P", "id", "a"),
@@ -1338,13 +1432,10 @@ mod tests {
             ("p", "x:y", "a"),
             ("p", "data-", "a"),
             ("p", "viewBox", "0 0 1 1"),
-            ("rect", "fill", "url(#x)"),
-            ("rect", "stroke", "var(--a);x"),
-            ("p", "id", "a\"b"),
-            ("p", "class", "a<b"),
-            ("label", "for", ""),
-            ("button", "type", "submit"),
-            ("p", "tabindex", "5"),
+            ("form", "action", "x"),
+            ("form", "method", "post"),
+            ("form", "target", "_blank"),
+            ("input", "src", "x"),
         ];
         for (tag, attr, value) in refused {
             assert!(
@@ -1500,6 +1591,108 @@ mod tests {
             let e = crate::pages::config::parse(&toml).unwrap_err();
             assert!(e.iter().any(|p| p.contains("link")), "{e:?}");
         }
+    }
+
+    #[test]
+    fn a_bad_attribute_value_is_left_out_not_a_panic() {
+        dropped_attrs();
+        let hostile = "\"><script>alert(1)</script>";
+        for (tag, attr, value) in [
+            ("p", "id", hostile),
+            ("p", "class", "a<b"),
+            ("p", "role", "x\"y"),
+            ("rect", "fill", "url(#x)"),
+            ("rect", "stroke", "var(--a);x"),
+            ("label", "for", ""),
+            ("button", "type", "submit"),
+            ("p", "tabindex", "5"),
+            ("input", "type", "file"),
+        ] {
+            let (body, expected) = if VOID.contains(&tag) {
+                (Html::default(), format!("<{tag} data-k=\"v\">"))
+            } else {
+                (text("x"), format!("<{tag} data-k=\"v\">x</{tag}>"))
+            };
+            let h = el(tag, &[(attr, value), ("data-k", "v")], body);
+            assert_eq!(h.as_str(), expected, "{tag} {attr}={value:?}");
+        }
+        assert_eq!(dropped_attrs(), 9);
+        assert_eq!(dropped_attrs(), 0);
+        let local = Href::internal("index.html", 0).unwrap();
+        assert_eq!(
+            a_attrs(Some(&local), &[("class", hostile)], text("t")).as_str(),
+            "<a href=\"index.html\">t</a>"
+        );
+        assert_eq!(dropped_attrs(), 1);
+        assert_eq!(
+            el(
+                "p",
+                &[("id", "alice-x"), ("class", "who me")],
+                Html::default()
+            )
+            .as_str(),
+            "<p id=\"alice-x\" class=\"who me\"></p>"
+        );
+        assert_eq!(dropped_attrs(), 0);
+    }
+
+    /// The scanner slices only after ASCII bytes it matched: a multi-byte character anywhere,
+    /// in text or in an attribute value, never panics it.
+    #[test]
+    fn the_scanner_never_splits_a_character() {
+        for ch in ["—", "é", "≥", "−", "…", "🦀"] {
+            for n in 0..40 {
+                let pad = "a".repeat(n);
+                for s in [
+                    format!("<p>{pad}{ch}</p>"),
+                    format!("{pad}{ch}<p>"),
+                    format!("<p title=\"{pad}{ch}\">x</p>"),
+                    format!("<p title=\"{pad}{ch}"),
+                    format!("<p data-x=\"{pad}{ch}\"{pad}>"),
+                    format!("<!doctype html>{pad}{ch}<br>"),
+                    format!("<!doctyp{pad}{ch}"),
+                    format!("<{pad}{ch}>"),
+                    format!("</{pad}{ch}"),
+                    format!("<p{ch}>"),
+                    format!("<p {ch}=\"x\">"),
+                    format!("<rect fill=\"var(--{pad}{ch})\"/>"),
+                    format!("<rect fill=\"#{pad}{ch}\"/>"),
+                ] {
+                    let r = std::panic::catch_unwind(|| scan(&s));
+                    assert!(r.is_ok(), "panicked on {s:?}");
+                }
+            }
+        }
+        assert!(scan("<p>aaaaaaaaaaaé</p>").is_ok());
+        assert!(scan("<p>abcdefghijk—</p>").is_ok());
+    }
+
+    #[test]
+    fn run_time_fragments_are_plain_ids() {
+        assert_eq!(Href::fragment_id("f3").unwrap().as_str(), "#f3");
+        assert_eq!(Href::fragment_id("a_b-C9").unwrap().as_str(), "#a_b-C9");
+        assert!(Href::fragment_id(&"a".repeat(100)).is_some());
+        for bad in [
+            "",
+            "3f",
+            "-a",
+            "a b",
+            "a\"b",
+            "a#b",
+            "a/b",
+            "a.b",
+            "javascript:x",
+            "a\n",
+            "a\u{202E}",
+            "é",
+            &"a".repeat(101),
+        ] {
+            assert_eq!(Href::fragment_id(bad), None, "{bad:?}");
+        }
+        assert_eq!(
+            a(Some(&Href::fragment_id("f0").unwrap()), text("x")).as_str(),
+            "<a href=\"#f0\">x</a>"
+        );
     }
 
     /// Inputs every builder that takes free text must refuse.
