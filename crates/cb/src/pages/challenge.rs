@@ -501,13 +501,16 @@ fn record_row(c: &Value, r: &Value, crowned: bool, repo: Option<&super::html::Re
     let links = if links.is_empty() {
         text("–")
     } else {
-        Html::concat(links.into_iter().enumerate().map(|(i, l)| {
+        // One span: a phone's stacked cell is a grid, which would put the " · " on a line
+        // of its own.
+        let joined = Html::concat(links.into_iter().enumerate().map(|(i, l)| {
             if i == 0 {
                 l
             } else {
                 Html::concat([text(" · "), l])
             }
-        }))
+        }));
+        el("span", &[], joined)
     };
     // Who is the row's header; one block each, so a phone's stacked cell keeps its lines.
     let mut cells = stack_row_head(el("div", &[], who));
@@ -1905,6 +1908,13 @@ mod tests {
         );
         assert!(
             rec.contains(&format!("<a href=\"../diffs/g/{commit}.patch\">Patch</a>")),
+            "{rec}"
+        );
+        // The links are one block: a phone's stacked cell (a grid) keeps them on one line.
+        assert!(
+            rec.contains(&format!(
+                "data-label=\"Links\"><span><a href=\"../diffs/g/{commit}.patch\">"
+            )),
             "{rec}"
         );
         assert!(!s.contains("<b>") || !s.contains("x<y"), "{s}");

@@ -147,6 +147,7 @@ a.mi:hover { background: var(--soft); text-decoration: none; }
 .mi.soon { color: var(--dim); }
 .soon .dot { background: var(--faint); outline: 0; }
 .mval { font: 13px var(--mono); color: var(--good); padding-top: 2px; white-space: nowrap; }
+.mgroup { margin: 8px 10px 2px; font: 600 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
 .menupanel .all { display: block; border-top: 1px solid var(--line); margin-top: 6px; padding: 11px 10px 6px; font-size: 14px; }
 
 main { padding-block: var(--s5) var(--s6); }
@@ -158,6 +159,7 @@ main { padding-block: var(--s5) var(--s6); }
 .foottitle { margin: 0; font-weight: 700; color: var(--ink); }
 .footart { font: 11px/1.1 var(--mono); color: var(--faint); margin: 0; padding: 0; background: none; border: 0; border-radius: 0; overflow: hidden; }
 main > section { border-top: 1px solid var(--line); margin-top: var(--s5); padding-top: var(--s4); }
+.hero h1 + p { margin-top: var(--s2); }
 main > h1 + p, .summary, .intro { font-size: 19px; color: var(--dim); margin-top: var(--s2); }
 main > section#verdict { border-top: 0; padding-top: 0; margin-top: var(--s4); }
 
@@ -340,6 +342,7 @@ details.byhand > :last-child { margin-bottom: 0; }
 .joinlist a { color: var(--ink); text-decoration: none; }
 .joinlist a:hover { border-color: var(--accent); }
 .joinlist li.soon .name { color: var(--faint); }
+.joinlist .sub { margin-top: 0; }
 .joincards { display: grid; gap: var(--s3); margin-top: var(--s4); }
 .joincard { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: var(--s3); }
 .joincard > :last-child { margin-bottom: 0; }

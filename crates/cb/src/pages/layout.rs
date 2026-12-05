@@ -183,7 +183,17 @@ fn menu(items: &[MenuItem], home: Option<&Href>) -> Html {
         el("path", &[("d", "M2 3.5 L5 6.5 L8 3.5")], Html::default()),
     );
     let mut panel = Html::default();
+    // A label over each group that has items: the open challenges, then the upcoming ones.
+    let group = |label: &str| el("p", &[("class", "mgroup")], text(label));
+    if items.iter().any(|it| it.href.is_some()) {
+        panel.push(group("Open now"));
+    }
+    let mut soon_labelled = false;
     for it in items {
+        if it.href.is_none() && !soon_labelled {
+            panel.push(group("Coming up"));
+            soon_labelled = true;
+        }
         // An open challenge: its headline, and its cost at the side. An upcoming one: when it
         // opens (its headline when that is not known).
         let under = match (&it.href, &it.when) {
@@ -1578,6 +1588,20 @@ mod tests {
                 cfg.upcoming.len(),
                 "{name}"
             );
+            // Each group under its label: the open challenges, then the upcoming ones.
+            let panel = &t[t.find("class=\"menupanel\"").unwrap()..];
+            let (g_open, g_soon) = (
+                panel.find("<p class=\"mgroup\">Open now</p>").expect(&name),
+                panel
+                    .find("<p class=\"mgroup\">Coming up</p>")
+                    .expect(&name),
+            );
+            assert!(g_open < panel.find(" class=\"mi\">").unwrap(), "{name}");
+            assert!(panel.find(" class=\"mi\">").unwrap() < g_soon, "{name}");
+            assert!(
+                g_soon < panel.find("<div class=\"mi soon\">").unwrap(),
+                "{name}"
+            );
             for n in &open {
                 assert!(t.contains(&format!("<b>{n}</b>")), "{name}: {n}");
             }
@@ -1612,6 +1636,21 @@ mod tests {
         );
         assert!(hub.contains(&want), "{want}");
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn a_menu_group_with_no_items_has_no_label() {
+        let item = |href: Option<Href>, when: Option<&str>| MenuItem {
+            name: "N".into(),
+            headline: String::new(),
+            cost: None,
+            href,
+            when: when.map(String::from),
+        };
+        let only_open = menu(&[item(Href::internal("a/index.html", 0), None)], None).to_string();
+        assert!(only_open.contains(">Open now<") && !only_open.contains(">Coming up<"));
+        let only_soon = menu(&[item(None, Some("Later"))], None).to_string();
+        assert!(!only_soon.contains(">Open now<") && only_soon.contains(">Coming up<"));
     }
 
     #[test]

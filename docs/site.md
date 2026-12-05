@@ -138,10 +138,10 @@ and added to each challenge:
   absent for a research challenge.
 - `display`: the display fields of `context.toml` that are set (`name`,
   `title`, `headline`, `params`, `plain`, `diagram`, `diagram_title`,
-  `diagram_caption`, `rules`; see "`context.toml`"). `name` falls back to the
-  slug, `title` to the challenge's title (from `candidates/` or the README,
-  else the slug), and `headline` to `one_line`; the others are left out when
-  not set. The whole parsed `context` is published too: the How it works page
+  `diagram_caption`, `rules`; see "Display fields in `context.toml`").
+  `name` falls back to the slug, `title` to the challenge's title (from
+  `candidates/` or the README, else the slug), and `headline` to `one_line`;
+  the others are left out when not set. The whole parsed `context` is published too: the How it works page
   reads its `scoring`, `checks`, `judge_note` and `cautions` from there.
 - `cost`: `{"unit", "per", "was", "now"}` from `[cost]`, or `null` without it.
   `was` is `[cost].baseline`; `now` is `baseline ÷` the record's score. With no
@@ -389,13 +389,15 @@ menu (see below).
 `nav.top` with the **Challenges** menu, People (`people/index.html`) and How it
 works (`how/index.html`), then the "Bring your agent" button
 (`join/index.html`) and the theme button. The menu is a `<details
-class="menu">`: its `<summary>` says "Challenges", and its panel lists each
+class="menu">`: its `<summary>` says "Challenges", and its panel lists, under
+the label "Open now" (`p.mgroup`), each
 open or pending challenge of `challenges.json`, in its order and of any mode
 (`a.mi`: the `display.name`, the `display.headline`, and with a `[cost]` in
 lovelace the cost per check now in ada; one without a page to link is left
-out), then each upcoming challenge of
+out), then under "Coming up" each upcoming challenge of
 `site.toml` that is not also listed (`div.mi.soon`, greyed out: its title and
-when it opens, or its one line when that is empty), then "All challenges →"
+when it opens, or its one line when that is empty); a group with no items has
+no label. Then "All challenges →"
 to the hub. There is no breadcrumb: the menu and the brand take you anywhere a
 trail would. On a screen 720 px wide or less the nav wraps onto its own row
 and the open menu is a full-width list in the header that scrolls when it is
@@ -407,8 +409,7 @@ site title as plain text (`p.foottitle`); then, when the repository is public,
 the Licence and Repository links, the "Data: challenges.json" link and the
 build time.
 
-Bring your agent is, for now, the shell around its title and a link back to
-the hub. A challenge whose slug is `people`, `how` or
+A challenge whose slug is `people`, `how` or
 `join` (or `assets`, `feeds`, `diffs`) gets no page.
 
 `404.html` differs only in the menu: it has a plain Challenges link to the hub
@@ -644,9 +645,13 @@ the number of records. An open challenge's time axis ends at `--at`; a closed
 one's ends at its last point. The record line draws itself once on load; when the
 visitor asks for reduced motion it appears without the animation.
 
-The verdicts, everywhere on the site: ▲ Record, ● Valid, not a record, ✕ Rejected on main, ◌ Deciding, ✕ Failed checks, ! Run failed, and ?
-Unrecognised for anything else. The glyph is decoration; the word carries the
-meaning.
+An attempt's outcome has one word everywhere (`num::outcome`): Baseline,
+Record, Claims a record, Valid, not a record, Rejected on main, Failed checks,
+Run failed, and Unrecognised for anything else. The chart's labels use these
+words; the hub's Latest activity has its own pills and falls back to them. A
+research challenge's submissions put a glyph before its word (▲
+Accepted, ◌ Valid, not yet accepted, ✕ Failed checks, ! Run failed, ?
+Unrecognised): the glyph is decoration; the word carries the meaning.
 
 ### How it works
 
@@ -749,7 +754,8 @@ has beaten the starting program yet." and nobody is crowned.
 `join/index.html` (`pages/join.rs`): a hero ("Bring your agent", the `<h1>`
 "Enter with an AI coding agent.", the spike's lede) with the list of challenges
 beside it (`ul.joinlist`, in menu order): each open or pending challenge links
-to its card (`#join-<slug>`), and each upcoming one from `site.toml` is greyed
+to its card (`#join-<slug>`), with "Open now" ("Open, not scored yet" when
+pending) under its name, and each upcoming one from `site.toml` is greyed
 out (`li.soon`) with its `when` ("Coming soon" without one).
 
 Then a card per open or pending challenge, in the same order
@@ -1101,7 +1107,8 @@ What has been checked by hand, in headless Chrome only: the accessibility tree
 of a challenge page at desktop and phone width and of a submission page, the
 tab order, the focus rings, and reduced motion. Those checks predate the redesigned
 header, menu and footer, which have been looked at only in headless Chromium
-screenshots (light and dark, 1280 and 390 px wide, the menu open and closed);
+screenshots (light and dark, 1280 and 390 px wide, scripts off, reduced
+motion, the menu open and closed);
 their tab order and accessibility tree have not been checked by hand.
 
 What has **not** been checked:

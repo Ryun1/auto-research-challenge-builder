@@ -167,14 +167,21 @@ the score; fresh signatures every time; from entry to crown with an ASCII flow
 the refusal branches); shown but not scored.
 
 Group 2, *Why it's safe*: can a wrong answer win? (with the test-group table
-from `context.toml`); can an entry attack the scoring system? (cb-authored, true
-for every patch-mode repository); is the judge the real node?
+from `context.toml`); can an entry attack the scoring system? (cb-authored, one
+text per mode, saying only what `docs/pipeline.md` says: the gate reads the PR
+as stored files and runs nothing from it; the patched files go to the judge,
+which comes from `main`, as data; the program is verified and scored as an
+unprivileged user with no network, in a copy it cannot write, with the
+workflow's tokens removed; a patch is checked again against `main` before it
+lands); is the judge the real node?
 (challenge-supplied); can I use a record in production? (from `cautions`);
 found a problem? (security policy link when `public_repo`).
 
 Pipeline statements are cb's own fixed text, as "How it is judged" is today:
 the claim, landing, two runs, the 1% step from `min_improvement_bips`, and
-"nothing from your PR is executed". Challenge-specific text comes from
+how the pipeline keeps an entry away from the judge and the repository. That
+text does not say "nothing from your PR is executed": the entry's program is
+run, to be verified and scored, in the sandbox described above. Challenge-specific text comes from
 `context.toml`. With several open challenges, each challenge's specific
 subsections appear under its name.
 
