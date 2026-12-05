@@ -60,10 +60,10 @@
 /* Base */
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.vh { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
   margin: 0; background: var(--paper); color: var(--ink);
-.vh { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   font: 400 var(--t0)/1.55 var(--sans); font-stretch: 100%;
 }
 h1, h2, h3 { font-weight: 650; line-height: 1.2; margin: 0; text-wrap: balance; }

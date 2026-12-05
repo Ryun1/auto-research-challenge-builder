@@ -1168,8 +1168,6 @@ mod tests {
         // The system-dark block holds the same values as the explicit dark one.
         let sys = css_vars(STYLE, ":root:not([data-theme=light]) {");
         assert_eq!(sys, css_vars(STYLE, ":root[data-theme=dark] {"));
-        // The accents accent.css sets by default are the style sheet's.
-        let (l, d) = config::DEFAULT_ACCENT;
         // The backgrounds site.toml's accents are checked against are the style sheet's.
         for (scheme, paper, surface) in [
             (":root {", config::PAPER_LIGHT, config::SURFACE_LIGHT),
@@ -1183,6 +1181,8 @@ mod tests {
             assert!(vars["--paper"].eq_ignore_ascii_case(paper), "{scheme}");
             assert!(vars["--surface"].eq_ignore_ascii_case(surface), "{scheme}");
         }
+        // The accents accent.css sets by default are the style sheet's.
+        let (l, d) = config::DEFAULT_ACCENT;
         assert!(css_vars(STYLE, ":root {")["--accent"].eq_ignore_ascii_case(l));
         assert!(sys["--accent"].eq_ignore_ascii_case(d));
     }
@@ -2202,7 +2202,6 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&out);
     }
-}
 
     #[test]
     fn every_page_meets_the_structure_rules() {
@@ -2327,3 +2326,4 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&out);
     }
+}
