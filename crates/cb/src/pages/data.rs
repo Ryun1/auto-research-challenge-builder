@@ -478,9 +478,25 @@ pub(crate) fn cost_of(c: &Value) -> Option<(f64, f64)> {
     Some((positive(&cost["now"])?, positive(&cost["was"])?))
 }
 
-/// Lovelace as ada, to three decimals: `184714.0` is `0.185 ₳`.
+/// [`cost_of`] for a `[cost]` in lovelace, the only unit the site shows in ada.
+pub(crate) fn ada_cost(c: &Value) -> Option<(f64, f64)> {
+    cost_of(c).filter(|_| c["cost"]["unit"] == "lovelace")
+}
+
+/// Lovelace as ada, to three decimals (`184714.0` is `0.185 ₳`); below half a thousandth of
+/// an ada, to three significant figures (`123.0` is `0.000123 ₳`), and below one lovelace
+/// `< 0.000001 ₳`, so a cost above zero never reads `0.000 ₳`.
 pub(crate) fn ada(lovelace: f64) -> String {
-    format!("{:.3} ₳", lovelace / 1e6)
+    let v = lovelace / 1e6;
+    if v >= 0.0005 || v.is_nan() || v <= 0.0 {
+        format!("{v:.3} ₳")
+    } else if lovelace < 1.0 {
+        "< 0.000001 ₳".into()
+    } else {
+        // 3 significant figures: v is in [1e-6, 5e-4), so 6 to 8 decimals.
+        let d = (2 - v.log10().floor() as i32).clamp(3, 8) as usize;
+        format!("{v:.d$} ₳")
+    }
 }
 
 #[cfg(test)]
@@ -1223,6 +1239,18 @@ mod tests {
         assert_eq!(ada(184714.0), "0.185 ₳");
         assert_eq!(ada(643118.0), "0.643 ₳");
         assert_eq!(ada(now), "0.185 ₳");
+        // Small costs keep three significant figures, never `0.000 ₳`.
+        assert_eq!(ada(499.0), "0.000499 ₳");
+        assert_eq!(ada(500.0), "0.001 ₳");
+        assert_eq!(ada(123.0), "0.000123 ₳");
+        assert_eq!(ada(12.0), "0.0000120 ₳");
+        assert_eq!(ada(1.0), "0.00000100 ₳");
+        assert_eq!(ada(0.4), "< 0.000001 ₳");
+        // Only lovelace reads as ada.
+        let mut other = c.clone();
+        other["cost"]["unit"] = json!("cycles");
+        assert_eq!(ada_cost(&other), None);
+        assert_eq!(ada_cost(&c), cost_of(&c));
         // No [cost]: null, and no cost to show.
         assert_eq!(cost_of(&json!({"cost": null})), None);
         assert_eq!(cost_of(&json!({})), None);

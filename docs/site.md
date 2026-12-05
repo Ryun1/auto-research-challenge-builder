@@ -184,15 +184,15 @@ Lengths are counted in characters.
 | `[[upcoming]]` `slug` | Required: lower-case letters, digits and `-`, 3 to 63 characters, starting with a letter or digit. | |
 | `[[upcoming]]` `title` | Required; not blank; at most 120 characters. | |
 | `[[upcoming]]` `one_line` | Required; not blank; at most 200 characters. | |
-| `[[upcoming]]` `when` | Free text such as `After aiken-lms`; at most 80 characters. | empty: the hub says only `Not open yet.` |
+| `[[upcoming]]` `when` | Free text such as `After aiken-lms`; at most 80 characters. | empty: the hub's pill says `Not open yet` |
 | `[[upcoming]]` `link` | A `https://github.com/` URL of at most 200 characters with no whitespace, control or invisible character and none of `" < > \`. | no link |
 
 What each key does:
 
 - `title`: the brand in the header of every page, the end of every `<title>`
-  (`<page>: <title>`; the hub's is the title alone), the hub's heading and the
+  (`<page>: <title>`; the hub's is the title alone) and the
   heading of `agent.md`.
-- `intro`: the paragraph under the hub's heading, the
+- `intro`: the paragraph under the hub's headline, the
   `<meta name="description">` of every page that has no summary of its own (the
   hub, `404.html`, a challenge without a README summary), and the second
   paragraph of `agent.md`.
@@ -220,15 +220,17 @@ What each key does:
   sheet.
 - `setup`: commands a participant runs after forking and before `cb work`, one
   per line, in a patch-mode challenge's Enter commands (page and brief).
-- `headline`: the hub's headline, in place of the default.
+- `headline`: the hub's headline, in place of the default "Make Cardano
+  quantum-safe, one cheaper check at a time."
 - `wordmark`: the text art in the footer of every page, in place of the site
   title. It is shown as text, hidden from screen readers.
 - `join`: the repository's join script. With it, a patch-mode challenge's
   generated agent prompt and "By hand" commands run `<join> <slug>`; without
   it, they use the `setup` lines and `cb work`. `cb` does not check that the
   script exists.
-- `[[upcoming]]`: the hub's Upcoming section, each with "Not open yet." and
-  its `when`. The title is linked to `link` when it has one. An entry whose slug
+- `[[upcoming]]`: greyed rows at the end of the hub's challenges table, each
+  with its `when` (or "Not open yet") and a "Design ↗" link to `link` when it
+  has one; and the menu's greyed items. An entry whose slug
   is already a listed challenge is dropped, with
   `site.toml: upcoming <slug> is already listed` on stderr.
 
@@ -411,26 +413,44 @@ in its place. Its links (header and footer alike) are absolute, under
 
 ### The hub
 
-`index.html`: the title and intro, "How entering works", the open challenges
-(each with its record or baseline and the bar), the upcoming ones from
-`site.toml`, the closed ones, and the recent activity.
+`index.html`, in this order:
 
-With no record yet, a challenge's line says what the first record needs: "No
-record yet: the first record needs ≥ 1.0100, 1% past the baseline." (without
-the step when there is none; "No record yet." with no baseline either). The
-challenge page says the same under its bar, and its step row reads "1% past the
-baseline" until there is a record.
+1. **Hero.** `site.toml`'s `headline` (else "Make Cardano quantum-safe, one
+   cheaper check at a time."), its `intro`, and two buttons: "Bring your agent →"
+   (`join/index.html`) and "See the open challenge" (its page; "See the
+   challenges", to the table, when more than one is open or pending; none when
+   nothing is). Beside them the "pq" shield over a wire mesh, and a terminal
+   typing `cb score <slug>` for the first open challenge: its record's value,
+   and with a `[cost]` in lovelace the cost per check and how many times cheaper
+   that is than the baseline, with `♛` when someone holds the record; the
+   baseline's value and cost when no one does. The terminal is titled
+   `~/<repo name>` (`~` for a private repository) and holds only site text,
+   the slug and numbers `cb` formats, never a login. With no open challenge
+   there is no terminal.
+2. **Five steps**: "Pick a challenge", "Bring your agent", "Score it locally",
+   "Open a PR", "♛ Take the crown".
+3. **Challenges**: a table of every listed challenge in `challenges.json` order
+   (pill Open, Opening or Closed), then the upcoming ones greyed (`tr.soon`,
+   with their `when` and a "Design ↗" link). Columns: the challenge
+   (`display.name` linked to its page, `display.headline`, then `♛ <login>` when
+   someone holds the record, or "No one has beaten the starting program yet"
+   for an open challenge with only its baseline); the cost per check now in ada
+   and "was" the baseline's, for a `[cost]` in lovelace only (a cost in another
+   unit, or none, is a dash); how many times cheaper (`was ÷ now`, `1.00×` with
+   only a baseline); the number of people who entered; and a "View →" link. A
+   research challenge has no crown line. With nothing listed or upcoming: "No
+   challenges are open yet."
+4. **Latest activity**: the 15 newest attempts (who, what, challenge, score,
+   when), each with a pill: "♛ New record" (a decision on main that promoted
+   it), "Scored" (a valid pull request), "Landed" (valid on main, not a record),
+   "Refused" (failed checks); any other outcome reads its word ("Run failed").
+   "Everyone →" links to People. With none: "Quiet so far. Be the first."
+5. **New here?**: two plain sentences, then links to How it works and Bring
+   your agent.
 
-"How entering works" appears when a challenge is open or pending. It lists the
-patch-mode steps when any of them is in patch mode, else the in-place steps
-when any is in place. When the steps shown do not cover every open challenge
-(a research challenge, or an in-place one beside a patch-mode one), it adds
-"Each challenge page says how to enter it."; with no steps to show, that
-sentence is all it says. The steps say "with fresh seeds" only when every open
-challenge they describe salts its inputs (`judging.salted_inputs`); one with
-fixed inputs drops it. With `public_repo` false the first step is not
-"Fork the repository" but "Get access to the repository (it is private: entry
-is by invitation)".
+Costs in ada have three decimals (`0.185 ₳`), or three significant figures
+below half a thousandth of an ada (`0.000120 ₳`), so a cost above zero never
+reads `0.000 ₳`. The hub shows no bar to beat: the challenge page does.
 
 ### The challenge page
 
@@ -602,12 +622,16 @@ meaning.
   (an addition). The step is not capped: a step over 10000 bips gives the bar
   the pipeline would decide by (past zero, when minimising), and a bar that
   overflows is not shown.
+- With no record yet, the line under the bar says what the first record needs:
+  "No record yet: the first record needs ≥ 1.0100, 1% past the baseline."
+  (without the step when there is none), and the step row reads "1% past the
+  baseline" until there is a record.
 - A value printed beside the bar (the attempts table, the leaderboard) gets
   more decimals when the usual ones would put it on the other side of the bar
   than it is: a claim of 1.009996 under `≥ 1.0100` reads `1.009996`.
 - **Paired challenges.** When the newest decision on main carries a paired
   ratio on every run (the Promote workflow scores every promotion with
-  `--against-record`), the page, the hub and the brief add under the bar: "At
+  `--against-record`), the page and the brief add under the bar: "At
   the pull request a claim must reach this; on main both runs must measure at
   least 1.0100× the record on the same samples." (with the challenge's own
   step; `at most …` when lower is better). The page knows this only from the

@@ -1638,7 +1638,7 @@ mod tests {
         // Classes a page carries without a rule of their own: script hooks (a script finds
         // the element by them) and names that say what an element is where the look comes
         // from its other class or its element. Each must still be written and still unstyled.
-        const NAMES: [&str; 17] = [
+        const NAMES: [&str; 19] = [
             // enhance.js: the theme button, <html>, the open-PR list
             "theme",
             "js",
@@ -1656,6 +1656,8 @@ mod tests {
             "measured",
             "targets",
             "research-subs",
+            "challenges",
+            "activity",
             // a paragraph's role: p's own measure
             "enter-lead",
             "agent-lead",
@@ -1742,7 +1744,7 @@ mod tests {
     }
 
     /// Review B Important 2, end to end: a record at or below zero is beaten only past itself,
-    /// so the JSON, the page, the hub and the brief all say so strictly.
+    /// so the JSON, the page and the brief all say so strictly (the hub shows no bar).
     #[test]
     fn a_record_at_or_below_zero_is_a_strict_bar_everywhere() {
         let dir = crate::pipeline::tests::patch_repo_with_results();
@@ -1769,7 +1771,6 @@ mod tests {
             "{}",
             read("toy/index.html")
         );
-        assert!(read("index.html").contains(&want), "{}", read("index.html"));
         assert!(
             read("toy/agent.md").contains(&format!(" {op} ")),
             "{}",
@@ -1778,8 +1779,8 @@ mod tests {
         assert!(!read("toy/agent.md").contains("≥") && !read("toy/agent.md").contains("≤"));
     }
 
-    /// Review B Important 3: where promotions are paired against the record, the page, the hub
-    /// and the brief say the bar is the pull request's, and what decides on main.
+    /// Review B Important 3: where promotions are paired against the record, the page and the
+    /// brief say the bar is the pull request's, and what decides on main.
     #[test]
     fn a_paired_challenge_says_what_decides_on_main() {
         let (out, d) = crate::pages::layout::fixture_site("paired-note");
@@ -1795,7 +1796,6 @@ mod tests {
         );
         let read = |p: &str| std::fs::read_to_string(out.join(p)).unwrap();
         assert!(read("aiken-lms/index.html").contains(&note));
-        assert!(read("index.html").contains(&note));
         assert!(read("aiken-lms/agent.md").contains(&note));
         // No paired decision on main yet: no such sentence.
         let dir = crate::pipeline::tests::patch_repo_with_results();

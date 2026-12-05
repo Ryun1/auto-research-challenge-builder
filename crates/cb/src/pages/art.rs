@@ -10,10 +10,6 @@
 use super::html::{el, text, Html};
 
 /// How [`mesh`] draws its triangles.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pages draw the art from the next change on")
-)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Mode {
     /// Outlines, with a dot on about 1 in 7 inner vertices.
@@ -25,10 +21,6 @@ pub(crate) enum Mode {
 }
 
 /// FNV-1a, 64-bit: a hash that is the same on every Rust version and platform.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pages draw the art from the next change on")
-)]
 pub(crate) fn seed(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
@@ -222,10 +214,6 @@ fn facets(
 
 /// A `w` × `h` SVG of class `class` (`viewBox="0 0 w h"`, covering its box: `xMidYMid
 /// slice`) holding a mesh of `cols` × `rows` cells, each two triangles. See [`Mode`].
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pages draw the art from the next change on")
-)]
 pub(crate) fn mesh(
     w: u32,
     h: u32,
@@ -300,10 +288,6 @@ fn in_shield(x: f64, y: f64) -> bool {
 /// The "pq" shield: a 5 × 6 fill mesh, each facet clipped to [`shield_outline`] here, in
 /// place of a `clipPath`, which is not allowed (a polygon of at least 3 vertices, more where
 /// it meets the curves), then the rim (`path.rim`) and the text (`text.shieldtext`).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pages draw the art from the next change on")
-)]
 pub(crate) fn shield(seed: u64) -> Html {
     let mut body = facets((230, 258, 5, 6), seed, Mode::Fill, Some(&shield_outline()));
     body.push(el(
@@ -342,10 +326,6 @@ pub(crate) fn shield(seed: u64) -> Html {
 ///
 /// `title` and the lines are site-authored text, escaped with `text`: participant text (a
 /// login, a summary) must go through `untrusted` first and is not for this window as it is.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pages draw the art from the next change on")
-)]
 pub(crate) fn term(title: &str, lines: &[(&'static str, String)], typed: bool) -> Html {
     assert!(
         !typed || lines.len() <= 8,

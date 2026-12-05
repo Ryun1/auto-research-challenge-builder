@@ -1,57 +1,59 @@
-//! The hub (`index.html`): the site's title and intro, how entering works, then the open,
-//! upcoming and closed challenges and the recent activity.
+//! The hub (`index.html`): a hero (the site's headline and intro, two buttons, the shield
+//! and a terminal typing a sample `cb score`), the five steps of entering, every challenge
+//! with its cost per check, the latest activity, and a "New here?" card.
 //!
-//! Every string from `challenges.json` is data: titles, one-liners and "when" go in through
+//! Every string from `challenges.json` is data: names, headlines and "when" go in through
 //! `untrusted_plain`, logins and ids through `untrusted`, links only through `Href`. No class
-//! or id is derived from data.
+//! or id is derived from data. The terminal holds site-authored text and numbers only: a
+//! slug (`[a-z0-9-]`) and values `cb` formats, never a login.
 
 use serde_json::Value;
 
+use super::art;
 use super::config::SiteConfig;
+use super::data::{ada, ada_cost};
 use super::html::{
-    a, caption, el, stack_cell, stack_col, stack_row, stack_table, text, untrusted,
+    a, a_attrs, caption, el, stack_cell, stack_col, stack_row, stack_table, text, untrusted,
     untrusted_plain, Href, Html,
 };
 use super::num;
 
-/// Patch mode: how an entry goes from a fork to a record.
-const PATCH_STEPS: [&str; 7] = [
-    "Fork the repository",
-    "Run cb work <slug>",
-    "Edit the copy in work/<slug>/",
-    "Run cb patch to write your patch file",
-    "Open a pull request that adds only that file",
-    "CI scores it and comments; a patch that verifies is landed on main",
-    "Two runs on main with fresh seeds decide whether it is the record",
+/// The hub's headline when `site.toml` sets none.
+const HEADLINE: &str = "Make Cardano quantum-safe, one cheaper check at a time.";
+
+/// The five steps of entering: (title, line).
+const STEPS: [(&str, &str); 5] = [
+    (
+        "Pick a challenge",
+        "Each one says in plain words what it is and why it matters.",
+    ),
+    (
+        "Bring your agent",
+        "Copy its prompt into Claude Code, Codex or any coding agent, or work by hand.",
+    ),
+    (
+        "Score it locally",
+        "Run the real judge on your machine before you send anything.",
+    ),
+    (
+        "Open a PR",
+        "CI scores it again, in public, on fresh inputs.",
+    ),
+    (
+        "♛ Take the crown",
+        "Beat the record by its margin on fresh runs on main and it's yours.",
+    ),
 ];
 
-/// In-place mode (the pipeline in `docs/pipeline.md`).
-const INPLACE_STEPS: [&str; 4] = [
-    "Fork the repository and change the challenge's editable files",
-    "Open a pull request; CI scores it and comments",
-    "A maintainer merges it",
-    "Two runs on main with fresh seeds decide whether it is the record; a change that is not is reverted",
-];
+/// What the hub says of an open challenge that only has its baseline.
+const NO_ONE_YET: &str = "No one has beaten the starting program yet";
 
 fn str_of(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 
-/// The challenge's one line: `context.one_line`, else its README summary; None when blank.
-fn one_line(c: &Value) -> Option<&str> {
-    [&c["context"]["one_line"], &c["summary"]]
-        .into_iter()
-        .filter_map(Value::as_str)
-        .find(|s| !s.trim().is_empty())
-}
-
-/// `<span class="out out-<class>"><span aria-hidden="true">glyph</span> word</span>` for an
-/// attempt's stage and status (`num::outcome`).
-pub(crate) fn outcome_badge(stage: &str, status: &str) -> Html {
-    badge(num::outcome(stage, status))
-}
-
-/// The badge of one `(glyph, word, class)`.
+/// `<span class="out out-<class>"><span aria-hidden="true">glyph</span> word</span>` for one
+/// `(glyph, word, class)` of `num::outcome`.
 pub(crate) fn badge((glyph, word, class): (&str, &str, &str)) -> Html {
     let mut body = el("span", &[("aria-hidden", "true")], text(glyph));
     body.push(text(" "));
@@ -69,44 +71,20 @@ pub(crate) fn time_html(at: &str) -> Html {
     }
 }
 
-/// `1 attempt` / `9 attempts`, `1 person` / `7 people`.
-fn counted(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
+/// `3.48×` (one decimal from 10× up).
+fn times(v: f64) -> String {
+    format!("{v:.*}×", if v >= 10.0 { 1 } else { 2 })
 }
 
-/// The newest of `times`, compared in UTC; a time that does not parse counts only when none does.
-fn newest<'a>(times: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let times: Vec<&str> = times.filter(|t| !t.trim().is_empty()).collect();
-    times
-        .iter()
-        .filter_map(|t| Some((num::utc_iso(t)?, *t)))
-        .max()
-        .map(|(_, t)| t)
-        .or_else(|| times.first().copied())
-}
-
-/// `<n> attempts by <m> people` and the newest time, for a challenge's attempts. An attempt is
-/// a `pr`-stage entry (promotion entries are decisions on one); people are the distinct
-/// authors of every entry but the baseline. A research challenge's count is
-/// its feed's `attempts.total` (else its submissions); its people are its submissions' authors.
-fn attempt_counts(c: &Value) -> (usize, usize, Option<&str>) {
-    let rows: Vec<&Value> = match (c["attempts"].as_array(), c["submissions"].as_array()) {
-        (Some(a), _) => a.iter().collect(),
-        (None, Some(s)) => s.iter().collect(),
-        _ => Vec::new(),
-    };
+/// The distinct people with an entry on challenge `c` (every author but the baseline's): its
+/// attempts, or for a research challenge its submissions.
+fn people(c: &Value) -> usize {
+    let rows: &[Value] = c["attempts"]
+        .as_array()
+        .or_else(|| c["submissions"].as_array())
+        .map_or(&[], Vec::as_slice);
     let base =
         |r: &Value| r["stage"] == "baseline" || r["status"] == "baseline" || r["baseline"] == true;
-    let research = c["attempts"].as_array().is_none();
-    let n = if research {
-        // Its feed's attempt count, which includes attempts that never became a submission.
-        c["attempts"]["total"]
-            .as_u64()
-            .and_then(|t| usize::try_from(t).ok())
-            .unwrap_or_else(|| rows.iter().filter(|r| !base(r)).count())
-    } else {
-        rows.iter().filter(|r| r["stage"] == "pr").count()
-    };
     let mut people: Vec<&str> = rows
         .iter()
         .filter(|r| !base(r))
@@ -115,242 +93,274 @@ fn attempt_counts(c: &Value) -> (usize, usize, Option<&str>) {
         .collect();
     people.sort_unstable();
     people.dedup();
-    let last = newest(rows.iter().filter_map(|r| r["at"].as_str()));
-    (n, people.len(), last)
+    people.len()
 }
 
-/// A labelled line: `<p class="…"><span class="label">Label</span> body</p>`.
-fn line(class: &'static str, label: &str, body: Html) -> Html {
-    let mut p = el("span", &[("class", "label")], text(label));
-    p.push(text(" "));
-    p.push(body);
-    el("p", &[("class", class)], p)
+/// Whether `c` has a record beyond its baseline: a finite record value that is not the
+/// baseline.
+fn has_record(c: &Value) -> bool {
+    c["record"]["value"].as_f64().is_some_and(f64::is_finite) && !num::record_is_baseline(c)
 }
 
-/// The challenge's title as a heading, linked to its page when it has one.
-fn title_heading(c: &Value) -> Html {
-    let href = c["page"].as_str().and_then(|p| Href::internal(p, 0));
+/// The login holding `c`'s record, when it has one ([`has_record`]) with a holder.
+fn holder(c: &Value) -> Option<&str> {
+    has_record(c).then_some(())?;
+    c["record"]["by"].as_str().filter(|b| !b.trim().is_empty())
+}
+
+/// The value the terminal scores: the record's, else the baseline's.
+fn standing(c: &Value) -> Option<f64> {
+    let finite = |v: &Value| v.as_f64().filter(|v| v.is_finite());
+    finite(&c["record"]["value"]).or_else(|| finite(&c["baseline"]["value"]))
+}
+
+/// The challenge's name: `display.name`, else its slug.
+fn name_of(c: &Value) -> &str {
+    Some(str_of(&c["display"]["name"]))
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| str_of(&c["slug"]))
+}
+
+/// The terminal: `cb score <slug>` on the first open challenge, with its record's value and
+/// cost (the baseline's when no one holds a record), in a window titled `~/<repo name>`
+/// (`~` for a private repository). Site text and numbers only.
+fn hero_term(c: &Value, cfg: &SiteConfig) -> Html {
+    // A private repository is never named.
+    let dir = cfg
+        .repo
+        .as_deref()
+        .filter(|_| cfg.public_repo)
+        .and_then(|r| r.split_once('/'))
+        .map_or_else(|| "~".to_string(), |(_, name)| format!("~/{name}"));
+    let mut lines: Vec<(&'static str, String)> = vec![
+        ("", format!("$ cb score {}", str_of(&c["slug"]))),
+        ("ok", "✓ verify   every check passes".into()),
+    ];
+    if let Some(v) = standing(c) {
+        lines.push((
+            "ok",
+            format!("✓ score    {}", num::minus(&num::value_text(c, Some(v)))),
+        ));
+    }
+    if let Some((now, was)) = ada_cost(c) {
+        lines.push(("", format!("  cost     {} per check", ada(now))));
+        let crown = if holder(c).is_some() { "  ♛" } else { "" };
+        lines.push((
+            "acc",
+            format!("  ratio    {} cheaper{crown}", times(was / now)),
+        ));
+    }
+    art::term(&dir, &lines, true)
+}
+
+/// The hero: the headline, the intro and two buttons; the shield over a wire mesh and the
+/// terminal (when a challenge is open).
+fn hero(open: &[&Value], cfg: &SiteConfig) -> Html {
+    let headline = cfg
+        .headline
+        .as_deref()
+        .filter(|h| !h.trim().is_empty())
+        .unwrap_or(HEADLINE);
+    let mut copy = el("h1", &[], untrusted_plain(headline));
+    if !cfg.intro.trim().is_empty() {
+        copy.push(el("p", &[("class", "intro")], untrusted_plain(&cfg.intro)));
+    }
+    let mut buttons = a_attrs(
+        Href::internal("join/index.html", 0).as_ref(),
+        &[("class", "button")],
+        text("Bring your agent →"),
+    );
+    let see = match open {
+        [] => None,
+        [one] => one["page"]
+            .as_str()
+            .and_then(|p| Href::internal(p, 0))
+            .map(|h| (h, "See the open challenge")),
+        _ => Some((Href::fragment("challenges"), "See the challenges")),
+    };
+    if let Some((href, label)) = see {
+        buttons.push(a_attrs(
+            Some(&href),
+            &[("class", "button outline")],
+            text(label),
+        ));
+    }
+    copy.push(el("p", &[("class", "buttons")], buttons));
+    let mut art = art::mesh(800, 520, 12, 8, art::seed("hub"), art::Mode::Wire, "bgmesh");
+    art.push(art::shield(art::seed("hub shield")));
+    if let Some(c) = open.iter().find(|c| c["state"] == "open") {
+        art.push(hero_term(c, cfg));
+    }
     el(
-        "h3",
-        &[],
-        a(href.as_ref(), untrusted_plain(super::title_of(c))),
+        "section",
+        &[("class", "hero")],
+        Html::concat([el("div", &[], copy), el("div", &[("class", "art")], art)]),
     )
 }
 
-/// The record line, and the bar while the challenge is open:
-/// - a held record: `Record` (`Final record` when closed), the value, `held by <login>`;
-/// - only a baseline (`num::record_is_baseline`): `Baseline`, the value, and
-///   `No record yet: the baseline is the bar.` (closed: `No record was set.`), never a holder;
-/// - neither: `No record yet.` (closed: `Closed without a result.`);
-/// - a research challenge, which has no single record: a note saying so.
-fn record_lines(c: &Value, closed: bool) -> Html {
-    let mut out = Html::default();
-    if c["type"] == "research" {
-        out.push(el(
-            "p",
-            &[("class", "rec")],
-            text("No single record: submissions are mapped on several axes."),
-        ));
-        return out;
-    }
-    let finite = |v: &Value| v.as_f64().filter(|v| v.is_finite());
-    let rec = &c["record"];
-    let value_html = |v: f64| {
-        el(
-            "strong",
-            &[("class", "rec-value")],
-            text(&num::minus(&num::value_text(c, Some(v)))),
-        )
-    };
-    let baseline_value = if num::record_is_baseline(c) {
-        Some(finite(&rec["value"]).or_else(|| finite(&c["baseline"]["value"])))
-    } else {
-        None
-    };
-    match (baseline_value, finite(&rec["value"])) {
-        (Some(Some(v)), _) => {
-            let mut body = value_html(v);
-            body.push(text(" "));
-            body.push(el(
+/// The five steps, numbered `01`…`05`, the last in the crown's colour.
+fn strip() -> Html {
+    let items = STEPS.iter().enumerate().map(|(i, (title, line))| {
+        let body = Html::concat([
+            el(
                 "span",
-                &[("class", "note")],
-                text(&if closed {
-                    "No record was set.".to_string()
-                } else {
-                    num::no_record_note(c)
-                }),
-            ));
-            out.push(line("rec", "Baseline", body));
+                &[("class", "n"), ("aria-hidden", "true")],
+                text(&format!("{:02}", i + 1)),
+            ),
+            el("b", &[], text(title)),
+            el("span", &[], text(line)),
+        ]);
+        if i + 1 == STEPS.len() {
+            el("li", &[("class", "last")], body)
+        } else {
+            el("li", &[], body)
         }
-        (None, Some(v)) => {
-            let mut body = value_html(v);
-            if let Some(by) = rec["by"].as_str().filter(|b| !b.trim().is_empty()) {
-                body.push(text(" held by "));
-                body.push(untrusted(by));
-            }
-            let label = if closed { "Final record" } else { "Record" };
-            out.push(line("rec", label, body));
-        }
-        _ => {
-            let none = if closed {
-                "Closed without a result."
-            } else {
-                "No record yet."
-            };
-            out.push(el("p", &[("class", "rec")], text(none)));
-        }
-    }
-    if !closed {
-        if let Some(t) = num::target_text(c) {
-            out.push(line(
-                "bar",
-                "Next record needs",
-                el("strong", &[("class", "bar-value")], text(&num::minus(&t))),
-            ));
-        }
-        if let Some(note) = num::paired_bar_note(c) {
-            out.push(el("p", &[("class", "bar-note")], text(&note)));
-        }
-    }
-    out
+    });
+    el(
+        "ol",
+        &[("class", "strip"), ("aria-label", "How to enter")],
+        Html::concat(items),
+    )
 }
 
-/// `9 attempts by 7 people · last activity <time>`, or `No attempts yet` (then the time of the
-/// baseline, when there is one).
-fn activity_line(c: &Value) -> Html {
-    let (n, people, last) = attempt_counts(c);
-    let mut body = if n == 0 {
-        text("No attempts yet")
-    } else {
-        text(&format!(
-            "{} by {}",
-            counted(n, "attempt", "attempts"),
-            counted(people, "person", "people")
-        ))
-    };
-    if let Some(at) = last {
-        body.push(text(" · last activity "));
-        body.push(time_html(at));
-    }
-    el("p", &[("class", "meta")], body)
+/// `<span class="mini">…</span>`: a cell's second line.
+fn mini(body: Html) -> Html {
+    el("span", &[("class", "mini")], body)
 }
 
-/// One open, pending or closed challenge.
+/// `<span class="pill …">word</span>`.
+fn pill(class: &'static str, body: Html) -> Html {
+    el("span", &[("class", class)], body)
+}
+
+const COLS: [&str; 5] = ["Challenge", "Cost per check", "Cheaper", "People", "Page"];
+
+/// One challenge's row: its name (linked) and state, its headline, and who holds the crown
+/// (or that no one does yet); the cost now and what it was; how many times cheaper; people.
 fn challenge_row(c: &Value) -> Html {
     let state = str_of(&c["state"]);
-    let mut body = title_heading(c);
-    if let Some(l) = one_line(c) {
-        body.push(el("p", &[("class", "one")], untrusted_plain(l)));
+    let href = c["page"].as_str().and_then(|p| Href::internal(p, 0));
+    let mut who = a_attrs(
+        href.as_ref(),
+        &[("class", "name")],
+        untrusted_plain(name_of(c)),
+    );
+    who.push(text(" "));
+    who.push(match state {
+        "open" => pill("pill open", text("Open")),
+        "pending" => pill("pill", text("Opening")),
+        _ => pill("pill", text("Closed")),
+    });
+    if let Some(h) = c["display"]["headline"]
+        .as_str()
+        .filter(|h| !h.trim().is_empty())
+    {
+        who.push(mini(untrusted_plain(h)));
     }
-    if state == "pending" {
-        body.push(el(
-            "p",
-            &[("class", "rec")],
-            text("Opening: the baseline run on main sets the bar."),
-        ));
-    } else {
-        body.push(record_lines(c, state == "closed"));
+    if c["type"] != "research" {
+        if let Some(by) = holder(c) {
+            let mut crown = text("♛ ");
+            crown.push(untrusted(by));
+            who.push(el("span", &[("class", "crown")], crown));
+        } else if state == "open" && !has_record(c) {
+            who.push(mini(text(NO_ONE_YET)));
+        }
     }
-    body.push(activity_line(c));
-    el("article", &[("class", "ch")], body)
+    let cost = ada_cost(c);
+    let (cost_cell, cheaper) = match cost {
+        Some((now, was)) => {
+            let mut cell = el("span", &[("class", "now")], text(&ada(now)));
+            cell.push(mini(text(&format!("was {}", ada(was)))));
+            (cell, text(&times(was / now)))
+        }
+        None => (text("–"), text("–")),
+    };
+    // One block each, so a phone's stacked cell keeps its lines together.
+    let cells = [
+        el("div", &[], who),
+        el("div", &[], cost_cell),
+        cheaper,
+        text(&people(c).to_string()),
+        a(href.as_ref(), text("View →")),
+    ];
+    stack_row(&[], row_cells(cells))
 }
 
-/// One upcoming challenge from `site.toml`.
+/// One upcoming challenge from `site.toml`, greyed: its title, when it opens, its one line,
+/// and a link to its design.
 fn upcoming_row(u: &Value) -> Html {
     let href = u["link"].as_str().and_then(Href::github);
     let title = Some(str_of(&u["title"]))
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| str_of(&u["slug"]));
-    let mut body = el("h3", &[], a(href.as_ref(), untrusted_plain(title)));
+    let mut who = el("span", &[("class", "name")], untrusted_plain(title));
+    who.push(text(" "));
+    let when = Some(str_of(&u["when"]))
+        .filter(|w| !w.trim().is_empty())
+        .map_or_else(|| text("Not open yet"), untrusted_plain);
+    who.push(pill("pill", when));
     if let Some(l) = u["one_line"].as_str().filter(|l| !l.trim().is_empty()) {
-        body.push(el("p", &[("class", "one")], untrusted_plain(l)));
+        who.push(mini(untrusted_plain(l)));
     }
-    let mut when = text("Not open yet.");
-    if let Some(w) = u["when"].as_str().filter(|w| !w.trim().is_empty()) {
-        when.push(text(" "));
-        when.push(untrusted_plain(w));
-    }
-    body.push(el("p", &[("class", "when")], when));
-    el("article", &[("class", "ch upcoming")], body)
-}
-
-/// A section with its id and `<h2>`.
-fn section(id: &'static str, heading: &str, body: Html) -> Html {
-    let mut s = el("h2", &[], text(heading));
-    s.push(body);
-    el("section", &[("id", id)], s)
-}
-
-/// How entering works, for the open and pending challenges: the patch steps if any is in
-/// patch mode, else the in-place steps if any is in place; then, if some open challenge enters
-/// another way (a research challenge, or in-place beside patch), the sentence
-/// `Each challenge page says how to enter it.` (which is all there is when none has steps).
-/// With a private repository (`public_repo` false) the first step says so instead of
-/// "Fork the repository".
-fn how(open: &[&Value], public_repo: bool) -> Html {
-    let patch = |c: &&Value| c["submission_mode"] == "patch";
-    let inplace = |c: &&Value| c["submission_mode"] == "inplace" && c["type"] != "research";
-    // The steps shown, and whether they describe every open challenge.
-    let (steps, all): (&[&str], bool) = if open.iter().any(patch) {
-        (&PATCH_STEPS, open.iter().all(patch))
-    } else if open.iter().any(inplace) {
-        (&INPLACE_STEPS, open.iter().all(inplace))
-    } else {
-        (&[], false)
+    let design = match &href {
+        Some(h) => a(Some(h), text("Design ↗")),
+        None => text("–"),
     };
-    // "with fresh seeds" only when every open challenge it describes salts its inputs (the
-    // challenge page's rule).
-    let fixed = open
-        .iter()
-        .filter(|c| {
-            if steps == PATCH_STEPS {
-                patch(c)
-            } else {
-                inplace(c)
-            }
-        })
-        .any(|c| c["judging"]["salted_inputs"] == false);
-    let mut body = Html::default();
-    if !steps.is_empty() {
-        let items = steps.iter().map(|s| {
-            let s = match s.strip_prefix("Fork the repository") {
-                Some(rest) if !public_repo => {
-                    let rest = rest.strip_prefix(" and").unwrap_or(rest);
-                    format!(
-                        "Get access to the repository (it is private: entry is by invitation){}",
-                        if rest.is_empty() {
-                            String::new()
-                        } else {
-                            format!(", then{rest} on a branch")
-                        }
-                    )
-                }
-                _ => s.to_string(),
-            };
-            let s = if fixed {
-                s.replace(" with fresh seeds", "")
-            } else {
-                s.to_string()
-            };
-            el("li", &[], text(&s))
-        });
-        body.push(el("ol", &[("class", "steps")], Html::concat(items)));
-    }
-    if !all {
-        body.push(el(
-            "p",
-            &[("class", "how-note")],
-            text("Each challenge page says how to enter it."),
-        ));
-    }
-    section("how", "How entering works", body)
+    let cells = [el("div", &[], who), text("–"), text("–"), text("–"), design];
+    stack_row(&[("class", "soon")], row_cells(cells))
 }
 
-/// The recent-activity table; empty when there is none.
+/// The cells of a challenges row, each labelled with its column.
+fn row_cells(cells: [Html; 5]) -> Html {
+    Html::concat(
+        cells
+            .into_iter()
+            .zip(COLS)
+            .enumerate()
+            .map(|(i, (h, l))| stack_cell(l, if (1..4).contains(&i) { "num" } else { "" }, h)),
+    )
+}
+
+/// The challenges table: listed challenges in `challenges.json` order, then upcoming ones.
+fn challenges_table(challenges: &[Value], upcoming: &[Value]) -> Html {
+    let head = COLS.iter().map(|h| {
+        if *h == "Page" {
+            stack_col(el("span", &[("class", "vh")], text(h)))
+        } else {
+            stack_col(text(h))
+        }
+    });
+    let rows = challenges
+        .iter()
+        .map(challenge_row)
+        .chain(upcoming.iter().map(upcoming_row));
+    stack_table(
+        "challenges",
+        caption(text("Every challenge"), false),
+        Html::concat(head),
+        Html::concat(rows),
+    )
+}
+
+/// An activity row's pill: `♛ New record` for a promotion that was promoted, `Scored` for a
+/// valid pull request, `Landed` for a valid entry on main that is not a record, `Refused` for
+/// one that failed; anything else reads its outcome's word.
+fn activity_pill(r: &Value) -> Html {
+    let (stage, status) = (str_of(&r["stage"]), str_of(&r["status"]));
+    match (stage, status) {
+        ("promotion", "promoted") => pill("pill rec", text("♛ New record")),
+        (_, "rejected") => pill("pill rej", text("Refused")),
+        ("pr", "valid_claim_better" | "valid_not_promoted") => pill("pill claim", text("Scored")),
+        ("promotion", "valid_not_promoted") => pill("pill", text("Landed")),
+        _ => pill("pill", text(num::outcome(stage, status).1)),
+    }
+}
+
+/// The latest activity, newest first, at most `ACTIVITY` rows.
 fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
-    const HEAD: [&str; 6] = ["When", "Challenge", "Who", "Submission", "Outcome", "Value"];
+    const HEAD: [&str; 5] = ["Who", "What", "Challenge", "Score", "When"];
     let head = HEAD.iter().map(|h| stack_col(text(h)));
-    let body = rows.iter().map(|r| {
+    let body = rows.iter().take(super::ACTIVITY).map(|r| {
         let slug = str_of(&r["slug"]);
         let c = challenges
             .iter()
@@ -360,35 +370,22 @@ fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
             untrusted(slug)
         } else {
             let href = c["page"].as_str().and_then(|p| Href::internal(p, 0));
-            a(href.as_ref(), untrusted_plain(super::title_of(c)))
+            a(href.as_ref(), untrusted_plain(name_of(c)))
         };
         let who = match r["by"].as_str().filter(|b| !b.trim().is_empty()) {
-            Some(b) => untrusted(b),
+            Some(b) => el("b", &[], untrusted(b)),
             None => text("–"),
         };
-        // A patch id as it is; in place, the commit by its first 7 digits.
-        let label = r["submission"].as_str().or_else(|| {
-            r["commit"]
-                .as_str()
-                .filter(|c| super::data::is_commit(c))
-                .map(|c| &c[..7])
-        });
-        let submission = match label {
-            Some(l) => untrusted(l),
+        let value = match r["value"].as_f64().filter(|v| v.is_finite()) {
+            Some(v) => text(&num::minus(&num::value_text(c, Some(v)))),
             None => text("–"),
         };
         let cells = [
-            time_html(str_of(&r["at"])),
-            challenge,
             who,
-            submission,
-            // `former_record`: `data::activity` asked `num::holds_record`, as every page does.
-            if r["former_record"] == true {
-                badge(num::FORMER_RECORD)
-            } else {
-                outcome_badge(str_of(&r["stage"]), str_of(&r["status"]))
-            },
-            text(&num::minus(&num::value_text(c, r["value"].as_f64()))),
+            activity_pill(r),
+            challenge,
+            value,
+            time_html(str_of(&r["at"])),
         ];
         stack_row(
             &[],
@@ -396,15 +393,53 @@ fn activity_table(rows: &[Value], challenges: &[Value]) -> Html {
                 cells
                     .into_iter()
                     .zip(HEAD)
-                    .map(|(h, l)| stack_cell(l, "", h)),
+                    .enumerate()
+                    .map(|(i, (h, l))| stack_cell(l, if i == 3 { "num" } else { "" }, h)),
             ),
         )
     });
     stack_table(
         "activity",
-        caption(text("Recent activity, newest first"), false),
+        caption(text("Latest activity, newest first"), false),
         Html::concat(head),
         Html::concat(body),
+    )
+}
+
+/// A section with its id and `<h2>`, then a link on the heading's right when given.
+fn section(id: &'static str, heading: &str, right: Option<Html>, body: Html) -> Html {
+    let mut head = el("h2", &[], text(heading));
+    if let Some(r) = right {
+        head.push(el("span", &[("class", "right")], r));
+    }
+    let mut s = el("div", &[("class", "head")], head);
+    s.push(body);
+    el("section", &[("id", id)], s)
+}
+
+/// The "New here?" card.
+fn new_here() -> Html {
+    let link = |path: &str, label: &str| a(Href::internal(path, 0).as_ref(), text(label));
+    let mut links = link("how/index.html", "How it works →");
+    links.push(text(" · "));
+    links.push(link("join/index.html", "How to bring your agent →"));
+    section(
+        "new",
+        "New here?",
+        None,
+        Html::concat([
+            el(
+                "p",
+                &[],
+                text("You don't need to be a cryptographer. Most entries come from someone working with an AI coding agent, which reads the rules and tests each idea for you."),
+            ),
+            el(
+                "p",
+                &[],
+                text("Each challenge explains what it is and why it matters in plain words, then gives you a prompt to copy."),
+            ),
+            el("p", &[], links),
+        ]),
     )
 }
 
@@ -417,48 +452,34 @@ pub(crate) fn hub(data: &Value, cfg: &SiteConfig) -> Html {
         .iter()
         .filter(|c| c["state"] == "open" || c["state"] == "pending")
         .collect();
-    let closed: Vec<&Value> = challenges
-        .iter()
-        .filter(|c| c["state"] == "closed")
-        .collect();
 
-    let mut main = el("h1", &[], untrusted_plain(&cfg.title));
-    if !cfg.intro.trim().is_empty() {
-        main.push(el("p", &[("class", "intro")], untrusted_plain(&cfg.intro)));
-    }
-    let none_open = el(
-        "p",
-        &[("class", "empty")],
-        text("No challenges are open yet."),
-    );
-    if open.is_empty() && closed.is_empty() && upcoming.is_empty() {
-        main.push(none_open);
-        return main;
-    }
-    if !open.is_empty() {
-        main.push(how(&open, cfg.public_repo));
-    }
-    let open_body = if open.is_empty() {
-        none_open
+    let mut main = hero(&open, cfg);
+    main.push(strip());
+    let table = if challenges.is_empty() && upcoming.is_empty() {
+        el(
+            "p",
+            &[("class", "empty")],
+            text("No challenges are open yet."),
+        )
     } else {
-        Html::concat(open.iter().map(|c| challenge_row(c)))
+        challenges_table(challenges, upcoming)
     };
-    main.push(section("open", "Open", open_body));
-    if !upcoming.is_empty() {
-        let rows = Html::concat(upcoming.iter().map(upcoming_row));
-        main.push(section("upcoming", "Upcoming", rows));
-    }
-    if !closed.is_empty() {
-        let rows = Html::concat(closed.iter().map(|c| challenge_row(c)));
-        main.push(section("closed", "Closed", rows));
-    }
-    if !activity.is_empty() {
-        main.push(section(
-            "activity",
-            "Recent activity",
-            activity_table(activity, challenges),
-        ));
-    }
+    main.push(section("challenges", "Challenges", None, table));
+    let feed = if activity.is_empty() {
+        el(
+            "p",
+            &[("class", "empty")],
+            text("Quiet so far. Be the first."),
+        )
+    } else {
+        activity_table(activity, challenges)
+    };
+    let everyone = a(
+        Href::internal("people/index.html", 0).as_ref(),
+        text("Everyone →"),
+    );
+    main.push(section("activity", "Latest activity", Some(everyone), feed));
+    main.push(new_here());
     main
 }
 
@@ -468,44 +489,17 @@ mod tests {
     use crate::pages::html;
     use serde_json::json;
 
-    #[test]
-    fn the_hub_states_records_and_upcoming() {
-        let (out, _) = crate::pages::layout::fixture_site("hub");
-        let h = std::fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(h.contains("<h1>Cardano post-quantum challenges</h1>"));
-        assert!(h.contains("aiken-lms/index.html"));
-        assert!(h.contains("3.4817") && h.contains("≥ 3.5166"));
-        assert!(h.contains("11 attempts by 9 people"), "{h}");
-        assert!(
-            h.contains("SLH-DSA-SHA2-128s verification in Plutus V3")
-                && h.contains("Not open yet. After aiken-lms")
-        );
-        assert!(h.contains("https://github.com/Ryun1/auto-research-challenge-builder/issues/121"));
-        assert!(h.contains("Run cb work"));
-        assert_eq!(h.matches("<h1").count(), 1);
-    }
-
-    #[test]
-    fn a_hub_with_nothing_open() {
-        let root = crate::paths::scratch("hub-empty").join("challenges");
-        std::fs::create_dir_all(&root).unwrap();
-        let out = root.parent().unwrap().join("out");
-        crate::pages::write(&root, &out, &[], "2026-12-05T00:00:00Z", "https://x").unwrap();
-        let h = std::fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(h.contains("No challenges are open yet."));
-        for bad in ["NaN", "undefined", ">null<", "Recent activity"] {
-            assert!(!h.contains(bad), "{bad}");
-        }
-    }
-
     /// Markup that must never appear on a hub, whatever the data.
-    const BAD: [&str; 6] = [
+    const BAD: [&str; 9] = [
         "NaN",
         "undefined",
         ">null<",
         "inf<",
+        "inf ₳",
+        "inf×",
         "<h2></h2>",
         "<h3></h3>",
+        "0.000 ₳",
     ];
 
     fn render(data: &Value, cfg: &SiteConfig) -> String {
@@ -518,71 +512,191 @@ mod tests {
         h
     }
 
-    /// The number of steps in the `#how` list (0 when there is none).
-    fn steps(h: &str) -> usize {
-        h.split_once("<ol class=\"steps\">")
-            .and_then(|(_, rest)| rest.split_once("</ol>"))
-            .map_or(0, |(list, _)| list.matches("<li>").count())
-    }
-
-    const HOW_NOTE: &str = "<p class=\"how-note\">Each challenge page says how to enter it.</p>";
-
     fn ch(slug: &str, state: &str, extra: Value) -> Value {
         let mut c = json!({"slug": slug, "title": format!("T {slug}"), "state": state,
             "status": if state == "closed" { "closed" } else { "open" },
             "submission_mode": "inplace", "direction": "maximise", "metric": "score",
             "min_improvement_bips": 100, "page": format!("{slug}/index.html"),
-            "attempts": [], "record": null, "baseline": null, "to_beat": null});
+            "display": {"name": format!("N {slug}"), "headline": format!("H {slug}")},
+            "attempts": [], "record": null, "baseline": null, "to_beat": null, "cost": null});
         for (k, v) in extra.as_object().unwrap() {
             c[k] = v.clone();
         }
         c
     }
 
+    /// The row of the challenges table that names `name`.
+    fn row<'a>(h: &'a str, name: &str) -> &'a str {
+        let at = h.find(name).unwrap_or_else(|| panic!("{name} in {h}"));
+        let start = h[..at].rfind("<tr").unwrap();
+        &h[start..at + h[at..].find("</tr>").unwrap()]
+    }
+
     #[test]
-    fn the_fixture_hub_has_its_sections_in_order() {
+    fn hub_shows_cost_now_and_was_and_the_crown_holder() {
+        let (out, _) = crate::pages::layout::fixture_site("hub-cost");
+        let h = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let main = &h[h.find("<main").unwrap()..h.find("</main>").unwrap()];
+        let lms = row(main, ">LMS<");
+        assert!(
+            lms.contains("0.185 ₳") && lms.contains("was 0.643 ₳"),
+            "{lms}"
+        );
+        assert!(lms.contains(">3.48×<"), "{lms}");
+        assert!(
+            lms.contains("<span class=\"crown\">♛ <bdi>heidi</bdi></span>"),
+            "{lms}"
+        );
+        assert!(!lms.contains(NO_ONE_YET));
+        // The terminal scores the record: its value, cost and ratio, with the crown.
+        assert!(main.contains("<span class=\"ln ln1\">$ cb score aiken-lms\n</span>"));
+        assert!(main.contains("✓ score    3.4817\n"), "{main}");
+        assert!(main.contains("  cost     0.185 ₳ per check\n"));
+        assert!(main.contains("<span class=\"ln ln5 acc\">  ratio    3.48× cheaper  ♛\n</span>"));
+        assert!(main.contains("<span>~/cardano-pq-challenges</span>"));
+    }
+
+    /// Review Focus 4: an open challenge with only its baseline.
+    #[test]
+    fn hub_without_records_says_no_one_yet() {
+        let c = ch(
+            "toy",
+            "open",
+            json!({"baseline": {"value": 1.0, "at": "2026-01-02T03:04:05Z"}, "to_beat": 1.01,
+                   "record": {"value": 1.0, "by": "Ryun1", "status": "baseline"},
+                   "cost": {"unit": "lovelace", "per": "check", "was": 500000.0, "now": 500000.0},
+                   "display": {"name": "Toy", "headline": "Make toys."}}),
+        );
+        let h = render(&json!({"challenges": [c]}), &SiteConfig::default());
+        assert!(
+            h.contains("No one has beaten the starting program yet"),
+            "{h}"
+        );
+        // The only crown is the step strip's "Take the crown".
+        assert_eq!(h.matches('♛').count(), 1, "{h}");
+        assert!(h.contains("♛ Take the crown"));
+        assert!(!h.contains("Ryun1"));
+        let toy = row(&h, ">Toy<");
+        assert!(
+            toy.contains("0.500 ₳") && toy.contains("was 0.500 ₳") && toy.contains(">1.00×<"),
+            "{toy}"
+        );
+        // The terminal scores the baseline.
+        assert!(h.contains("✓ score    1.0000\n") && h.contains("ratio    1.00× cheaper\n"));
+        for bad in ["NaN", "inf", "undefined"] {
+            assert!(!h.contains(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn hub_lists_upcoming_greyed_with_when() {
+        let data = json!({"challenges": [ch("a", "open", json!({}))], "upcoming": [
+            {"slug": "u", "title": "Soon thing", "one_line": "A thing.", "when": "March 2027",
+             "link": "https://github.com/o/r/issues/1"},
+            {"slug": "v", "title": "", "one_line": "", "when": "", "link": "javascript:alert(1)"}]});
+        let h = render(&data, &SiteConfig::default());
+        let soon = row(&h, "Soon thing");
+        assert!(soon.starts_with("<tr class=\"soon\""), "{soon}");
+        assert!(
+            soon.contains("<span class=\"pill\">March 2027</span>") && soon.contains("A thing."),
+            "{soon}"
+        );
+        assert!(soon.contains(
+            "<a href=\"https://github.com/o/r/issues/1\" rel=\"noopener noreferrer\">Design ↗</a>"
+        ));
+        // No title, when or plain GitHub link: its slug, "Not open yet", and no link.
+        let v = row(&h, "<span class=\"name\">v</span>");
+        assert!(
+            v.starts_with("<tr class=\"soon\"") && v.contains("Not open yet"),
+            "{v}"
+        );
+        assert!(!h.contains("javascript:"));
+        // Open rows come first.
+        assert!(h.find(">N a<").unwrap() < h.find("Soon thing").unwrap());
+    }
+
+    #[test]
+    fn the_fixture_hub_reads_in_order() {
         let (out, _) = crate::pages::layout::fixture_site("hub-sections");
         let h = std::fs::read_to_string(out.join("index.html")).unwrap();
         assert_eq!(html::dropped_attrs(), 0);
-        let at = |s: &str| h.find(s).unwrap_or_else(|| panic!("{s}"));
-        assert!(at("<h1>") < at("id=\"how\"") && at("id=\"how\"") < at("id=\"open\""));
-        assert!(at("id=\"open\"") < at("id=\"upcoming\""));
-        assert!(at("id=\"upcoming\"") < at("id=\"activity\""));
-        assert!(!h.contains("id=\"closed\""));
-        assert!(steps(&h) == 7 && !h.contains(HOW_NOTE));
-        assert!(h.contains("Run cb work &lt;slug&gt;"));
-        assert!(h.contains("<span class=\"label\">Record</span> <strong class=\"rec-value\">3.4817</strong> held by <bdi>heidi</bdi>"));
-        assert!(h.contains("<span class=\"label\">Next record needs</span> <strong class=\"bar-value\">≥ 3.5166</strong>"));
-        assert!(h.contains(
-            "last activity <time datetime=\"2026-12-04T20:30:00Z\">2026-12-04 20:30 UTC</time>"
-        ));
-        // Activity: newest first, with the outcome glyphs as hidden text beside their word.
-        for col in ["When", "Challenge", "Who", "Submission", "Outcome", "Value"] {
+        let main = &h[h.find("<main").unwrap()..h.find("</main>").unwrap()];
+        let at = |s: &str| main.find(s).unwrap_or_else(|| panic!("{s}"));
+        assert!(main.contains(&format!("<h1>{HEADLINE}</h1>")));
+        assert_eq!(main.matches("<h1").count(), 1);
+        assert!(main.contains("<p class=\"intro\">Make post-quantum signature checks cheap"));
+        assert!(main.contains(
+            "<a href=\"join/index.html\" class=\"button\">Bring your agent →</a><a href=\"aiken-lms/index.html\" class=\"button outline\">See the open challenge</a>"
+        ), "{main}");
+        let order = [
+            "<section class=\"hero\">",
+            "<svg class=\"bgmesh\"",
+            "<svg class=\"shield\"",
+            "<figure class=\"term\">",
+            "<ol class=\"strip\"",
+            "id=\"challenges\"",
+            "id=\"activity\"",
+            "id=\"new\"",
+        ];
+        let pos: Vec<usize> = order.iter().map(|s| at(s)).collect();
+        assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+        for (title, _) in STEPS {
+            assert!(main.contains(&format!("<b>{}</b>", title.replace('\'', "&#39;"))));
+        }
+        assert!(main.contains("<li class=\"last\"><span class=\"n\" aria-hidden=\"true\">05</span><b>♛ Take the crown</b>"));
+        // Challenges: the columns, the open one linked, the upcoming ones greyed.
+        for col in ["Challenge", "Cost per check", "Cheaper", "People"] {
             assert!(
-                h.contains(&format!(
+                main.contains(&format!(
                     "<th scope=\"col\" role=\"columnheader\">{col}</th>"
                 )),
                 "{col}"
             );
         }
-        assert!(h.contains(
-            "<span class=\"out out-bad\"><span aria-hidden=\"true\">✕</span> Failed checks</span>"
-        ));
-        assert!(h.contains("<span class=\"out out-wait\"><span aria-hidden=\"true\">◌</span> Claims a record</span>"));
-        // A submission is named, not linked: it has no page of its own.
+        let lms = row(main, ">LMS<");
+        assert!(lms.contains("<a href=\"aiken-lms/index.html\" class=\"name\">LMS</a> <span class=\"pill open\">Open</span><span class=\"mini\">Make quantum-safe signatures affordable on Cardano.</span>"), "{lms}");
         assert!(
-            h.contains("<td role=\"cell\" data-label=\"Submission\"><bdi>frank-w-batch</bdi></td>")
+            lms.contains("<td class=\"num\" role=\"cell\" data-label=\"People\">9</td>"),
+            "{lms}"
         );
-        assert!(!h.contains("/s/"));
+        assert!(lms.contains("<a href=\"aiken-lms/index.html\">View →</a>"));
+        let slh = row(main, "SLH-DSA-SHA2-128s verification in Plutus V3");
+        assert!(slh.starts_with("<tr class=\"soon\"") && slh.contains("After aiken-lms"));
+        assert!(slh.contains("https://github.com/Ryun1/auto-research-challenge-builder/issues/121"));
+        assert_eq!(main.matches("<tr class=\"soon\"").count(), 2);
+        // Activity: newest first, at most 15, with its pills.
+        let feed = &main[at("id=\"activity\"")..at("id=\"new\"")];
+        assert!(feed.contains("<a href=\"people/index.html\">Everyone →</a>"));
+        // The head row, then the rows.
+        assert_eq!(
+            feed.matches("<tr role=\"row\">").count(),
+            1 + crate::pages::ACTIVITY
+        );
+        for p in [
+            "<span class=\"pill rec\">♛ New record</span>",
+            "<span class=\"pill claim\">Scored</span>",
+            "<span class=\"pill\">Landed</span>",
+            "<span class=\"pill rej\">Refused</span>",
+        ] {
+            assert!(feed.contains(p), "{p}");
+        }
         assert!(
-            h.contains("<td role=\"cell\" data-label=\"Value\">1.3600</td>")
-                && h.contains("<td role=\"cell\" data-label=\"Value\">–</td>")
+            feed.find("<b><bdi>heidi</bdi></b>").unwrap() < feed.find("<bdi>grace</bdi>").unwrap()
         );
-        assert!(h.contains("<p class=\"when\">Not open yet. Later</p>"));
+        assert!(
+            feed.contains("<time datetime=\"2026-12-04T20:30:00Z\">2026-12-04 20:30 UTC</time>")
+        );
+        assert!(feed.contains("<td class=\"num\" role=\"cell\" data-label=\"Score\">3.4817</td>"));
+        assert!(feed.contains("<td class=\"num\" role=\"cell\" data-label=\"Score\">–</td>"));
+        // New here: How it works and Bring your agent.
+        let new = &main[at("id=\"new\"")..];
+        assert!(new.contains("<a href=\"how/index.html\">How it works →</a>"));
+        assert!(new.contains("<a href=\"join/index.html\">How to bring your agent →</a>"));
+        assert!(!main.contains("/s/") && !main.contains("id=\"how\""));
         // The hostile fixture submission is text.
         assert!(!h.contains("<script>alert") && !h.contains("javascript:"));
         for bad in BAD {
-            assert!(!h.contains(bad), "{bad}");
+            assert!(!main.contains(bad), "{bad}");
         }
         assert_eq!(
             crate::pages::layout::check_links(
@@ -593,81 +707,46 @@ mod tests {
         );
     }
 
-    /// "with fresh seeds" is said only when every challenge the steps describe salts its
-    /// inputs; a challenge of the other mode does not change it.
     #[test]
-    fn a_hub_with_fixed_inputs_claims_no_fresh_seeds() {
-        let cfg = SiteConfig::default();
-        let salted = |slug: &str, mode: &str, salted: bool| {
-            ch(
-                slug,
-                "open",
-                json!({"submission_mode": mode, "judging": {"salted_inputs": salted}}),
-            )
-        };
-        let h = render(&json!({"challenges": [salted("a", "inplace", true)]}), &cfg);
-        assert!(h.contains("Two runs on main with fresh seeds"), "{h}");
-        // A private repository is never "forked" (Review S29).
-        let private = SiteConfig {
-            public_repo: false,
-            ..SiteConfig::default()
-        };
-        let h = render(
-            &json!({"challenges": [salted("a", "inplace", true)]}),
-            &private,
-        );
-        assert!(h.contains("<li>Get access to the repository (it is private: entry is by invitation), then change the challenge&#39;s editable files on a branch</li>") && !h.contains("Fork"), "{h}");
-        let patch = json!({"challenges": [salted("p", "patch", true)]});
-        let h = render(&patch, &private);
-        assert!(
-            h.contains(
-                "<li>Get access to the repository (it is private: entry is by invitation)</li>"
-            ) && !h.contains("Fork"),
-            "{h}"
-        );
-        let public = cfg.clone();
-        assert!(render(&patch, &public).contains("<li>Fork the repository</li>"));
-        let h = render(
-            &json!({"challenges": [salted("a", "inplace", true), salted("b", "inplace", false)]}),
-            &cfg,
-        );
-        assert!(
-            !h.contains("fresh seeds") && h.contains("Two runs on main decide"),
-            "{h}"
-        );
+    fn a_hub_with_nothing_open() {
+        let root = crate::paths::scratch("hub-empty").join("challenges");
+        std::fs::create_dir_all(&root).unwrap();
+        let out = root.parent().unwrap().join("out");
+        crate::pages::write(&root, &out, &[], "2026-12-05T00:00:00Z", "https://x").unwrap();
+        let h = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(h.contains("No challenges are open yet."));
+        assert!(h.contains("Quiet so far. Be the first."));
+        // No open challenge: one button, and no terminal.
+        assert!(!h.contains("See the open challenge") && !h.contains("class=\"term\""));
+        for bad in ["NaN", "undefined", ">null<", "<table"] {
+            assert!(!h.contains(bad), "{bad}");
+        }
     }
 
     #[test]
     fn the_hub_reads_with_awkward_data() {
-        let cfg = SiteConfig::default();
+        let cfg = SiteConfig {
+            headline: Some("Own headline".into()),
+            ..SiteConfig::default()
+        };
         let pending = ch("pend", "pending", json!({"submission_mode": "patch"}));
-        // A record that is the baseline entry (`record.status`), run by the maintainer.
-        let quiet = ch(
-            "quiet",
-            "open",
-            json!({"baseline": {"value": 0.0, "at": "2026-01-02T03:04:05Z"}, "to_beat": 0.0,
-                   "to_beat_strict": true,
-                   "record": {"value": 0.0, "by": "Ryun1", "at": "2026-01-02T03:04:05Z",
-                              "status": "baseline"},
-                   "attempts": [{"stage": "baseline", "status": "baseline", "by": "Ryun1",
-                                 "at": "2026-01-02T03:04:05Z", "value": 0.0}]}),
-        );
-        // No record object at all beside a baseline (what `pages::challenge` writes today).
-        let bare = ch(
-            "bare",
-            "open",
-            json!({"baseline": {"value": 7.0, "at": "2026-01-02T03:04:05Z"}, "to_beat": 7.07}),
-        );
         let no_holder = ch(
             "noholder",
             "open",
             json!({"record": {"value": -12.5, "by": null, "at": null}, "to_beat": -12.375,
+                   "cost": {"unit": "cycles", "per": "x", "was": 10.0, "now": 5.0},
                    "attempts": [{"stage": "pr", "status": "rejected", "by": "a", "at": "t0"}]}),
         );
         let null_record = ch(
             "nullrec",
             "open",
-            json!({"record": {"value": null, "by": "ghost"}, "attempts": "nonsense"}),
+            json!({"record": {"value": null, "by": "ghost"}, "attempts": "nonsense",
+                   "cost": {"unit": "lovelace", "was": 10.0, "now": null}, "display": null}),
+        );
+        let tiny = ch(
+            "tiny",
+            "open",
+            json!({"cost": {"unit": "lovelace", "per": "x", "was": 643118.0, "now": 120.0}}),
         );
         let huge = ch(
             "huge",
@@ -676,71 +755,72 @@ mod tests {
                    "attempts": [{"stage": "pr", "status": "valid_claim_better", "by": "big",
                                  "at": "2026-12-04T13:00:00+01:00", "value": 1e300}]}),
         );
+        let research = ch(
+            "r",
+            "open",
+            json!({"type": "research", "attempts": {"total": 3},
+            "submissions": [{"by": "x"}, {"by": "y"}, {"by": "x"}]}),
+        );
         let data = json!({
-            "challenges": [pending, quiet, bare, no_holder, null_record, huge],
-            "upcoming": [{"slug": "u", "title": "", "one_line": "", "when": "", "link": "javascript:alert(1)"}],
+            "challenges": [pending, no_holder, null_record, tiny, huge, research],
+            "upcoming": 7,
             "activity": [
                 {"slug": "huge", "at": "2026-12-04T13:00:00+01:00", "by": "big", "stage": "pr",
                  "status": "valid_claim_better", "value": 1e300},
                 {"slug": "gone", "at": "", "by": null, "stage": null, "status": null, "value": null},
-                {"slug": "noholder", "at": "t0", "by": "a", "stage": "pr", "status": "rejected",
-                 "value": null, "page": "noholder/s/0123456789abcdef0123456789abcdef01234567.html",
-                 "commit": "0123456789abcdef0123456789abcdef01234567"},
+                {"slug": "noholder", "at": "t0", "by": "a", "stage": "promotion",
+                 "status": "infra_failed", "value": null},
             ],
         });
         let h = render(&data, &cfg);
-        assert!(h.contains("Opening: the baseline run on main sets the bar."));
-        // Patch mode open beside in-place: the seven steps, then the pointer to each page.
-        assert_eq!(steps(&h), 7);
-        assert!(h.contains(&format!("</ol>{HOW_NOTE}")));
-        // Only a baseline: labelled Baseline, its bar, and no holder (not even the maintainer).
-        assert!(h.contains(
-            "<span class=\"label\">Baseline</span> <strong class=\"rec-value\">0</strong> <span class=\"note\">No record yet: the first record needs &gt; 0.</span></p>"
-        ));
-        assert!(h.contains(
-            "<span class=\"label\">Baseline</span> <strong class=\"rec-value\">7.0000</strong> <span class=\"note\">No record yet: the first record needs ≥ 7.0700, 1% past the baseline.</span></p>"
-        ));
+        assert!(h.contains("<h1>Own headline</h1>") && !h.contains(HEADLINE));
+        // Several open: the second button points at the table.
         assert!(
-            !h.contains("Ryun1") && h.matches("held by").count() == 1,
+            h.contains("<a href=\"#challenges\" class=\"button outline\">See the challenges</a>")
+        );
+        // The terminal is the first *open* challenge's (not the pending one's): a value
+        // without a cost in lovelace has no cost lines.
+        assert!(h.contains("$ cb score noholder\n") && !h.contains("cb score pend"));
+        assert!(
+            h.contains("✓ score    −12.5000\n") && !h.contains("ratio"),
             "{h}"
         );
-        assert!(h.contains("No attempts yet · last activity <time datetime=\"2026-01-02T03:04:05Z\">2026-01-02 03:04 UTC</time>"));
-        assert!(h.contains("&gt; 0</strong>"));
-        // A negative record with no holder; an unparsed time is text.
+        assert!(row(&h, ">N pend<").contains("<span class=\"pill\">Opening</span>"));
+        // A record with no holder: no crown, no "no one yet" (the record stands).
+        let nh = row(&h, ">N noholder<");
+        assert!(!nh.contains('♛') && !nh.contains(NO_ONE_YET), "{nh}");
+        // A cost that is not in lovelace is not shown as ada.
         assert!(
-            h.contains("<strong class=\"rec-value\">−12.5000</strong></p>"),
-            "{h}"
+            nh.contains("data-label=\"Cost per check\"><div>–</div></td>") && !nh.contains('₳')
         );
-        assert!(h.contains("1 attempt by 1 person · last activity <bdi>t0</bdi>"));
-        // A null record value and no baseline: no number, no "held by".
-        assert!(!h.contains("ghost"));
-        assert!(h.contains(
-            "<a href=\"nullrec/index.html\">T nullrec</a></h3><p class=\"rec\">No record yet.</p>"
-        ));
-        // Huge, closed: final record, no bar; an offset converted to UTC.
-        assert!(h.contains("<span class=\"label\">Final record</span> <strong class=\"rec-value\">1.000e300</strong> held by <bdi>big</bdi>"));
-        assert!(!h.contains("1.010e300"));
+        // No display: the slug; a cost with no "now": none shown.
+        let nr = row(&h, ">nullrec<");
+        assert!(
+            nr.contains(NO_ONE_YET) && !nr.contains("ghost") && !nr.contains('₳'),
+            "{nr}"
+        );
+        assert!(nr.contains("data-label=\"People\">0</td>"));
+        // A cost under half a thousandth of an ada keeps three significant figures.
+        let t = row(&h, ">N tiny<");
+        assert!(t.contains(">0.000120 ₳<") && t.contains(">5359.3×<"), "{t}");
+        // Closed, with a holder: the crown, no "no one yet".
+        let hg = row(&h, ">N huge<");
+        assert!(
+            hg.contains("<span class=\"pill\">Closed</span>") && hg.contains("♛ <bdi>big</bdi>")
+        );
+        // Research: no crown or note; its people are its submissions' authors.
+        let r = row(&h, ">N r<");
+        assert!(
+            !r.contains('♛')
+                && !r.contains(NO_ONE_YET)
+                && r.contains("data-label=\"People\">2</td>")
+        );
+        // Activity: an unknown challenge and missing fields read as dashes; an outcome
+        // outside the four pills reads its word; an offset is converted to UTC.
+        assert!(h.contains("<td role=\"cell\" data-label=\"Who\">–</td><td role=\"cell\" data-label=\"What\"><span class=\"pill\">Unrecognised</span></td><td role=\"cell\" data-label=\"Challenge\"><bdi>gone</bdi></td><td class=\"num\" role=\"cell\" data-label=\"Score\">–</td><td role=\"cell\" data-label=\"When\">–</td>"), "{h}");
+        assert!(h.contains("<span class=\"pill\">Run failed</span>"));
         assert!(h.contains("<time datetime=\"2026-12-04T12:00:00Z\">2026-12-04 12:00 UTC</time>"));
-        // An upcoming entry with no title or link: its slug, unlinked, and no empty `when`.
-        assert!(
-            h.contains("<h3><span>u</span></h3>")
-                && h.contains("<p class=\"when\">Not open yet.</p>")
-        );
-        assert!(!h.contains("javascript:"));
-        // Activity: an unknown challenge and missing fields read as dashes; an in-place row
-        // names its commit by 7 digits, and a row's page (no longer written) is never linked.
-        assert!(h.contains("<td role=\"cell\" data-label=\"When\">–</td><td role=\"cell\" data-label=\"Challenge\"><bdi>gone</bdi></td><td role=\"cell\" data-label=\"Who\">–</td><td role=\"cell\" data-label=\"Submission\">–</td><td role=\"cell\" data-label=\"Outcome\"><span class=\"out out-plain\"><span aria-hidden=\"true\">?</span> Unrecognised</span></td><td role=\"cell\" data-label=\"Value\">–</td>"));
-        assert!(h.contains("<td role=\"cell\" data-label=\"Submission\"><bdi>0123456</bdi></td>"));
-        assert!(!h.contains("noholder/s/"));
-        let sections = [
-            "id=\"how\"",
-            "id=\"open\"",
-            "id=\"upcoming\"",
-            "id=\"closed\"",
-            "id=\"activity\"",
-        ];
-        let pos: Vec<usize> = sections.iter().map(|s| h.find(s).expect(s)).collect();
-        assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+        assert!(h.contains(">1.000e300</td>"));
     }
 
     #[test]
@@ -749,13 +829,9 @@ mod tests {
         let up = json!({"challenges": [], "activity": [], "upcoming": [
             {"slug": "u", "title": "Soon", "one_line": "A thing.", "when": "March", "link": null}]});
         let h = render(&up, &cfg);
-        assert!(h.contains("<section id=\"open\"><h2>Open</h2><p class=\"empty\">No challenges are open yet.</p></section>"));
-        assert!(h.contains("Not open yet. March") && h.contains("<h3><span>Soon</span></h3>"));
-        assert!(
-            !h.contains("id=\"how\"")
-                && !h.contains("id=\"closed\"")
-                && !h.contains("Recent activity")
-        );
+        assert!(h.contains("<tr class=\"soon\"") && h.contains("<span class=\"name\">Soon</span>"));
+        assert!(!h.contains("See the") && !h.contains("class=\"term\""));
+        assert!(!h.contains("No challenges are open yet."));
 
         let closed = json!({"challenges": [
             ch("old", "closed", json!({"record": {"value": 41.0, "by": "x", "status": "promoted"},
@@ -765,31 +841,11 @@ mod tests {
                 "record": {"value": 3.0, "by": "Ryun1", "status": "baseline"}})),
         ]});
         let h = render(&closed, &cfg);
-        assert!(h.contains("No challenges are open yet.") && h.contains("id=\"closed\""));
-        assert!(h.contains("Final record</span> <strong class=\"rec-value\">41</strong>"));
-        assert!(h.contains("<p class=\"rec\">Closed without a result.</p>"));
-        assert!(h.contains("Baseline</span> <strong class=\"rec-value\">3</strong> <span class=\"note\">No record was set.</span>"));
-        assert!(!h.contains("Ryun1"));
-        assert!(!h.contains("id=\"how\"") && !h.contains("Next record needs"));
-        // In-place only: the four in-place steps and nothing more.
-        let inplace = json!({"challenges": [ch("ip", "open", json!({}))]});
-        let h = render(&inplace, &cfg);
-        assert_eq!(steps(&h), 4, "{h}");
-        assert!(!h.contains("cb patch") && !h.contains(HOW_NOTE));
-        // In-place beside research: the in-place steps, then the pointer.
-        let research = ch(
-            "r",
-            "open",
-            json!({"type": "research", "submission_mode": null}),
-        );
-        let mixed = json!({"challenges": [ch("ip", "open", json!({})), research.clone()]});
-        let h = render(&mixed, &cfg);
-        assert_eq!(steps(&h), 4);
-        assert!(h.contains(&format!("</ol>{HOW_NOTE}")));
-        // Research only: no step list, only the pointer.
-        let h = render(&json!({"challenges": [research]}), &cfg);
-        assert_eq!(steps(&h), 0);
-        assert!(h.contains(&format!("<h2>How entering works</h2>{HOW_NOTE}")));
+        assert_eq!(h.matches("<span class=\"pill\">Closed</span>").count(), 3);
+        assert!(row(&h, ">N old<").contains("♛ <bdi>x</bdi>"));
+        // A closed challenge never says "no one yet", and a baseline is no holder.
+        assert!(!h.contains(NO_ONE_YET) && !h.contains("Ryun1"));
+        assert!(!h.contains("class=\"term\"") && !h.contains("See the"));
         // Data that is not even the right shape.
         for d in [
             json!(null),
@@ -805,13 +861,14 @@ mod tests {
         let cfg = SiteConfig {
             title: "Site <script>alert(1)</script>\u{202E}gnp.exe".into(),
             intro: "Intro <img src=x onerror=alert(1)>".into(),
+            headline: Some("Head <script>alert(1)</script>\u{202E}".into()),
             ..SiteConfig::default()
         };
         let evil = "<script>alert(1)</script>\u{202E}evil\u{200B}";
         let c = ch(
             "evil",
             "open",
-            json!({"title": evil, "context": {"one_line": evil},
+            json!({"display": {"name": evil, "headline": evil},
                    "record": {"value": 2.0, "by": evil}, "baseline": {"value": 1.0}, "to_beat": 2.02,
                    "attempts": [{"stage": "pr", "status": "promoted\" onclick=\"x", "by": evil,
                                  "at": "2026-12-04T13:00:00Z\"><script>"}]}),
@@ -824,13 +881,35 @@ mod tests {
         let h = render(&data, &cfg);
         assert!(!h.contains("<script") && !h.contains("<img") && !h.contains("onclick=\""));
         assert!(!h.contains('\u{202E}') && !h.contains('\u{200B}'));
-        assert!(h.contains("<h1>Site &lt;script&gt;alert(1)&lt;/script&gt;gnp.exe</h1>"));
-        assert!(h.contains("held by <bdi>&lt;script&gt;alert(1)&lt;/script&gt;evil</bdi>"));
+        assert!(h.contains("<h1>Head &lt;script&gt;alert(1)&lt;/script&gt;</h1>"));
         assert!(h.contains(
-            "<h3><a href=\"evil/index.html\">&lt;script&gt;alert(1)&lt;/script&gt;evil</a></h3>"
+            "<span class=\"crown\">♛ <bdi>&lt;script&gt;alert(1)&lt;/script&gt;evil</bdi></span>"
         ));
-        // A link that is not a plain GitHub URL, and a page outside the site, are not links.
-        assert_eq!(h.matches("href=").count(), 2, "{h}");
+        assert!(h.contains(
+            "<a href=\"evil/index.html\" class=\"name\">&lt;script&gt;alert(1)&lt;/script&gt;evil</a>"
+        ));
+        // The terminal never carries a login.
+        let term = &h[h.find("<figure class=\"term\">").unwrap()..];
+        let term = &term[..term.find("</figure>").unwrap()];
+        assert!(
+            !term.contains("<bdi>") && !term.contains("script"),
+            "{term}"
+        );
+        // A link that is not a plain GitHub URL, and a page outside the site, are not links:
+        // only the site's own pages and the challenge's.
+        let hrefs: Vec<&str> = h
+            .match_indices("href=\"")
+            .map(|(i, _)| {
+                let v = &h[i + 6..];
+                &v[..v.find('"').unwrap()]
+            })
+            .collect();
+        assert!(
+            hrefs
+                .iter()
+                .all(|u| !u.starts_with("http") && !u.contains("..")),
+            "{hrefs:?}"
+        );
     }
 
     #[test]
@@ -860,15 +939,22 @@ mod tests {
                 .unwrap();
         assert!(num::record_is_baseline(&data["challenges"][0]));
         let h = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let main = &h[h.find("<main").unwrap()..h.find("</main>").unwrap()];
         assert_eq!(html::dropped_attrs(), 0);
-        assert!(h.contains("<span class=\"label\">Baseline</span> <strong class=\"rec-value\">1.0000</strong> <span class=\"note\">No record yet: the first record needs ≥ 1.0100, 1% past the baseline.</span>"), "{h}");
-        assert!(h.contains("Next record needs"));
-        assert!(!h.contains("held by") && !h.contains("<bdi>baseline</bdi>"));
-        assert!(h.contains("No attempts yet"));
+        let lms = row(main, ">LMS<");
+        assert!(lms.contains(NO_ONE_YET), "{lms}");
+        // Now is what it was.
+        assert!(
+            lms.contains(">0.643 ₳<") && lms.contains("was 0.643 ₳") && lms.contains(">1.00×<"),
+            "{lms}"
+        );
+        assert_eq!(main.matches('♛').count(), 1, "{main}");
+        assert!(!main.contains("<bdi>baseline</bdi>"));
+        assert!(main.contains("Quiet so far. Be the first."));
     }
 
     #[test]
-    fn the_builders_open_baselines_name_no_holder() {
+    fn the_builders_open_challenges_render() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges");
         let out = crate::paths::scratch("hub-builder");
         crate::feed::build(&root, &out, "http://localhost", "2026-12-05T00:00:00Z").unwrap();
@@ -877,18 +963,21 @@ mod tests {
                 .unwrap();
         let h = std::fs::read_to_string(out.join("index.html")).unwrap();
         assert_eq!(html::dropped_attrs(), 0);
-        // Each listed challenge's article: one that has only a baseline never says "held by".
+        let main = &h[h.find("<main").unwrap()..h.find("</main>").unwrap()];
+        for bad in BAD {
+            assert!(!main.contains(bad), "{bad}");
+        }
+        // Each listed challenge's row: one that has only a baseline never has a crown.
         for c in data["challenges"].as_array().unwrap() {
             let Some(page) = c["page"].as_str() else {
                 continue;
             };
-            let start = h.find(&format!("<a href=\"{page}\">")).unwrap();
-            let article = &h[start..start + h[start..].find("</article>").unwrap()];
+            let r = row(main, &format!("<a href=\"{page}\" class=\"name\">"));
             if num::record_is_baseline(c) {
-                assert!(!article.contains("held by"), "{article}");
-                assert!(article.contains("Baseline"), "{article}");
-            } else if c["record"]["value"].is_number() {
-                assert!(article.contains("held by"), "{article}");
+                assert!(!r.contains('♛'), "{r}");
+            }
+            if num::record_is_baseline(c) && c["state"] == "open" && c["type"] != "research" {
+                assert!(r.contains(NO_ONE_YET), "{r}");
             }
         }
     }
