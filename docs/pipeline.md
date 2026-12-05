@@ -176,7 +176,9 @@ Each step prints `✓ <step>`; the steps, in order:
    says to pass `--id <login>-<new-name>`. An uncommitted one, left by an
    earlier run, is deleted.
 6. **Patch.** It writes the patch as `cb patch` does (same checks, Builds-on
-   from `work/<slug>.from`).
+   from `work/<slug>.from`). A missing `work/<slug>.from` is refused before
+   step 4, as `cb score` refuses it: write `baseline` (or the id the work
+   started from) into it.
 7. **Score.** It scores the patch as `cb score --patch` does and writes
    `score.json` at the top of the repo. Unless the status is `valid`, it stops
    with the claim's `reason` and leaves the patch uncommitted.
@@ -190,9 +192,13 @@ Each step prints `✓ <step>`; the steps, in order:
 12. **PR** with `gh pr create --fill --base main`, plus `--repo <owner>/<name>`
     of `upstream` when that remote exists.
 
-Before the commit, a refusal leaves the branch as it was. After it, the
-error names what is left to run: `git push -u origin <id>` and the
-`gh pr create` command, or only the latter.
+A refusal before the commit commits and pushes nothing. Steps 1 to 3, and
+the check that `work/<slug>/` and `work/<slug>.from` exist, run before any
+branch switch; a later refusal after step 4's switch leaves you on the new
+branch `<id>`, and the error says so and names `git switch <old branch>` to go
+back (the old branch is unchanged). After the commit, the error names what is
+left to run: `git push -u origin <id>` and the `gh pr create` command, or only
+the latter.
 
 ### Gate rules
 

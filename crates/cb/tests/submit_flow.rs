@@ -250,6 +250,17 @@ fn submit_refuses_an_invalid_score_and_commits_nothing() {
     assert_eq!(f.head(), before);
     assert!(f.repo.join(PATCH_X).is_file()); // kept, uncommitted
     assert!(!f.gh_log().contains("pr create"));
+    // A refusal after `--id` switched branches says so and how to go back. (A different
+    // edit: the same tree would be refused as identical to the leftover alice-x.patch.)
+    f.edit("150\n");
+    let err = f.refused(&["submit", "toy", "--summary", "s", "--id", "alice-y"]);
+    assert!(err.contains(reason), "{err}");
+    assert!(
+        err.contains("switched to the new branch alice-y") && err.contains("`git switch alice-x`"),
+        "{err}"
+    );
+    assert_eq!(f.git(&["branch", "--show-current"]), "alice-y");
+    assert_eq!(f.head(), f.git(&["rev-parse", "upstream/main"]));
 }
 
 #[test]
@@ -326,16 +337,68 @@ fn submit_refuses_a_dirty_tracked_tree_and_main() {
     assert!(!f.repo.join(PATCH_X).exists());
     assert!(!f.repo.join("score.json").exists());
     assert!(f.gh_log().is_empty(), "{}", f.gh_log());
-    assert!(f
-        .git_out(&[
-            "--git-dir",
-            f.bare("origin").to_str().unwrap(),
-            "rev-parse",
-            "--verify",
-            "refs/heads/alice-x"
-        ])
-        .stdout
-        .is_empty());
+    let pushed = f.git_out(&[
+        "--git-dir",
+        f.bare("origin").to_str().unwrap(),
+        "rev-parse",
+        "--verify",
+        "refs/heads/alice-x",
+    ]);
+    assert!(!pushed.status.success(), "alice-x was pushed");
+}
+
+/// The gate's rule 1, checked before committing: another file on the branch is listed.
+#[test]
+fn submit_refuses_a_branch_that_changes_another_file() {
+    let _serial = serial();
+    let f = Flow::new();
+    std::fs::write(f.repo.join("notes.txt"), "mine\n").unwrap();
+    f.git(&["add", "notes.txt"]);
+    f.git(&["commit", "-qm", "notes"]);
+    let before = f.head();
+    f.edit("42\n");
+    let err = f.refused(&["submit", "toy", "--summary", "s"]);
+    assert!(err.contains("exactly one file"), "{err}");
+    assert!(err.contains("  notes.txt"), "{err}");
+    assert_eq!(f.head(), before);
+    assert!(!f.gh_log().contains("pr create"));
+}
+
+/// After the commit, a failed push names the commands left to run.
+#[test]
+fn submit_after_a_failed_push_names_what_is_left_to_run() {
+    let _serial = serial();
+    let f = Flow::new();
+    let missing = f.tmp.join("missing.git");
+    f.git(&["remote", "set-url", "origin", missing.to_str().unwrap()]);
+    f.edit("42\n");
+    let err = f.refused(&["submit", "toy", "--summary", "s"]);
+    assert!(err.contains("the push failed"), "{err}");
+    assert!(err.contains("\n  git push -u origin alice-x\n"), "{err}");
+    assert!(
+        err.contains("  gh pr create --fill --base main --repo acme/challenges"),
+        "{err}"
+    );
+    assert_eq!(f.git(&["log", "-1", "--format=%s"]), "toy: alice-x");
+    assert!(!f.gh_log().contains("pr create"));
+}
+
+/// `cb submit` has no --builds-on: a missing work/<slug>.from is refused before any switch,
+/// with the way to restore it.
+#[test]
+fn submit_without_the_from_file_says_restore_it() {
+    let _serial = serial();
+    let f = Flow::new();
+    f.edit("42\n");
+    std::fs::remove_file(f.repo.join("work/toy.from")).unwrap();
+    let before = f.head();
+    let err = f.refused(&["submit", "toy", "--summary", "s", "--id", "alice-y"]);
+    assert!(
+        err.contains("no work/toy.from: write `baseline`") && !err.contains("--builds-on"),
+        "{err}"
+    );
+    assert_eq!(f.head(), before);
+    assert_eq!(f.git(&["branch", "--show-current"]), "alice-x");
 }
 
 /// See `tests/patch_flow.rs`: one lock per test binary, so no fork can overlap the write of

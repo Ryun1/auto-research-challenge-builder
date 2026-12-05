@@ -203,15 +203,7 @@ pub fn write_patch_listed(
 /// with Builds-on from `work/<slug>.from`, refused over `max_patch_bytes`. Nothing is written.
 pub fn work_patch_text(root: &Path, slug: &str, summary: &str) -> Result<String, String> {
     let c = Located::new(root, slug)?;
-    if !c.work_dir(slug).is_dir() {
-        return Err(format!(
-            "no work/{slug}/ yet: run `cb work {slug}` (or scripts/join.sh {slug}) first"
-        ));
-    }
-    // `cb score` has no --builds-on, so patch_text's advice to pass one does not apply.
-    if !c.origin_file(slug).is_file() {
-        return Err(format!("no work/{slug}.from: run `cb work {slug}` again"));
-    }
+    work_ready(&c, slug)?;
     let a = PatchArgs {
         id: "",
         summary,
@@ -222,6 +214,29 @@ pub fn work_patch_text(root: &Path, slug: &str, summary: &str) -> Result<String,
         work: None,
     };
     patch_text(&c, slug, &a)
+}
+
+/// Refuses unless the default work tree `work/<slug>/` and its `work/<slug>.from` exist, for
+/// the commands that take neither --work nor --builds-on (`cb score`, `cb submit`).
+pub fn require_work(root: &Path, slug: &str) -> Result<(), String> {
+    work_ready(&Located::new(root, slug)?, slug)
+}
+
+fn work_ready(c: &Located, slug: &str) -> Result<(), String> {
+    if !c.work_dir(slug).is_dir() {
+        return Err(format!(
+            "no work/{slug}/ yet: run `cb work {slug}` (or scripts/join.sh {slug}) first"
+        ));
+    }
+    // `cb work` refuses a non-empty work/<slug>/ and --force would wipe the edits, so the
+    // way back is to restore the file.
+    if !c.origin_file(slug).is_file() {
+        return Err(format!(
+            "no work/{slug}.from: write `baseline` (or the id your work started from) into \
+             work/{slug}.from"
+        ));
+    }
+    Ok(())
 }
 
 /// The header and diff of a patch from `a`'s work tree (`a.id` is not used), checked
@@ -760,6 +775,10 @@ mod tests {
         std::fs::write(w.join("answer"), "40\n").unwrap();
         std::fs::remove_file(dir.join("work/toy.from")).unwrap();
         let e = work_patch_text(&root, "toy", "s").unwrap_err();
-        assert_eq!(e, "no work/toy.from: run `cb work toy` again");
+        assert_eq!(
+            e,
+            "no work/toy.from: write `baseline` (or the id your work started from) into \
+             work/toy.from"
+        );
     }
 }

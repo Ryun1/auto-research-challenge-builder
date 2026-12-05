@@ -58,8 +58,9 @@ fn owner_name(url: &str) -> String {
 }
 
 /// `cb submit` in the git checkout `repo` (its top level), for the challenge `root/slug`.
-/// The steps and their order are in `docs/pipeline.md`, "cb submit". Every refusal before
-/// the commit leaves the branch as it was; one after says what is left to run.
+/// The steps and their order are in `docs/pipeline.md`, "cb submit". A refusal before the
+/// commit commits and pushes nothing; if `--id` had already switched to a new branch, it says
+/// so and how to go back. A failure after the commit says what is left to run.
 pub fn submit(repo: &Path, root: &Path, slug: &str, a: &SubmitArgs) -> Result<(), String> {
     let step = |s: &str| println!("✓ {s}");
     let repo = repo
@@ -115,6 +116,10 @@ pub fn submit(repo: &Path, root: &Path, slug: &str, a: &SubmitArgs) -> Result<()
         ));
     }
 
+    // `cb submit` has no --builds-on: work/<slug>/ and work/<slug>.from must both exist, and
+    // this is checked before any branch switch.
+    workdir::require_work(&root, slug)?;
+
     let remotes = git_str(&repo, &["remote"])?;
     let remote = if remotes.lines().any(|r| r == "upstream") {
         "upstream"
@@ -133,110 +138,130 @@ pub fn submit(repo: &Path, root: &Path, slug: &str, a: &SubmitArgs) -> Result<()
 
     // 4. A new attempt starts a new branch from upstream main; work/ is ignored, so the
     // edits carry over.
-    if id != branch {
+    let switched = id != branch;
+    if switched {
         fetch()?;
         git(&repo, &["switch", "-q", "-c", id, &upstream_main])?;
         step(&format!("switched to new branch {id} from {upstream_main}"));
     }
 
-    // 5. A committed patch means the id is used; an uncommitted one is from an earlier run.
-    let rel = root_rel
-        .join(slug)
-        .join("submissions")
-        .join(format!("{id}.patch"));
-    let rel_str = rel.to_string_lossy().into_owned();
-    if git(&repo, &["cat-file", "-e", &format!("HEAD:{rel_str}")]).is_ok() {
-        return Err(format!(
-            "this id is used: {rel_str} is already committed; pass `--id {}-<new-name>` \
+    // 5-10, up to the commit. A refusal here after a switch says where the user now is.
+    let committed = (|| -> Result<bool, String> {
+        // 5. A committed patch means the id is used; an uncommitted one is from an earlier run.
+        let rel = root_rel
+            .join(slug)
+            .join("submissions")
+            .join(format!("{id}.patch"));
+        let rel_str = rel.to_string_lossy().into_owned();
+        if git(&repo, &["cat-file", "-e", &format!("HEAD:{rel_str}")]).is_ok() {
+            return Err(format!(
+                "this id is used: {rel_str} is already committed; pass `--id {}-<new-name>` \
              for a new attempt",
-            esc(&login)
-        ));
-    }
-    let file = repo.join(&rel);
-    if std::fs::symlink_metadata(&file).is_ok() {
-        std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        step(&format!(
-            "removed the uncommitted {rel_str} from an earlier run"
-        ));
-    }
+                esc(&login)
+            ));
+        }
+        let file = repo.join(&rel);
+        if std::fs::symlink_metadata(&file).is_ok() {
+            std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            step(&format!(
+                "removed the uncommitted {rel_str} from an earlier run"
+            ));
+        }
 
-    // 6. The patch.
-    let (file, listed) = workdir::write_patch_listed(
-        &root,
-        slug,
-        &PatchArgs {
-            id,
-            summary: a.summary,
-            builds_on: None,
-            model: a.model,
-            harness: a.harness,
-            notes: None,
-            work: None,
-        },
-    )?;
-    step(&format!("wrote {rel_str}, which carries:"));
-    for line in listed {
-        println!("    {line}");
-    }
+        // 6. The patch.
+        let (file, listed) = workdir::write_patch_listed(
+            &root,
+            slug,
+            &PatchArgs {
+                id,
+                summary: a.summary,
+                builds_on: None,
+                model: a.model,
+                harness: a.harness,
+                notes: None,
+                work: None,
+            },
+        )?;
+        step(&format!("wrote {rel_str}, which carries:"));
+        for line in listed {
+            println!("    {line}");
+        }
 
-    // 7. Score it as `cb score --patch` does.
-    let tree = pipeline::patched_tree(&root, slug, &file)?;
-    let scored = pipeline::score(&root, slug, pipeline::Source::Tree(&tree), false, None);
-    let _ = std::fs::remove_dir_all(&tree);
-    let v = scored?;
-    let out = repo.join("score.json");
-    std::fs::write(&out, serde_json::to_string_pretty(&v).unwrap() + "\n")
-        .map_err(|e| format!("{}: {e}", out.display()))?;
-    let status = v["status"].as_str().unwrap_or("?");
-    if status != "valid" {
-        return Err(format!(
-            "scored {}: {}; {rel_str} is left uncommitted (see score.json; edit work/{slug}/ \
+        // 7. Score it as `cb score --patch` does.
+        let tree = pipeline::patched_tree(&root, slug, &file)?;
+        let scored = pipeline::score(&root, slug, pipeline::Source::Tree(&tree), false, None);
+        let _ = std::fs::remove_dir_all(&tree);
+        let v = scored?;
+        let out = repo.join("score.json");
+        std::fs::write(&out, serde_json::to_string_pretty(&v).unwrap() + "\n")
+            .map_err(|e| format!("{}: {e}", out.display()))?;
+        let status = v["status"].as_str().unwrap_or("?");
+        if status != "valid" {
+            return Err(format!(
+                "scored {}: {}; {rel_str} is left uncommitted (see score.json; edit work/{slug}/ \
              and run cb submit again)",
-            esc(status),
-            esc(v["reason"].as_str().unwrap_or("no reason given"))
+                esc(status),
+                esc(v["reason"].as_str().unwrap_or("no reason given"))
+            ));
+        }
+        let value = v["value"]
+            .as_f64()
+            .map(|x| format!("{x}×"))
+            .unwrap_or_else(|| "?".into());
+        // 8.
+        if a.no_pr {
+            println!("scored {value}; not submitted (--no-pr)");
+            return Ok(false);
+        }
+        step(&format!("scored valid {value} (score.json)"));
+
+        // 9. The gate's rule 1: the branch adds exactly this one file to upstream main.
+        fetch()?;
+        let changed = git_str(
+            &repo,
+            &["diff", "--name-only", &format!("{upstream_main}...HEAD")],
+        )?;
+        let mut files: BTreeSet<&str> = changed.lines().filter(|l| !l.is_empty()).collect();
+        files.insert(&rel_str);
+        if files.len() != 1 {
+            let others: Vec<String> = files
+                .iter()
+                .filter(|f| **f != rel_str)
+                .map(|f| format!("  {}", esc(f)))
+                .collect();
+            return Err(format!(
+                "the branch must add exactly one file to {upstream_main} ({rel_str}), but it also \
+             changes:\n{}\nstart a new attempt from {upstream_main} with --id {}-<new-name>",
+                others.join("\n"),
+                esc(&login)
+            ));
+        }
+        step(&format!(
+            "the branch adds only {rel_str} to {upstream_main}"
         ));
-    }
-    let value = v["value"]
-        .as_f64()
-        .map(|x| format!("{x}×"))
-        .unwrap_or_else(|| "?".into());
-    // 8.
-    if a.no_pr {
-        println!("scored {value}; not submitted (--no-pr)");
+
+        // 10.
+        let message = format!("{slug}: {id}");
+        git(&repo, &["add", "--", &rel_str])?;
+        git(&repo, &["commit", "-q", "-m", &message, "--", &rel_str])?;
+        step(&format!("committed {message}"));
+        Ok(true)
+    })()
+    .map_err(|e| {
+        if switched {
+            format!(
+                "{e}\nnote: cb submit had already switched to the new branch {id} (from \
+                 {upstream_main}); your branch {} is unchanged (`git switch {}` to go back)",
+                esc(&branch),
+                esc(&branch)
+            )
+        } else {
+            e
+        }
+    })?;
+    if !committed {
         return Ok(());
     }
-    step(&format!("scored valid {value} (score.json)"));
-
-    // 9. The gate's rule 1: the branch adds exactly this one file to upstream main.
-    fetch()?;
-    let changed = git_str(
-        &repo,
-        &["diff", "--name-only", &format!("{upstream_main}...HEAD")],
-    )?;
-    let mut files: BTreeSet<&str> = changed.lines().filter(|l| !l.is_empty()).collect();
-    files.insert(&rel_str);
-    if files.len() != 1 {
-        let others: Vec<String> = files
-            .iter()
-            .filter(|f| **f != rel_str)
-            .map(|f| format!("  {}", esc(f)))
-            .collect();
-        return Err(format!(
-            "the branch must add exactly one file to {upstream_main} ({rel_str}), but it also \
-             changes:\n{}\nstart a new attempt from {upstream_main} with --id {}-<new-name>",
-            others.join("\n"),
-            esc(&login)
-        ));
-    }
-    step(&format!(
-        "the branch adds only {rel_str} to {upstream_main}"
-    ));
-
-    // 10.
-    let message = format!("{slug}: {id}");
-    git(&repo, &["add", "--", &rel_str])?;
-    git(&repo, &["commit", "-q", "-m", &message, "--", &rel_str])?;
-    step(&format!("committed {message}"));
 
     // 11-12. From here the commit exists, so a failure says what is left to run.
     let mut pr: Vec<String> = ["pr", "create", "--fill", "--base", "main"]
