@@ -12,7 +12,7 @@
 use crate::challenge::{challenge_type, Spec};
 use crate::preflight::{self, host, metrics, run_in, verify_infra, verify_ok};
 use crate::research::spec::ResearchSpec;
-use crate::{haskellpolicy, paths, policy, rustpolicy};
+use crate::{haskellpolicy, patch, paths, policy, rustpolicy};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -71,8 +71,14 @@ pub struct Gate {
     pub kind: Option<String>,
     /// Research: the single submission id the PR adds.
     pub submission: Option<String>,
-    /// Research: the parsed `submission.toml` as JSON.
+    /// Research: the parsed `submission.toml` as JSON. Patch: the patch header as JSON.
     pub declaration: Option<Value>,
+    /// Simple challenges: `patch` or `inplace`.
+    pub mode: Option<String>,
+    /// Patch: the git blob id of the patch file.
+    pub patch_sha: Option<String>,
+    /// Patch: `patch::tree_id` of the patched tree.
+    pub tree: Option<String>,
     pub errors: Vec<String>,
 }
 
@@ -80,13 +86,58 @@ impl Gate {
     pub fn json(&self, base: &str, head: &str) -> Value {
         json!({"ok": self.errors.is_empty(), "slug": self.slug, "runner": self.runner, "kit": self.kit,
                "type": self.kind, "submission": self.submission, "declaration": self.declaration,
+               "mode": self.mode, "patch_sha": self.patch_sha, "tree": self.tree,
                "base": base, "head": head, "errors": self.errors})
     }
 }
 
-/// Checks `base..head` in `repo` (a checkout of main with the PR head fetched)
-/// and, if allowed, writes the head's editable files to `out`.
+/// Escapes control characters (newlines included) in untrusted text, so that one message
+/// stays on one log line and cannot start a GitHub workflow command.
+pub(crate) fn esc(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// `gate_as` with no PR author.
+#[allow(dead_code)] // the CLI passes --actor through gate_as; tests call this
 pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate {
+    gate_as(repo, root, base, head, out, None)
+}
+
+/// Checks `base..head` in `repo` (a checkout of main with the PR head fetched)
+/// and, if allowed, writes the head's editable files (patch mode: the patched
+/// tree) to `out`. `actor` is the PR author's login; patch ids must start with it.
+pub fn gate_as(
+    repo: &Path,
+    root: &str,
+    base: &str,
+    head: &str,
+    out: &Path,
+    actor: Option<&str>,
+) -> Gate {
+    let mut g = gate_checks(repo, root, base, head, out, actor);
+    // Second layer: every message may quote PR paths or ids.
+    for e in &mut g.errors {
+        *e = esc(e);
+    }
+    g
+}
+
+fn gate_checks(
+    repo: &Path,
+    root: &str,
+    base: &str,
+    head: &str,
+    out: &Path,
+    actor: Option<&str>,
+) -> Gate {
     let mut g = Gate {
         slug: None,
         runner: None,
@@ -94,6 +145,9 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
         kind: None,
         submission: None,
         declaration: None,
+        mode: None,
+        patch_sha: None,
+        tree: None,
         errors: Vec::new(),
     };
     let caller_base = base;
@@ -126,15 +180,29 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
                 .unwrap_or("")
         })
         .collect();
+    // A PR that adds a patch plus other files still gets the patch-mode refusal,
+    // which lists every extra file: when exactly one touched challenge is in patch mode.
+    let patch_slugs: Vec<&&str> = slugs
+        .iter()
+        .filter(|s| {
+            !s.is_empty()
+                && Spec::load(&repo.join(root).join(s)).is_ok_and(|s| s.patch_mode().is_some())
+        })
+        .collect();
     let slug = match slugs.iter().collect::<Vec<_>>()[..] {
         [s] if !s.is_empty() => s.to_string(),
         [] => return fail(g, "empty diff".into()),
+        _ if patch_slugs.len() == 1 => patch_slugs[0].to_string(),
         _ => {
             return fail(
                 g,
                 format!(
                     "a submission must change exactly one challenge under {root}/; touches: {}",
-                    changed.join(", ")
+                    changed
+                        .iter()
+                        .map(|p| esc(p))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             )
         }
@@ -173,6 +241,24 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
     g.kind = Some("simple".into());
     g.runner = Some(spec.challenge.runner.clone());
     g.kit = spec.challenge.kit.clone();
+    // Patch mode never reaches the in-place checks below.
+    if spec.patch_mode().is_some() {
+        g.mode = Some("patch".into());
+        crate::patchgate::check(
+            &mut g,
+            repo,
+            root,
+            &slug,
+            &spec,
+            &base,
+            caller_base,
+            head,
+            actor,
+            out,
+        );
+        return g;
+    }
+    g.mode = Some("inplace".into());
     if spec.challenge.status != "open" {
         g.errors.push(format!(
             "challenge status is {:?}, not open",
@@ -180,8 +266,7 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
         ));
     }
     let editable: Vec<String> = spec
-        .paths
-        .editable
+        .editable()
         .iter()
         .map(|e| format!("{root}/{slug}/{}", e.trim_end_matches('/')))
         .collect();
@@ -205,19 +290,20 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
                     bytes += f.get(3).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0)
                 }
                 Some(mode) => g.errors.push(format!(
-                    "{path}: mode {mode} (symlink/gitlink) in the editable tree"
+                    "{}: mode {mode} (symlink/gitlink) in the editable tree",
+                    esc(path)
                 )),
                 None => {}
             }
             if !paths::is_canonical(path) {
-                g.errors.push(format!("{path}: path not canonical"));
+                g.errors.push(format!("{}: path not canonical", esc(path)));
             }
         }
     }
-    if bytes > spec.paths.max_bytes {
+    if bytes > spec.max_tree_bytes() {
         g.errors.push(format!(
             "editable tree is {bytes} bytes > max_bytes {}",
-            spec.paths.max_bytes
+            spec.max_tree_bytes()
         ));
     }
     if !g.errors.is_empty() {
@@ -231,7 +317,7 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
         }
     }
     if let Some(rust) = &spec.rust {
-        for e in &spec.paths.editable {
+        for e in spec.editable() {
             let dir = out.join(root).join(&slug).join(e.trim_end_matches('/'));
             if let Err(errs) = rustpolicy::check_dir(&dir, &rust.allow) {
                 g.errors.extend(errs);
@@ -240,7 +326,7 @@ pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate
     }
     if let Some(hs) = &spec.haskell {
         let base = repo.join(root).join(&slug).join("baseline");
-        for e in &spec.paths.editable {
+        for e in spec.editable() {
             let dir = out.join(root).join(&slug).join(e.trim_end_matches('/'));
             if let Err(errs) = haskellpolicy::check(&base, &dir, &hs.src) {
                 g.errors.extend(errs);
@@ -260,6 +346,35 @@ pub enum Source<'a> {
     Baseline,
     /// Files exported by `gate` (a directory mirroring the repo layout).
     Submission(&'a Path),
+    /// A directory that is the candidate tree itself.
+    Tree(&'a Path),
+    /// Patch mode: the candidate tree of the landed `submissions/<id>.patch` (the id, the tree).
+    Landed(&'a str, &'a Path),
+}
+
+/// The git blob id of the landed `<root>/<slug>/submissions/<id>.patch`, as the gate records
+/// it in `patch_sha`. git runs in the submissions dir and names the file by its (validated)
+/// file name, so a relative `root` works whatever the working directory's repo is.
+pub(crate) fn patch_blob_id(root: &Path, slug: &str, id: &str) -> Result<String, String> {
+    if !patch::is_id(id) {
+        return Err(format!("submission id {:?} is not a valid id", esc(id)));
+    }
+    let subs = root.join(slug).join("submissions");
+    git_str(
+        &subs,
+        &["hash-object", "--no-filters", "--", &format!("{id}.patch")],
+    )
+}
+
+/// Materialises `<root>/<slug>/submissions/<id>.patch` (or a patch file at `path`) into a scratch dir.
+pub fn patched_tree(root: &Path, slug: &str, patch_file: &Path) -> Result<PathBuf, String> {
+    let dir = root.join(slug);
+    let spec = Spec::load(&dir)?;
+    let bytes = std::fs::read(patch_file).map_err(|e| format!("{}: {e}", patch_file.display()))?;
+    let out = paths::scratch(&format!("patched-{slug}"));
+    patch::materialise(&dir, &spec, &bytes, &out)
+        .map_err(|e| format!("{}: {}", patch_file.display(), e.join("; ")))?;
+    Ok(out)
 }
 
 /// Builds and scores one challenge. Setup and build run as the current user
@@ -284,17 +399,57 @@ fn fill_editable(ws: &Path, editable: &str, from: &Path) -> Result<(), String> {
     }
 }
 
-/// The current record's commit and its editable tree, extracted with
-/// `git archive` from the repo that holds `root` (for `score --against`).
+/// The current record and its editable tree (for `score --against-record`).
+/// Patch mode: the record's submission id (or "baseline") and its tree, built
+/// from `baseline/` and `submissions/<id>.patch`. In-place: its commit and the
+/// editable tree extracted with `git archive` from the repo that holds `root`.
 pub fn record_tree(root: &Path, slug: &str) -> Result<Option<(String, PathBuf)>, String> {
+    let spec = Spec::load(&root.join(slug))?;
+    if spec.patch_mode().is_some() {
+        let results = read_results(root, slug)?;
+        let Some(rec) = current_record(&results) else {
+            return Ok(None);
+        };
+        let Some(id) = patch_record_id(rec) else {
+            return Err("the current record names no submission".into());
+        };
+        if id == "baseline" {
+            return Ok(Some((id.into(), root.join(slug).join("baseline"))));
+        }
+        if !patch::is_id(id) {
+            return Err(format!(
+                "the current record's submission id {id:?} is not a valid id"
+            ));
+        }
+        let file = root
+            .join(slug)
+            .join("submissions")
+            .join(format!("{id}.patch"));
+        if !file.is_file() {
+            return Err(format!(
+                "the current record's patch {id} is missing ({})",
+                file.display()
+            ));
+        }
+        // The file must be the bytes that were measured when it was promoted.
+        let Some(promoted) = rec["patch_sha"].as_str() else {
+            return Err(format!(
+                "the current record {id} has no patch_sha: its patch file cannot be checked"
+            ));
+        };
+        let now = patch_blob_id(root, slug, id)?;
+        if now != promoted {
+            return Err(format!(
+                "the current record's patch {id} has changed since it was promoted: blob {now}, promoted {}",
+                esc(promoted)
+            ));
+        }
+        return Ok(Some((id.into(), patched_tree(root, slug, &file)?)));
+    }
     let Some(commit) = record_commit(root, slug)? else {
         return Ok(None);
     };
-    let spec = Spec::load(&root.join(slug))?;
-    let [editable] = &spec.paths.editable[..] else {
-        return Err("one editable path supported".into());
-    };
-    let editable = editable.trim_end_matches('/');
+    let editable = spec.candidate_dir()?;
     let out = paths::scratch(&format!("record-{slug}"));
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     // Paths relative to the repo top, which git archive wants.
@@ -325,10 +480,11 @@ pub fn score(
 ) -> Result<Value, String> {
     let dir = root.join(slug);
     let spec = Spec::load(&dir)?;
-    let [editable] = &spec.paths.editable[..] else {
-        return Err("one editable path supported".into());
-    };
-    let editable = editable.trim_end_matches('/');
+    let editable = spec.candidate_dir()?;
+    let patch_mode = spec.patch_mode().is_some();
+    if patch_mode && matches!(source, Source::AsIs) {
+        return Err("patch mode: give --patch, --id, --baseline or --submission".into());
+    }
     // World-readable scratch copy: `nobody` can read and run it, not write it.
     let ws = paths::scratch(&format!("score-{slug}"));
     let status = Command::new("cp")
@@ -350,6 +506,17 @@ pub fn score(
                 .join(slug)
                 .join(editable),
         ),
+        Source::Tree(t) | Source::Landed(_, t) => Some(t.to_path_buf()),
+    };
+    // Patch mode: the claim says what it scored, so `record` can tie it to the attempt.
+    let submission = match source {
+        Source::Baseline => Some("baseline"),
+        Source::Landed(id, _) => Some(id),
+        _ => None,
+    };
+    let tree = match &fill {
+        Some(from) if patch_mode => Some(patch::tree_id(from)?),
+        _ => None,
     };
     if let Some(from) = fill {
         fill_editable(&ws, editable, &from)?;
@@ -369,6 +536,12 @@ pub fn score(
         .unwrap_or_default();
     let mut out = json!({"schema": RESULTS_SCHEMA, "slug": slug, "host": host(), "host_policy": preflight::host_policy(),
                          "sandboxed": sandbox, "expr": spec.objective.expr});
+    if patch_mode {
+        out["tree"] = tree.into();
+        if let Some(id) = submission {
+            out["submission"] = id.into();
+        }
+    }
     let setup = run_in(false, &env, &ws, &spec.commands.setup, 0);
     if !setup.ok {
         out["status"] = "infra_failed".into();
@@ -477,20 +650,22 @@ pub fn score(
     if out["status"] == "rejected" {
         out["reason"] = "wall-time guard: regressed".into();
     }
-    if let (Some(rw), Some((commit, _))) = (&rec_ws, against) {
+    // `rec` is the record's commit, or its submission id in patch mode.
+    if let (Some(rw), Some((rec, _))) = (&rec_ws, against) {
         let rv = run_in(sandbox, &env, rw, &spec.commands.verify, seed);
         let rs = run_in(sandbox, &env, rw, &spec.commands.score, seed);
         let r_value =
             metrics(&rs).and_then(|m| m.get(&spec.objective.expr).and_then(Value::as_f64));
         match (verify_ok(&rv), r_value, value) {
             (true, Some(r), Some(c)) if r != 0.0 => {
-                out["paired"] = json!({"commit": commit, "value": r, "ratio": c / r});
+                let key = if patch_mode { "submission" } else { "commit" };
+                out["paired"] = json!({key: rec, "value": r, "ratio": c / r});
             }
             _ => {
                 if out["status"] == "valid" {
                     out["status"] = "infra_failed".into();
                     out["reason"] = format!(
-                        "the record ({commit}) did not verify and score on this sample: {}",
+                        "the record ({rec}) did not verify and score on this sample: {}",
                         if verify_ok(&rv) {
                             rs.detail
                         } else {
@@ -527,6 +702,62 @@ pub struct Attempt<'a> {
     pub by: &'a str,
     pub model: &'a str,
     pub at: &'a str,
+    /// Patch mode: the submission id the attempt is for.
+    pub submission: Option<&'a str>,
+    /// Patch mode: header and provenance fields to record (see `META_KEYS`).
+    pub meta: Option<&'a Value>,
+}
+
+/// The identity a record is compared by: `submission` if the entry has one, else `commit`.
+pub fn record_identity(entry: &Value) -> Option<&str> {
+    entry["submission"]
+        .as_str()
+        .or_else(|| entry["commit"].as_str())
+}
+
+/// Patch mode: the record entry's submission id; a `baseline` entry written before `record`
+/// named its submission counts as "baseline".
+fn patch_record_id(rec: &Value) -> Option<&str> {
+    match (rec["submission"].as_str(), rec["status"].as_str()) {
+        (Some(id), _) => Some(id),
+        (None, Some("baseline")) => Some("baseline"),
+        (None, _) => None,
+    }
+}
+
+/// The `Attempt::meta` keys an entry records; any other key is dropped.
+const META_KEYS: [&str; 7] = [
+    "builds_on",
+    "harness",
+    "summary",
+    "pr",
+    "by_id",
+    "patch_sha",
+    "tree",
+];
+/// Longest meta string an entry records, in characters.
+const MAX_META_CHARS: usize = 200;
+
+/// Untrusted header text as an entry records it: invisible characters (`patch::is_invisible`)
+/// dropped, then cut to `MAX_META_CHARS`.
+fn header_text(s: &str) -> String {
+    s.chars()
+        .filter(|c| !patch::is_invisible(*c))
+        .take(MAX_META_CHARS)
+        .collect()
+}
+
+/// The recordable part of `meta`: `META_KEYS` only, strings through `header_text`, numbers
+/// as they are, anything else dropped.
+fn meta_fields(meta: &Value) -> Vec<(&'static str, Value)> {
+    META_KEYS
+        .iter()
+        .filter_map(|&k| match &meta[k] {
+            Value::String(s) => Some((k, header_text(s).into())),
+            n @ Value::Number(_) => Some((k, n.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 fn results_path(root: &Path, slug: &str) -> PathBuf {
@@ -555,10 +786,75 @@ pub fn current_record(results: &[Value]) -> Option<&Value> {
         .find(|r| matches!(r["status"].as_str(), Some("promoted") | Some("baseline")))
 }
 
+/// Patch mode: ties the runs to the attempt, and the attempt to the landed patch's one verdict.
+/// A promotion or baseline run must name the submission it scored; a pr run must have scored
+/// the tree the gate built. A landed patch is decided once: a promotion for an id that already
+/// has a `promoted`, `valid_not_promoted` or `rejected` promotion entry is refused.
+fn check_patch_runs(
+    results: &[Value],
+    runs: &[Value],
+    a: &Attempt,
+    id: &str,
+) -> Result<(), String> {
+    match a.stage {
+        "pr" => {
+            let Some(want) = a.meta.and_then(|m| m["tree"].as_str()) else {
+                return Err("stage pr: the gate names no tree to check the run against".into());
+            };
+            if let Some(r) = runs.iter().find(|r| r["tree"].as_str() != Some(want)) {
+                return Err(format!(
+                    "a run scored tree {}, not the gate's tree {}",
+                    esc(&r["tree"].to_string()),
+                    esc(want)
+                ));
+            }
+        }
+        _ => {
+            if let Some(r) = runs.iter().find(|r| r["submission"].as_str() != Some(id)) {
+                return Err(format!(
+                    "a run scored submission {}, not {id}",
+                    esc(&r["submission"].to_string())
+                ));
+            }
+        }
+    }
+    if a.stage == "promotion" {
+        let decided = results.iter().find(|r| {
+            r["stage"] == "promotion"
+                && r["submission"] == id
+                && matches!(
+                    r["status"].as_str(),
+                    Some("promoted" | "valid_not_promoted" | "rejected")
+                )
+        });
+        if let Some(r) = decided {
+            return Err(format!(
+                "submission {id} is already decided ({}): a landed patch gets one verdict",
+                esc(r["status"].as_str().unwrap_or("?"))
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Decides and appends one attempt. `runs` are score outputs: two independent
 /// runs for promotion and baseline, one claim for a PR.
 pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Value, String> {
     let spec = Spec::load(&root.join(slug))?;
+    let patch_mode = spec.patch_mode().is_some();
+    // Patch mode: every entry names its submission; a baseline's is "baseline".
+    let submission = match (patch_mode, a.stage, a.submission) {
+        (true, "baseline", _) => Some("baseline"),
+        (true, _, Some(id)) if patch::is_id(id) => Some(id),
+        (true, _, Some(id)) => {
+            return Err(format!("submission id {:?} is not a valid id", esc(id)))
+        }
+        (true, stage, None) => {
+            return Err(format!("patch mode: stage {stage} needs a submission id"))
+        }
+        (false, _, Some(_)) => return Err("a submission id is for patch-mode challenges".into()),
+        (false, _, None) => None,
+    };
     let results = read_results(root, slug)?;
     let m = spec.objective.min_improvement_bips as f64 / 10_000.0;
     let maximise = spec.challenge.direction == "maximise";
@@ -573,6 +869,9 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
     if runs.iter().any(|r| r["slug"] != slug) {
         return Err("a run is for a different challenge".into());
     }
+    if let Some(id) = submission {
+        check_patch_runs(&results, runs, a, id)?;
+    }
     let statuses: Vec<&str> = runs
         .iter()
         .map(|r| r["status"].as_str().unwrap_or("infra_failed"))
@@ -585,11 +884,16 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
     // different samples.
     let ratios: Vec<Option<f64>> = runs.iter().map(|r| r["paired"]["ratio"].as_f64()).collect();
     let paired = a.stage == "promotion" && ratios.iter().all(Option::is_some);
-    let record_commit_now = record.and_then(|r| r["commit"].as_str());
+    // Which record the runs were paired against: its submission id in patch mode, else its commit.
+    let (paired_key, record_now) = if patch_mode {
+        ("submission", record.and_then(patch_record_id))
+    } else {
+        ("commit", record.and_then(record_identity))
+    };
     let stale = paired
         && runs
             .iter()
-            .any(|r| r["paired"]["commit"].as_str() != record_commit_now);
+            .any(|r| r["paired"][paired_key].as_str() != record_now);
     // What the runs are compared on: candidate/record when paired, else the value.
     let compared = if paired { &ratios } else { &values };
     // Whether one run, on its own, clears the bar against the record.
@@ -632,7 +936,7 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
                 "infra_failed",
                 format!(
                     "paired against a record other than the current one ({})",
-                    record_commit_now.unwrap_or("none")
+                    record_now.unwrap_or("none")
                 ),
             )
         } else if !agree && a.stage == "baseline" {
@@ -692,7 +996,7 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
             }
         };
     let mean = values.iter().flatten().sum::<f64>() / values.iter().flatten().count().max(1) as f64;
-    let entry = json!({
+    let mut entry = json!({
         "schema": RESULTS_SCHEMA, "at": a.at, "stage": a.stage, "status": status, "reason": reason,
         "slug": slug, "commit": a.commit, "by": a.by, "model": a.model,
         "expr": spec.objective.expr, "value": if values.iter().all(Option::is_some) { json!(mean) } else { Value::Null },
@@ -702,6 +1006,14 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
                                            // which inputs were scored (e.g. a fresh pool's provenance)
                                            "verify_detail": r["verify"]["detail"]})).collect::<Vec<_>>(),
     });
+    if let Some(id) = submission {
+        entry["submission"] = id.into();
+        // Patch mode: the model comes from a patch header or a gate.json, untrusted.
+        entry["model"] = header_text(a.model).into();
+        for (k, v) in a.meta.map(meta_fields).unwrap_or_default() {
+            entry[k] = v;
+        }
+    }
     let path = results_path(root, slug);
     let mut line = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
     line.push('\n');
@@ -752,6 +1064,18 @@ pub fn comment(gate: &Value, claim: Option<&Value>, entry: Option<&Value>) -> St
     }
     let slug = md(gate["slug"].as_str().unwrap_or("?"));
     out += &format!("Challenge: `{slug}`\n\n");
+    let patch = gate["mode"] == "patch";
+    if patch {
+        let id = md(gate["submission"].as_str().unwrap_or("?"));
+        // `md` is shared with in-place comments; invisible characters are dropped first.
+        let summary = gate["declaration"]["summary"].as_str();
+        match summary.map(|s| md(&patch::strip_invisible(s))) {
+            Some(summary) if !summary.trim().is_empty() => {
+                out += &format!("Submission: `{id}` — {}\n\n", summary.trim())
+            }
+            _ => out += &format!("Submission: `{id}`\n\n"),
+        }
+    }
     match claim {
         None => out += "No score was produced (the score job failed before writing one).\n",
         Some(c) => {
@@ -785,7 +1109,11 @@ pub fn comment(gate: &Value, claim: Option<&Value>, entry: Option<&Value>) -> St
             md(e["reason"].as_str().unwrap_or(""))
         );
     }
-    out += "_This score is a claim from the PR run. On merge, two clean runs on `main` with fresh seeds decide the record._\n";
+    out += if patch {
+        "_This score is a claim from the PR run. A patch that verifies is landed on main and scored twice with fresh seeds; that decides the record._\n"
+    } else {
+        "_This score is a claim from the PR run. On merge, two clean runs on `main` with fresh seeds decide the record._\n"
+    };
     out
 }
 
@@ -793,6 +1121,7 @@ pub fn comment(gate: &Value, claim: Option<&Value>, entry: Option<&Value>) -> St
 pub(crate) mod tests {
     use super::*;
     use crate::challenge::scaffold;
+    use crate::patchgate::tests::{patch_repo, P40};
 
     pub(crate) fn sh(dir: &Path, script: &str) {
         let ok = Command::new("bash")
@@ -836,6 +1165,59 @@ pub(crate) mod tests {
         git_str(dir, &["rev-parse", "HEAD"]).unwrap()
     }
 
+    /// Two baseline scores, then `record` at stage `baseline`.
+    pub(crate) fn record_baseline(root: &Path) {
+        let b = [
+            score(root, "toy", Source::Baseline, false, None).unwrap(),
+            score(root, "toy", Source::Baseline, false, None).unwrap(),
+        ];
+        let at = Attempt {
+            stage: "baseline",
+            commit: "c0",
+            by: "baseline",
+            model: "",
+            at: "t0",
+            submission: None,
+            meta: None,
+        };
+        assert_eq!(record(root, "toy", &b, &at).unwrap()["status"], "baseline");
+    }
+
+    /// Appends a `promoted` entry for patch `id` to toy's results.jsonl, with the file's
+    /// `patch_sha` when it exists.
+    pub(crate) fn promote(root: &Path, id: &str) {
+        use std::io::Write;
+        let mut entry = json!({"schema": RESULTS_SCHEMA, "slug": "toy", "stage": "promotion",
+                           "status": "promoted", "submission": id, "commit": "c1", "value": 45.0});
+        if let Ok(sha) = patch_blob_id(root, "toy", id) {
+            entry["patch_sha"] = sha.into();
+        }
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(results_path(root, "toy"))
+            .and_then(|mut f| writeln!(f, "{entry}"))
+            .unwrap();
+    }
+
+    /// `patch_repo()` with a recorded baseline and `alice-first` promoted from PR 7, its
+    /// header fields recorded as `record` writes them.
+    pub(crate) fn patch_repo_with_results() -> PathBuf {
+        use std::io::Write;
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let entry = json!({"schema": RESULTS_SCHEMA, "slug": "toy", "stage": "promotion", "at": "t2",
+                           "status": "promoted", "submission": "alice-first", "commit": "c1", "value": 45.0,
+                           "by": "alice", "model": "m1", "builds_on": "baseline", "summary": "lower",
+                           "harness": "h", "pr": 7});
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(results_path(&root, "toy"))
+            .and_then(|mut f| writeln!(f, "{entry}"))
+            .unwrap();
+        dir
+    }
+
     #[test]
     fn gate_allows_an_editable_change_and_exports_it() {
         let dir = repo();
@@ -844,10 +1226,18 @@ pub(crate) mod tests {
         let g = gate(&dir, "challenges", "main", &h, &out);
         assert!(g.errors.is_empty(), "{:?}", g.errors);
         assert_eq!(g.slug.as_deref(), Some("toy"));
+        assert_eq!(g.mode.as_deref(), Some("inplace"));
+        assert_eq!(g.json("main", &h)["mode"], "inplace");
         assert_eq!(
             std::fs::read_to_string(out.join("challenges/toy/candidate/answer")).unwrap(),
             "60\n"
         );
+    }
+
+    #[test]
+    fn esc_escapes_control_characters_only() {
+        assert_eq!(esc("a/b \"c\" é"), "a/b \"c\" é");
+        assert_eq!(esc("x\n::y\r\t\u{1b}"), "x\\n::y\\r\\t\\u{1b}");
     }
 
     #[test]
@@ -892,6 +1282,8 @@ pub(crate) mod tests {
             by: "baseline",
             model: "",
             at: "t0",
+            submission: None,
+            meta: None,
         };
         let b = [run(Source::Baseline), run(Source::Baseline)];
         assert_eq!(b[0]["status"], "valid", "{}", b[0]);
@@ -965,6 +1357,8 @@ pub(crate) mod tests {
             by: "baseline",
             model: "",
             at: "t0",
+            submission: None,
+            meta: None,
         };
         let b = [
             score(&root, "toy", Source::Baseline, false, None).unwrap(),
@@ -1015,6 +1409,8 @@ pub(crate) mod tests {
             by: "b",
             model: "",
             at: "t",
+            submission: None,
+            meta: None,
         };
         let v = |x: f64| json!({"slug": "toy", "status": "valid", "value": x});
         assert_eq!(
@@ -1035,6 +1431,8 @@ pub(crate) mod tests {
             by: "b",
             model: "",
             at: "t",
+            submission: None,
+            meta: None,
         };
         let v = |x: f64| json!({"slug": "toy", "status": "valid", "value": x});
         record(&root, "toy", &[v(50.0), v(50.0)], &base).unwrap();
@@ -1165,5 +1563,495 @@ pub(crate) mod tests {
         );
         let refused = comment(&json!({"ok": false, "errors": ["x: outside"]}), None, None);
         assert!(refused.contains("Refused"));
+    }
+
+    #[test]
+    fn comment_for_a_patch_submission() {
+        let gate = json!({"ok": true, "type": "simple", "mode": "patch", "slug": "toy", "submission": "bob-lower",
+                          "declaration": {"summary": "lower <script>@everyone"}});
+        let c = comment(
+            &gate,
+            Some(&json!({"status": "valid", "value": 40.0, "expr": "value"})),
+            None,
+        );
+        assert!(c.contains("Submission: `bob-lower`"));
+        assert!(!c.contains("<script>") && !c.contains("@everyone"));
+        assert!(c.contains("landed on main and scored twice"));
+        assert!(!c.contains("On merge"));
+    }
+
+    #[test]
+    fn the_submission_line_carries_no_invisible_characters() {
+        let all: String = crate::patch::tests::INVISIBLE.iter().collect();
+        let gate = json!({"ok": true, "mode": "patch", "slug": "toy", "submission": "bob-lower",
+                          "declaration": {"summary": format!("lower{all}er")}});
+        let c = comment(&gate, None, None);
+        let line = c.lines().find(|l| l.starts_with("Submission:")).unwrap();
+        assert_eq!(line, "Submission: `bob-lower` — lowerer");
+    }
+
+    #[test]
+    fn header_text_drops_every_invisible_character() {
+        let all: String = crate::patch::tests::INVISIBLE.iter().collect();
+        assert_eq!(header_text(&format!("a{all}b")), "ab");
+    }
+
+    #[test]
+    fn patch_comment_neutralises_the_id_and_survives_missing_fields() {
+        // An id from the gate goes through `md` too, and a gate without one still comments.
+        let gate = json!({"ok": true, "mode": "patch", "slug": "toy", "submission": "x`<b>[y](z)@a",
+                          "declaration": {"summary": null}});
+        let c = comment(&gate, None, None);
+        assert!(
+            !c.contains("<b>") && !c.contains("](") && !c.contains("@a"),
+            "{c}"
+        );
+        let c = comment(
+            &json!({"ok": true, "mode": "patch", "slug": "toy", "submission": null}),
+            None,
+            None,
+        );
+        assert!(c.contains("Submission: `?`") && !c.contains(" — "), "{c}");
+        let refused = comment(
+            &json!({"ok": false, "mode": "patch", "submission": null, "errors": ["e"]}),
+            None,
+            None,
+        );
+        assert!(
+            refused.contains("Refused") && !refused.contains("Submission:"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn inplace_comment_is_unchanged() {
+        let gate = json!({"ok": true, "mode": "inplace", "slug": "toy"});
+        let c = comment(
+            &gate,
+            Some(&json!({"status": "valid", "value": 1.0, "expr": "v"})),
+            None,
+        );
+        assert_eq!(
+            c,
+            "<!-- cb:score -->\n### Challenge builder\n\nChallenge: `toy`\n\n| status | valid | value | 1 (v) |\n|---|---|---|---|\n\n_This score is a claim from the PR run. On merge, two clean runs on `main` with fresh seeds decide the record._\n"
+        );
+    }
+
+    #[test]
+    fn score_a_patch_file_and_a_landed_id() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let f = dir.join("p.patch");
+        std::fs::write(&f, P40).unwrap();
+        let t = patched_tree(&root, "toy", &f).unwrap();
+        let c = score(&root, "toy", Source::Tree(&t), false, None).unwrap();
+        assert_eq!(c["status"], "valid");
+        assert_eq!(c["value"], 40.0);
+        let t = patched_tree(
+            &root,
+            "toy",
+            &root.join("toy/submissions/alice-first.patch"),
+        )
+        .unwrap();
+        assert_eq!(
+            score(&root, "toy", Source::Tree(&t), false, None).unwrap()["value"],
+            45.0
+        );
+        assert!(score(&root, "toy", Source::AsIs, false, None)
+            .unwrap_err()
+            .contains("patch mode"));
+    }
+
+    #[test] // Review Focus 3
+    fn pairing_works_when_the_record_is_the_baseline_or_the_candidate_itself() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root); // results.jsonl: baseline, submission "baseline"
+        let (id, tree) = record_tree(&root, "toy").unwrap().unwrap();
+        assert_eq!(id, "baseline");
+        let cand = patched_tree(
+            &root,
+            "toy",
+            &root.join("toy/submissions/alice-first.patch"),
+        )
+        .unwrap();
+        let c = score(&root, "toy", Source::Tree(&cand), false, Some((&id, &tree))).unwrap();
+        assert_eq!(c["paired"]["submission"], "baseline");
+        assert_eq!(c["paired"]["ratio"], 45.0 / 50.0);
+        promote(&root, "alice-first"); // helper: append a promoted entry
+        let (id, tree) = record_tree(&root, "toy").unwrap().unwrap();
+        assert_eq!(id, "alice-first");
+        let c = score(&root, "toy", Source::Tree(&cand), false, Some((&id, &tree))).unwrap();
+        assert_eq!(c["paired"]["ratio"], 1.0);
+    }
+
+    /// One un-paired score claim for the landed patch `id`.
+    fn claim_for(root: &Path, id: &str) -> Value {
+        let t = patched_tree(
+            root,
+            "toy",
+            &root.join(format!("toy/submissions/{id}.patch")),
+        )
+        .unwrap();
+        score(root, "toy", Source::Tree(&t), false, None).unwrap()
+    }
+
+    /// Two scores of `tree`, as submission `id`, each paired against the current record.
+    fn paired_runs_of(root: &Path, id: &str, tree: &Path) -> Vec<Value> {
+        let (rec, rec_tree) = record_tree(root, "toy").unwrap().unwrap();
+        (0..2)
+            .map(|_| {
+                score(
+                    root,
+                    "toy",
+                    Source::Landed(id, tree),
+                    false,
+                    Some((&rec, &rec_tree)),
+                )
+                .unwrap()
+            })
+            .collect()
+    }
+
+    /// Two scores of the landed patch `id`, paired against the current record.
+    fn paired_runs(root: &Path, id: &str) -> Vec<Value> {
+        let t = patched_tree(
+            root,
+            "toy",
+            &root.join(format!("toy/submissions/{id}.patch")),
+        )
+        .unwrap();
+        paired_runs_of(root, id, &t)
+    }
+
+    /// Two paired scores, as submission `id`, of a tree whose answer is `n`.
+    fn paired_runs_for_answer(root: &Path, id: &str, n: u32) -> Vec<Value> {
+        let f = paths::scratch("answer-patch");
+        std::fs::write(&f, P40.replace("+40", &format!("+{n}"))).unwrap();
+        let t = patched_tree(root, "toy", &f).unwrap();
+        paired_runs_of(root, id, &t)
+    }
+
+    #[test]
+    fn patch_attempts_carry_their_identity_and_header() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let claim = claim_for(&root, "alice-first");
+        let meta = json!({"builds_on": "baseline", "summary": "lower", "harness": "h", "pr": 7, "by_id": 99,
+                          "patch_sha": "abc", "tree": claim["tree"], "extra": "dropped"});
+        let a = Attempt {
+            stage: "pr",
+            commit: "c1",
+            by: "alice",
+            model: "m",
+            at: "t1",
+            submission: Some("alice-first"),
+            meta: Some(&meta),
+        };
+        let e = record(&root, "toy", &[claim], &a).unwrap();
+        assert_eq!(e["status"], "valid_claim_better");
+        assert_eq!(e["submission"], "alice-first");
+        assert_eq!(e["summary"], "lower");
+        assert_eq!(e["pr"], 7);
+        assert!(e.get("extra").is_none());
+        // Controller ruling: the fixture's results.jsonl starts with another entry.
+        let results = read_results(&root, "toy").unwrap();
+        let base = results.iter().find(|e| e["stage"] == "baseline").unwrap();
+        assert_eq!(base["submission"], "baseline");
+    }
+
+    #[test]
+    fn promotion_decides_against_the_record_by_submission() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let runs = paired_runs(&root, "alice-first"); // two claims paired against "baseline"
+        let a = Attempt {
+            stage: "promotion",
+            commit: "c2",
+            by: "alice",
+            model: "",
+            at: "t2",
+            submission: Some("alice-first"),
+            meta: None,
+        };
+        assert_eq!(
+            record(&root, "toy", &runs, &a).unwrap()["status"],
+            "promoted"
+        );
+        assert_eq!(
+            record_identity(current_record(&read_results(&root, "toy").unwrap()).unwrap()),
+            Some("alice-first")
+        );
+        // Runs of another patch paired against "baseline" are now stale.
+        let runs: Vec<Value> = runs
+            .into_iter()
+            .map(|mut r| {
+                r["submission"] = "bob-x".into();
+                r
+            })
+            .collect();
+        let a2 = Attempt {
+            submission: Some("bob-x"),
+            ..a
+        };
+        assert_eq!(
+            record(&root, "toy", &runs, &a2).unwrap()["status"],
+            "infra_failed"
+        );
+    }
+
+    #[test]
+    fn a_large_jump_is_promoted_without_review() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let runs = paired_runs_for_answer(&root, "bob-big", 10); // 5x better than the baseline's 50
+        let a = Attempt {
+            stage: "promotion",
+            commit: "c",
+            by: "bob",
+            model: "",
+            at: "t",
+            submission: Some("bob-big"),
+            meta: None,
+        };
+        assert_eq!(
+            record(&root, "toy", &runs, &a).unwrap()["status"],
+            "promoted"
+        );
+    }
+
+    #[test]
+    fn meta_fields_cut_strings_and_drop_other_values() {
+        let long = "x".repeat(300);
+        let meta = json!({"summary": long, "harness": null, "builds_on": {"a": 1}, "tree": [1, 2],
+                          "pr": 7, "patch_sha": "a\nb"});
+        let f: serde_json::Map<String, Value> = meta_fields(&meta)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(f["summary"].as_str().unwrap().chars().count(), 200);
+        assert_eq!(f["pr"], 7);
+        assert_eq!(f["patch_sha"], "ab");
+        for dropped in ["harness", "builds_on", "tree"] {
+            assert!(!f.contains_key(dropped), "{dropped}: {f:?}");
+        }
+    }
+
+    fn one_claim() -> [Value; 1] {
+        [json!({"slug": "toy", "status": "valid", "value": 45.0})]
+    }
+
+    #[test]
+    fn record_refuses_an_invalid_submission_id() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let a = Attempt {
+            stage: "pr",
+            commit: "c",
+            by: "a",
+            model: "",
+            at: "t",
+            submission: Some("../x\n"),
+            meta: None,
+        };
+        let e = record(&root, "toy", &one_claim(), &a).unwrap_err();
+        assert!(e.contains("not a valid id") && !e.contains('\n'), "{e}");
+    }
+
+    #[test]
+    fn record_refuses_a_patch_attempt_without_an_id() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let a = Attempt {
+            stage: "pr",
+            commit: "c",
+            by: "a",
+            model: "",
+            at: "t",
+            submission: None,
+            meta: None,
+        };
+        let e = record(&root, "toy", &one_claim(), &a).unwrap_err();
+        assert!(e.contains("needs a submission id"), "{e}");
+        let runs = [one_claim()[0].clone(), one_claim()[0].clone()];
+        let p = Attempt {
+            stage: "promotion",
+            ..a
+        };
+        let e = record(&root, "toy", &runs, &p).unwrap_err();
+        assert!(e.contains("needs a submission id"), "{e}");
+    }
+
+    #[test]
+    fn record_refuses_a_submission_id_in_place() {
+        let dir = repo();
+        let root = dir.join("challenges");
+        let a = Attempt {
+            stage: "pr",
+            commit: "c",
+            by: "a",
+            model: "",
+            at: "t",
+            submission: Some("alice-first"),
+            meta: None,
+        };
+        let e = record(&root, "toy", &one_claim(), &a).unwrap_err();
+        assert!(e.contains("patch-mode"), "{e}");
+    }
+
+    #[test]
+    fn the_model_of_an_in_place_attempt_is_stored_as_given() {
+        let dir = repo();
+        let root = dir.join("challenges");
+        let model = format!("{}\nm", "y".repeat(300));
+        let a = Attempt {
+            stage: "baseline",
+            commit: "c",
+            by: "b",
+            model: &model,
+            at: "t",
+            submission: None,
+            meta: None,
+        };
+        let runs = [one_claim()[0].clone(), one_claim()[0].clone()];
+        assert_eq!(
+            record(&root, "toy", &runs, &a).unwrap()["model"],
+            model.as_str()
+        );
+    }
+
+    #[test]
+    fn record_tree_refuses_a_record_patch_changed_since_promotion() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        promote(&root, "alice-first"); // with the file's patch_sha
+        let (id, _) = record_tree(&root, "toy").unwrap().unwrap();
+        assert_eq!(id, "alice-first");
+        let promoted = patch_blob_id(&root, "toy", "alice-first").unwrap();
+        let file = root.join("toy/submissions/alice-first.patch");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("+45", "+41")).unwrap();
+        let now = patch_blob_id(&root, "toy", "alice-first").unwrap();
+        let e = record_tree(&root, "toy").unwrap_err();
+        assert!(
+            e.contains("alice-first") && e.contains(&promoted) && e.contains(&now),
+            "{e}"
+        );
+        // A promoted entry with no patch_sha fails closed.
+        std::fs::write(&file, text).unwrap();
+        use std::io::Write;
+        let entry = json!({"slug": "toy", "stage": "promotion", "status": "promoted",
+                           "submission": "alice-first", "value": 45.0});
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(results_path(&root, "toy"))
+            .and_then(|mut f| writeln!(f, "{entry}"))
+            .unwrap();
+        let e = record_tree(&root, "toy").unwrap_err();
+        assert!(e.contains("no patch_sha"), "{e}");
+    }
+
+    #[test]
+    fn record_ties_patch_runs_to_what_they_scored() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        // Baseline runs must say they scored the baseline.
+        let base = score(&root, "toy", Source::Baseline, false, None).unwrap();
+        assert_eq!(base["submission"], "baseline");
+        let at = |stage, submission, meta| Attempt {
+            stage,
+            commit: "c",
+            by: "alice",
+            model: "",
+            at: "t",
+            submission,
+            meta,
+        };
+        let mut other = base.clone();
+        other["submission"] = "alice-first".into();
+        let e = record(
+            &root,
+            "toy",
+            &[base.clone(), other],
+            &at("baseline", None, None),
+        )
+        .unwrap_err();
+        assert!(e.contains("not baseline"), "{e}");
+        record(
+            &root,
+            "toy",
+            &[base.clone(), base],
+            &at("baseline", None, None),
+        )
+        .unwrap();
+        // Promotion runs of alice-first recorded under bob-x are refused; under alice-first, accepted.
+        let runs = paired_runs(&root, "alice-first");
+        let e = record(&root, "toy", &runs, &at("promotion", Some("bob-x"), None)).unwrap_err();
+        assert!(e.contains("alice-first") && e.contains("not bob-x"), "{e}");
+        let e = record(
+            &root,
+            "toy",
+            &runs,
+            &at("promotion", Some("alice-first"), None),
+        )
+        .unwrap();
+        assert_eq!(e["status"], "promoted");
+        // A pr run must have scored the gate's tree.
+        let claim = claim_for(&root, "alice-first");
+        assert_eq!(claim["tree"].as_str().unwrap().len(), 40);
+        let gate = json!({"tree": "0".repeat(40)});
+        let e = record(
+            &root,
+            "toy",
+            std::slice::from_ref(&claim),
+            &at("pr", Some("alice-first"), Some(&gate)),
+        )
+        .unwrap_err();
+        assert!(e.contains("not the gate's tree"), "{e}");
+        let e = record(
+            &root,
+            "toy",
+            std::slice::from_ref(&claim),
+            &at("pr", Some("alice-first"), None),
+        )
+        .unwrap_err();
+        assert!(e.contains("names no tree"), "{e}");
+        let gate = json!({"tree": claim["tree"]});
+        record(
+            &root,
+            "toy",
+            &[claim],
+            &at("pr", Some("alice-first"), Some(&gate)),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn in_place_claims_carry_no_submission_or_tree() {
+        let dir = repo();
+        let root = dir.join("challenges");
+        for src in [Source::Baseline, Source::AsIs] {
+            let c = score(&root, "toy", src, false, None).unwrap();
+            assert!(
+                c.get("submission").is_none() && c.get("tree").is_none(),
+                "{c}"
+            );
+        }
+    }
+
+    #[test]
+    fn record_tree_names_a_missing_record_patch() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        promote(&root, "bob-vanished");
+        let e = record_tree(&root, "toy").unwrap_err();
+        assert!(e.contains("bob-vanished"), "{e}");
     }
 }

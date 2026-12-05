@@ -75,6 +75,10 @@ cargo run -- --help            # list subcommands
 | `cb preflight <slug>` | launch checks: baseline passes, broken variants fail, noise, determinism, peaks |
 | `cb score <slug> --baseline` | build, verify and score the baseline locally |
 | `cb score <slug>` | same for the checkout's editable files |
+| `cb work <slug> [--from <id>]` | patch mode: copy the baseline (or baseline + a landed patch) to `work/<slug>/` |
+| `cb patch <slug> --id <login>-<name> --summary "..."` | patch mode: turn the edits in `work/<slug>/` into `submissions/<id>.patch` |
+| `cb score <slug> --patch <file>` | patch mode: apply a patch to the baseline, verify and score it locally |
+| `cb pending <slug>` | patch mode: landed patches with no verdict yet, in landing order (JSON) |
 
 `gate`, `record`, `comment`, `feed` and `hs-policy` are mainly run by the
 workflows. See `cb <command> --help`.
@@ -121,3 +125,21 @@ The trust model, concurrency rules and protection of `main` are covered in
 
 Every workflow run is billed, so the manual workflows (Preflight, Warm,
 Calibrate) only run on demand.
+
+## Releases
+
+`cb` is released as prebuilt binaries so other repositories can run it
+without building it. To cut a release, merge a PR to `main` that bumps
+`version` in `crates/cb/Cargo.toml` (and `Cargo.lock`), then push the tag
+`cb-v<version>` on that merged commit. The Release workflow
+([.github/workflows/release.yml](.github/workflows/release.yml)) refuses a
+tag that is not `cb-vX.Y.Z`, does not match the crate version, or is not on
+`main`; it builds and tests `cb` on each target and creates a GitHub Release
+with `cb-x86_64-unknown-linux-gnu`, `cb-aarch64-apple-darwin` and
+`SHA256SUMS`. An existing release is never overwritten. To verify a download,
+put it beside `SHA256SUMS` and run `sha256sum -c --ignore-missing SHA256SUMS`.
+Consumers pin the binary's sha256, not the tag: a tag can be moved or a release
+re-made, a pinned hash cannot. The workflow's checks stop mistakes, not a
+collaborator, because a tag runs the workflow as it is in the tagged commit;
+the repository should therefore have a tag ruleset that restricts who may
+create, move or delete `cb-v*` tags.

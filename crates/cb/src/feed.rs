@@ -21,6 +21,19 @@ fn str_of(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 
+/// Patch mode: adds to a board `row` the submission id and, when the entry has them, its
+/// summary, Builds-on and PR, text cleaned as the site cleans it.
+fn submission_fields(entry: &Value, row: &mut Value) {
+    for k in ["submission", "summary", "builds_on"] {
+        if let Some(s) = entry[k].as_str() {
+            row[k] = crate::patch::strip_invisible(s).into();
+        }
+    }
+    if entry["pr"].is_number() {
+        row["pr"] = entry["pr"].clone();
+    }
+}
+
 /// The feed for one challenge. `url` is where this feed is published.
 pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Value, String> {
     if crate::challenge::challenge_type(&root.join(slug))? == "research" {
@@ -58,8 +71,12 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
             let v = r["value"].as_f64();
             let delta = v.zip(baseline).map(|(v, b)| v - b);
             let pct = delta.zip(baseline).filter(|(_, b)| *b != 0.0).map(|(d, b)| (d / b * 10_000.0).round() / 100.0);
-            json!({"rank": i + 1, "solver": str_of(&r["by"]), "model": str_of(&r["model"]), "value": v,
-                   "delta": delta, "delta_pct": pct, "at": str_of(&r["at"]), "commit": str_of(&r["commit"])})
+            let mut row = json!({"rank": i + 1, "solver": str_of(&r["by"]), "model": str_of(&r["model"]), "value": v,
+                   "delta": delta, "delta_pct": pct, "at": str_of(&r["at"]), "commit": str_of(&r["commit"])});
+            if spec.patch_mode().is_some() {
+                submission_fields(r, &mut row);
+            }
+            row
         })
         .collect();
     let record = current_record(&results).map(|r| {
@@ -85,15 +102,20 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
             .unwrap_or("challenges")
     );
     let editable: Vec<String> = spec
-        .paths
-        .editable
+        .editable()
         .iter()
         .map(|e| e.trim_end_matches('/').to_string())
         .collect();
-    let allowed: Vec<String> = editable
-        .iter()
-        .map(|e| format!("{prefix}/{e}/**"))
-        .collect();
+    // Patch mode: a submission is one file under submissions/; its editable
+    // paths are inside baseline/, which only a patch changes.
+    let patch_mode = spec.patch_mode();
+    let allowed: Vec<String> = match patch_mode {
+        Some(_) => vec![format!("{prefix}/submissions/*.patch")],
+        None => editable
+            .iter()
+            .map(|e| format!("{prefix}/{e}/**"))
+            .collect(),
+    };
     let mut forbidden = Vec::new();
     let mut judge = |dir: &str| {
         for e in std::fs::read_dir(root.join(slug).join(dir))
@@ -107,6 +129,9 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
             } else {
                 format!("{dir}/{name}")
             };
+            if patch_mode.is_some() && rel == "submissions" {
+                continue;
+            }
             if editable.contains(&rel) || name == "target" || name == "results.jsonl" {
                 continue;
             }
@@ -123,7 +148,7 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
         }
     };
     judge("");
-    for ed in &editable {
+    for ed in editable.iter().filter(|_| patch_mode.is_none()) {
         if let Some((parent, _)) = ed.rsplit_once('/') {
             judge(parent);
         }
@@ -158,10 +183,13 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
         "policy": {
             "allowed_paths": allowed,
             "forbidden_paths": forbidden,
-            "selection_basis": "PR gate: only editable paths change; no symlinks or gitlinks; size cap",
+            "selection_basis": match patch_mode {
+                Some(_) => "PR gate: one patch file under submissions/, applied to baseline/; only editable paths change; size caps",
+                None => "PR gate: only editable paths change; no symlinks or gitlinks; size cap",
+            },
             "measurement_policy": {
                 "runner": spec.challenge.runner,
-                "max_submission_bytes": spec.paths.max_bytes,
+                "max_submission_bytes": patch_mode.map_or(spec.max_tree_bytes(), |p| p.max_patch_bytes),
                 "perf": spec.perf.as_ref().map(|p| json!({"blocks": p.blocks, "max_dispersion": p.max_dispersion})),
                 "salted_inputs": spec.inputs.salted,
                 "rust_allow": spec.rust.as_ref().map(|r| r.allow.clone()),
@@ -219,6 +247,8 @@ mod tests {
             by,
             model: "m",
             at: "2026-09-30T00:00:00Z",
+            submission: None,
+            meta: None,
         };
         record(
             &root,
@@ -331,5 +361,102 @@ mod tests {
         assert_eq!(fresh["state"], "pending");
         assert!(fresh["feed"].is_null() && fresh["baseline"].is_null());
         assert!(!out.join("feeds/fresh.json").exists());
+    }
+
+    #[test]
+    fn patch_mode_feed_rows_identify_the_submission() {
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let root = dir.join("challenges");
+        let f = feed(&root, "toy", "https://x/feeds/toy.json", "t").unwrap();
+        let row = &f["board"][0];
+        assert_eq!(row["submission"], "alice-first");
+        assert_eq!(row["summary"], "lower");
+        assert_eq!(row["builds_on"], "baseline");
+        assert_eq!(row["pr"], 7);
+        // Written by other means, with invisible characters and no PR: cleaned, and left out.
+        use std::io::Write;
+        let entry = json!({"stage": "promotion", "status": "promoted", "submission": "bob-\u{202E}x",
+                           "value": 30.0, "summary": "a\u{2028}b\u{061C}c"});
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(root.join("toy/results.jsonl"))
+            .and_then(|mut f| writeln!(f, "{entry}"))
+            .unwrap();
+        let f = feed(&root, "toy", "https://x/feeds/toy.json", "t").unwrap();
+        let row = &f["board"][0];
+        assert_eq!(row["submission"], "bob-x");
+        assert_eq!(row["summary"], "abc");
+        assert!(
+            row.get("pr").is_none() && row.get("builds_on").is_none(),
+            "{row}"
+        );
+    }
+
+    #[test]
+    fn in_place_feed_rows_carry_no_submission_fields() {
+        let dir = crate::pipeline::tests::repo();
+        let root = dir.join("challenges");
+        crate::pipeline::tests::record_baseline(&root);
+        std::fs::write(root.join("toy/candidate/answer"), "60\n").unwrap();
+        let run = || score(&root, "toy", Source::AsIs, false, None).unwrap();
+        let a = Attempt {
+            stage: "promotion",
+            commit: "c1",
+            by: "alice",
+            model: "m",
+            at: "t",
+            submission: None,
+            meta: None,
+        };
+        record(&root, "toy", &[run(), run()], &a).unwrap();
+        let f = feed(&root, "toy", "https://x/feeds/toy.json", "t").unwrap();
+        let keys: Vec<&String> = f["board"][0].as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            [
+                "at",
+                "commit",
+                "delta",
+                "delta_pct",
+                "model",
+                "rank",
+                "solver",
+                "value"
+            ]
+        );
+    }
+
+    #[test]
+    fn patch_mode_feed_allows_only_patch_files() {
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let f = feed(
+            &dir.join("challenges"),
+            "toy",
+            "https://x/feeds/toy.json",
+            "t",
+        )
+        .unwrap();
+        let text = f.to_string();
+        assert!(text.contains("challenges/toy/submissions/*.patch"));
+        assert!(!text.contains("candidate"));
+        assert_eq!(
+            f["policy"]["allowed_paths"],
+            json!(["challenges/toy/submissions/*.patch"])
+        );
+        assert_eq!(
+            f["policy"]["measurement_policy"]["max_submission_bytes"],
+            600
+        );
+        let forbidden = f["policy"]["forbidden_paths"].as_array().unwrap();
+        assert!(
+            forbidden.contains(&json!("challenges/toy/baseline/**")),
+            "{forbidden:?}"
+        );
+        assert!(
+            !forbidden
+                .iter()
+                .any(|p| p.as_str().unwrap().contains("submissions")),
+            "{forbidden:?}"
+        );
     }
 }

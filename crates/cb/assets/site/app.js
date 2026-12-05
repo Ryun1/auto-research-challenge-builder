@@ -501,6 +501,9 @@
     if (c.type === "research") {
       add(lead, "Open a pull request that adds one directory under ", el("code", null, "challenges/" + c.slug + "/submissions/"),
         ". CI judges it and comments the result on the PR.");
+    } else if (c.submission_mode === "patch") {
+      add(lead, "Open a pull request from your fork that adds one file, ", el("code", null, "challenges/" + c.slug + "/submissions/<your-login>-<name>.patch"),
+        ". CI scores it and comments the result on the PR.");
     } else {
       add(lead, "Open a pull request that changes only ");
       (c.editable || []).forEach(function (e, i) {
@@ -535,10 +538,14 @@
     row("Metric", el("span", "mono", c.metric));
     row("Direction", cap(better(c)));
     row("Bar", bipsText(c.min_improvement_bips));
+    // Patch mode: editable paths are inside baseline/, which a patch changes.
+    var patch = c.submission_mode === "patch";
     var paths = el("span");
-    (c.editable || []).forEach(function (p, i) { if (i) paths.appendChild(document.createTextNode(", ")); paths.appendChild(el("code", null, "challenges/" + c.slug + "/" + p)); });
-    row("Editable", paths);
-    row("Size cap", fmt(c.max_bytes, 0) + " bytes");
+    (c.editable || []).forEach(function (p, i) { if (i) paths.appendChild(document.createTextNode(", ")); paths.appendChild(el("code", null, "challenges/" + c.slug + "/" + (patch ? "baseline/" : "") + p)); });
+    if (patch) row("Submission", el("code", null, "challenges/" + c.slug + "/submissions/<your-login>-<name>.patch"));
+    row(patch ? "A patch may change" : "Editable", paths);
+    if (patch) row("Size cap", fmt(c.max_patch_bytes, 0) + " bytes per patch, " + fmt(c.max_bytes, 0) + " bytes patched tree");
+    else row("Size cap", fmt(c.max_bytes, 0) + " bytes");
     var data = el("span");
     if (c.feed) {
       var f = el("a", null, c.feed);
@@ -561,11 +568,11 @@
       add(s, p);
       return s;
     }
-    add(s, table([["#", "n"], ["Solver"], [TIMES ? "Speedup" : c.metric, "n"], ["vs baseline", "n"], ["When"], ["Commit"]],
+    add(s, table([["#", "n"], ["Solver"], [TIMES ? "Speedup" : c.metric, "n"], ["vs baseline", "n"], ["When"], [c.submission_mode === "patch" ? "Submission" : "Commit"]],
       c.board.map(function (r) {
         var who = el("span", null, str(r.solver) || "unknown");
         if (str(r.model)) add(who, el("span", "sub", " " + r.model));
-        return [el("span", "rank", String(r.rank)), who, val(r.value), pct(r.delta_pct), time(r.at), commitCell(c, r.commit, (str(r.solver) || "unknown") + ", " + val(r.value))];
+        return [el("span", "rank", String(r.rank)), who, val(r.value), pct(r.delta_pct), time(r.at), commitCell(c, r, (str(r.solver) || "unknown") + ", " + val(r.value))];
       }), "board"));
     return s;
   }
@@ -589,36 +596,45 @@
       if (counts[k]) add(sum, el("span", "outcome o-" + OUTCOMES[k][1], OUTCOMES[k][0] + " " + counts[k]));
     });
     add(s, sum);
-    add(s, table([["When"], ["Outcome"], [TIMES ? "Speedup" : c.metric, "n"], ["By"], ["Commit"], ["Detail", "detail"]],
+    add(s, table([["When"], ["Outcome"], [TIMES ? "Speedup" : c.metric, "n"], ["By"], [c.submission_mode === "patch" ? "Submission" : "Commit"], ["Detail", "detail"]],
       list.map(function (a) {
         var o = OUTCOMES[a.status] || [str(a.status) || "unknown", "plain"];
+        // A patch's declared summary is the submitter's own text: textContent only.
+        var detail = el("span", "reason", tidy(str(a.reason)));
+        if (str(a.summary)) detail = add(el("span", "reason"), el("span", null, a.summary), str(a.reason) ? " · " + tidy(str(a.reason)) : null);
         return [time(a.at), el("span", "outcome o-" + o[1], o[0]), val(a.value),
-          str(a.by), commitCell(c, a.commit, o[0] + ": " + val(a.value) + (str(a.by) ? ", " + a.by : "")), el("span", "reason", tidy(str(a.reason)))];
+          str(a.by), commitCell(c, a, o[0] + ": " + val(a.value) + (str(a.by) ? ", " + a.by : "")), detail];
       }), "attempts"));
     return s;
   }
 
   // ---------- diffs ----------
-  // A submission's diff, diffs/<slug>/<commit>.patch, fetched when opened.
-  // Its text is the submission's own: rendered line by line as textContent.
+  // A submission's diff, diffs/<slug>/<commit>.patch (in place) or
+  // diffs/<slug>/<id>.patch (patch mode: the landed patch file), fetched when
+  // opened. Its text is the submission's own: rendered line by line as textContent.
   function diffPath(p) {
     p = str(p);
-    return /^diffs\/[A-Za-z0-9._-]+\/[0-9a-f]{40}\.patch$/.test(p) ? p : null;
+    return /^diffs\/[A-Za-z0-9._-]+\/([0-9a-f]{40}|[a-z0-9][a-z0-9-]{2,62})\.patch$/.test(p) ? p : null;
   }
-  function diffFor(c, commit) {
-    var a = (c.attempts || []).filter(function (a) { return a.commit === commit && diffPath(a.diff); })[0];
+  // A patch-mode row is its submission id; an in-place row is its commit.
+  function rowKey(c, r) {
+    return c.submission_mode === "patch" && str(r.submission) ? { k: "submission", v: r.submission, label: r.submission } : { k: "commit", v: r.commit, label: short(r.commit) };
+  }
+  function diffFor(c, key) {
+    var a = (c.attempts || []).filter(function (a) { return a[key.k] === key.v && diffPath(a.diff); })[0];
     return a ? a.diff : null;
   }
-  // The commit, with a button opening its diff when there is one.
-  function commitCell(c, commit, title) {
+  // The commit (or submission id), with a button opening its diff when there is one.
+  function commitCell(c, r, title) {
+    var key = rowKey(c, r);
     var wrap = el("span", "commit");
-    add(wrap, el("code", null, short(commit)));
-    var p = diffPath(diffFor(c, commit));
+    add(wrap, el("code", null, key.label));
+    var p = diffPath(diffFor(c, key));
     if (p) {
       var b = el("button", "diff-btn", "Diff");
       b.setAttribute("type", "button");
-      b.setAttribute("aria-label", "View the diff of " + short(commit));
-      b.addEventListener("click", function () { openDiff(p, short(commit), title); });
+      b.setAttribute("aria-label", "View the diff of " + key.label);
+      b.addEventListener("click", function () { openDiff(p, key.label, title); });
       add(wrap, b);
     }
     return wrap;
