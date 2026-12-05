@@ -4,19 +4,22 @@
 #
 # stdout: exactly one JSON object,
 #   {"ok": bool, "protocol_major": n, "plutus_v3_params": n,
-#    "plutus_v3_sha256": "...", "prices_match": bool, "max_tx_match": bool}
+#    "plutus_v3_sha256": "...", "prices_match": bool, "max_tx_match": bool,
+#    "ref_script_fee_match": bool}
 # with exit 0 when everything matches the pin and exit 1 on any difference
 # (mainnet changed: freeze ranking and re-pin, see SOURCE.md); or
 #   {"ok": false, "detail": "..."} with exit 2 when the comparison cannot be
 # made (Koios unreachable, no jq, or a response that is not exactly one JSON
 # object with integer costModels.PlutusV3, protocolVersion.major,
 # maxTxExecutionUnits.{steps,memory} and maxTxSize and numeric
-# executionUnitPrices.{priceMemory,priceSteps}). The exit code is derived
+# executionUnitPrices.{priceMemory,priceSteps} and minFeeRefScriptCostPerByte). The exit code is derived
 # from the printed object.
 #
 # plutus_v3_sha256 is the canonical hash: sha256 of `jq -cj .costModels.PlutusV3`.
 # prices_match: priceMemory and priceSteps equal the pinned fractions.
 # max_tx_match: maxTxExecutionUnits (steps, memory) and maxTxSize equal the pin.
+# ref_script_fee_match: minFeeRefScriptCostPerByte (lovelace per byte of
+# reference script, Conway) equals the pin's min_fee_ref_script_cost_per_byte.
 #
 # CHECK_KOIOS_RESPONSE=<file> reads a saved response instead of fetching
 # (used by the tests; no network).
@@ -73,7 +76,8 @@ jq -se '
         and (.maxTxExecutionUnits | obj)
         and (.maxTxExecutionUnits.steps | int)
         and (.maxTxExecutionUnits.memory | int)
-        and (.maxTxSize | int))
+        and (.maxTxSize | int)
+        and (.minFeeRefScriptCostPerByte | type == "number"))
 ' "$resp" >/dev/null 2>&1 ||
     cannot "the response is not one protocol-parameters object with the expected fields"
 
@@ -97,12 +101,14 @@ out=$(jq -sc --slurpfile pin "$pin" --arg sha "$sha" '
         max_tx_match: (
             .maxTxExecutionUnits.steps == $p.max_tx_cpu
             and .maxTxExecutionUnits.memory == $p.max_tx_mem
-            and .maxTxSize == $p.max_tx_size)
+            and .maxTxSize == $p.max_tx_size),
+        ref_script_fee_match: (
+            .minFeeRefScriptCostPerByte == $p.min_fee_ref_script_cost_per_byte)
       }
     | {ok: (.protocol_major == $p.protocol_major
             and .plutus_v3_params == $p.plutus_v3_params
             and .plutus_v3_sha256 == $p.plutus_v3_sha256
-            and .prices_match and .max_tx_match)} + .
+            and .prices_match and .max_tx_match and .ref_script_fee_match)} + .
 ' "$resp") || cannot "cannot compare the response with $pin"
 
 # The exit code comes from the object that is printed, parsed again.

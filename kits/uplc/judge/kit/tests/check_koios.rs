@@ -18,7 +18,8 @@ fn pin() -> Value {
 /// The response Koios gives when mainnet matches the pin, with the field names
 /// of the real response (`protocolVersion.major`, `costModels.PlutusV3`,
 /// `executionUnitPrices.{priceMemory,priceSteps}` as decimals,
-/// `maxTxExecutionUnits.{steps,memory}`, `maxTxSize`) and a few of its other
+/// `maxTxExecutionUnits.{steps,memory}`, `maxTxSize`,
+/// `minFeeRefScriptCostPerByte`) and a few of its other
 /// fields, which the script must ignore.
 fn matching_response() -> Value {
     let p = pin();
@@ -34,6 +35,7 @@ fn matching_response() -> Value {
         "maxBlockExecutionUnits": {"memory": 72000000, "steps": 20000000000_u64},
         "maxTxExecutionUnits": {"memory": p["max_tx_mem"], "steps": p["max_tx_cpu"]},
         "maxTxSize": p["max_tx_size"],
+        "minFeeRefScriptCostPerByte": p["min_fee_ref_script_cost_per_byte"],
         "protocolVersion": {"major": p["protocol_major"], "minor": 0},
         "txFeeFixed": 155381,
     })
@@ -86,6 +88,7 @@ fn assert_differs(v: &Value, code: i32, field: &str) {
     for (k, want_ok) in [
         ("prices_match", field != "prices_match"),
         ("max_tx_match", field != "max_tx_match"),
+        ("ref_script_fee_match", field != "ref_script_fee_match"),
     ] {
         assert_eq!(v[k], want_ok, "{k} in {v}");
     }
@@ -103,6 +106,7 @@ fn a_response_matching_the_pin_is_ok() {
     let expected = json!({
         "ok": true, "protocol_major": 11, "plutus_v3_params": 350,
         "plutus_v3_sha256": pin()["plutus_v3_sha256"], "prices_match": true, "max_tx_match": true,
+        "ref_script_fee_match": true,
     });
     assert_eq!(
         expected["plutus_v3_sha256"],
@@ -169,6 +173,27 @@ fn a_price_changed_is_a_difference() {
     assert_differs(&v, code, "prices_match");
 }
 
+#[test] // Ruling K3
+fn the_reference_script_price_changed_is_a_difference() {
+    assert_eq!(pin()["min_fee_ref_script_cost_per_byte"], 15);
+    for price in [json!(16), json!(15.5), json!(0)] {
+        let (code, v) = check(&edited("refscript.json", |v| {
+            v["minFeeRefScriptCostPerByte"] = price.clone()
+        }));
+        assert_differs(&v, code, "ref_script_fee_match");
+    }
+    // Written as Koios might write a rational, 15.0 is the same price.
+    let same = serde_json::to_string(&matching_response())
+        .unwrap()
+        .replace(
+            "\"minFeeRefScriptCostPerByte\":15",
+            "\"minFeeRefScriptCostPerByte\":15.0",
+        );
+    assert!(same.contains(":15.0"));
+    let (code, v) = check(&scratch("refscript-float.json", same.as_bytes()));
+    assert_eq!((code, &v["ok"]), (0, &json!(true)), "{v}");
+}
+
 #[test]
 fn a_limit_changed_is_a_difference() {
     for (name, path, value) in [
@@ -227,7 +252,7 @@ fn an_unreadable_or_foreign_response_cannot_be_checked() {
 #[test]
 fn a_malformed_field_cannot_be_checked() {
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit); 11] = [
+    let cases: [(&str, Edit); 13] = [
         ("cost string", |v| {
             v["costModels"]["PlutusV3"][3] = "1".into()
         }),
@@ -257,6 +282,14 @@ fn a_malformed_field_cannot_be_checked() {
         }),
         ("price string", |v| {
             v["executionUnitPrices"]["priceSteps"] = "0.0000721".into()
+        }),
+        ("ref script price string", |v| {
+            v["minFeeRefScriptCostPerByte"] = "15".into()
+        }),
+        ("ref script price missing", |v| {
+            v.as_object_mut()
+                .unwrap()
+                .remove("minFeeRefScriptCostPerByte");
         }),
         ("prices missing", |v| {
             v.as_object_mut().unwrap().remove("executionUnitPrices");

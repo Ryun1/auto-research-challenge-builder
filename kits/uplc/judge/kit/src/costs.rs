@@ -34,6 +34,9 @@ pub struct Costs {
     pub max_tx_size: u64,
     /// The largest flat-encoded script the judge accepts, in bytes.
     pub max_script_bytes: usize,
+    /// Mainnet's `minFeeRefScriptCostPerByte`: lovelace per byte of
+    /// reference script, paid by every transaction that runs the script.
+    pub min_fee_ref_script_cost_per_byte: u64,
 }
 
 /// The number of PlutusV3 parameters at protocol 11.
@@ -44,6 +47,17 @@ pub const EVAL_CAP_FACTOR: i64 = 10;
 const PROTOCOL_MAJOR: u16 = 11;
 /// Fees are counted in units of 1e-7 lovelace.
 const FEE_UNITS_PER_LOVELACE: u64 = 10_000_000;
+/// The ledger's reference-script fee is tiered: each further 25,600 bytes of
+/// a transaction's total reference-script size cost 1.2× the bytes before
+/// them (Conway `tierRefScriptFee`, size increment 25,600). Up to this many
+/// bytes the fee is linear, `bytes × minFeeRefScriptCostPerByte`, and that is
+/// all the judge implements: the 16,384-byte program cap keeps one program,
+/// wrapped as a CBOR bytestring, below this boundary (asserted below and by
+/// `parse`).
+pub const REF_SCRIPT_TIER_BYTES: usize = 25_600;
+/// The program cap the judge is built for (also pinned in mainnet.json).
+const PROGRAM_CAP_BYTES: usize = 16_384;
+const _: () = assert!(ref_script_bytes(PROGRAM_CAP_BYTES) <= REF_SCRIPT_TIER_BYTES);
 
 const PINNED_LIST: &str = include_str!("../../cost-model/plutusv3-costs.json");
 const PINNED_META: &str = include_str!("../../cost-model/mainnet.json");
@@ -60,6 +74,7 @@ struct Meta {
     max_tx_mem: i64,
     max_tx_size: u64,
     max_script_bytes: usize,
+    min_fee_ref_script_cost_per_byte: u64,
     #[allow(dead_code)] // provenance only; checked by check-koios.sh
     source: Source,
 }
@@ -132,6 +147,13 @@ pub fn parse(list_json: &str, meta_json: &str) -> Result<Costs, String> {
         return Err("max_tx_cpu or max_tx_mem is too large for the evaluation cap".into());
     }
 
+    if ref_script_bytes(meta.max_script_bytes) > REF_SCRIPT_TIER_BYTES {
+        return Err(format!(
+            "max_script_bytes {} is past the reference-script fee's first tier ({REF_SCRIPT_TIER_BYTES} bytes), which the judge does not price",
+            meta.max_script_bytes
+        ));
+    }
+
     Ok(Costs {
         plutus_v3: list,
         protocol_major: meta.protocol_major,
@@ -143,6 +165,7 @@ pub fn parse(list_json: &str, meta_json: &str) -> Result<Costs, String> {
         },
         max_tx_size: meta.max_tx_size,
         max_script_bytes: meta.max_script_bytes,
+        min_fee_ref_script_cost_per_byte: meta.min_fee_ref_script_cost_per_byte,
     })
 }
 
@@ -159,6 +182,25 @@ pub fn canonical_sha256(list: &[i64]) -> String {
     }
     text.push(']');
     hex::encode(Sha256::digest(text.as_bytes()))
+}
+
+/// The size the ledger charges the reference-script fee on for a program of
+/// `flat_bytes` bytes of flat: the flat wrapped once as a CBOR bytestring,
+/// i.e. plus a 1-, 2-, 3- or 5-byte header for lengths below 24, 256,
+/// 65,536 and 2^32 (9 bytes beyond). Saturates instead of overflowing.
+pub const fn ref_script_bytes(flat_bytes: usize) -> usize {
+    let header = if flat_bytes < 24 {
+        1
+    } else if flat_bytes < 256 {
+        2
+    } else if flat_bytes < 65_536 {
+        3
+    } else if (flat_bytes as u64) < (1 << 32) {
+        5
+    } else {
+        9
+    };
+    flat_bytes.saturating_add(header)
 }
 
 /// A price `num/den` lovelace per unit as a whole number of 1e-7 lovelace per
@@ -196,6 +238,35 @@ impl Costs {
         let mem = u.mem.max(0) as u128 * mem_price as u128;
         let cpu = u.cpu.max(0) as u128 * cpu_price as u128;
         mem + cpu
+    }
+
+    /// The exact reference-script fee of one run of a program of `flat_bytes`
+    /// bytes of flat, in units of 1e-7 lovelace:
+    /// `ref_script_bytes(flat_bytes) × min_fee_ref_script_cost_per_byte × 10^7`.
+    /// Every transaction that runs a script held as a reference script pays
+    /// it. Linear below `REF_SCRIPT_TIER_BYTES`; past it (never, under the
+    /// program cap) it is `u128::MAX` rather than a wrong fee.
+    pub fn ref_script_fee_e7(&self, flat_bytes: usize) -> u128 {
+        let bytes = ref_script_bytes(flat_bytes);
+        if bytes > REF_SCRIPT_TIER_BYTES {
+            return u128::MAX;
+        }
+        // Below 2^15 · 2^64 · 2^24: no overflow.
+        bytes as u128
+            * self.min_fee_ref_script_cost_per_byte as u128
+            * FEE_UNITS_PER_LOVELACE as u128
+    }
+
+    /// The fee of one run, in units of 1e-7 lovelace: the execution fee of
+    /// `u` plus the reference-script fee of `flat_bytes` (saturating).
+    pub fn total_fee_e7(&self, u: ExUnits, flat_bytes: usize) -> u128 {
+        self.fee_e7(u)
+            .saturating_add(self.ref_script_fee_e7(flat_bytes))
+    }
+
+    /// A fee in 1e-7 lovelace as lovelace, for display only.
+    pub fn e7_to_lovelace(e7: u128) -> f64 {
+        e7 as f64 / FEE_UNITS_PER_LOVELACE as f64
     }
 
     /// The fee in lovelace, for display only; rank with `fee_e7`.
@@ -237,6 +308,43 @@ mod tests {
         assert_eq!(c.price_steps, (721, 10_000_000));
         assert_eq!(c.max_tx_size, 16_384);
         assert_eq!(c.max_script_bytes, 16_384);
+        assert_eq!(c.min_fee_ref_script_cost_per_byte, 15);
+    }
+
+    #[test] // Ruling K3
+    fn the_reference_script_fee_is_15_lovelace_per_wrapped_byte() {
+        let c = mainnet().unwrap();
+        // The CBOR bytestring header: 1 byte below 24, 2 below 256, 3 below 65,536.
+        for (flat, wrapped) in [
+            (0, 1),
+            (7, 8),
+            (18, 19),
+            (23, 24),
+            (24, 26),
+            (255, 257),
+            (256, 259),
+            (16_384, 16_387),
+            (65_535, 65_538),
+            (65_536, 65_541),
+        ] {
+            assert_eq!(ref_script_bytes(flat), wrapped, "{flat}");
+        }
+        // BASE (18 B) and FAST (14 B): 19 and 15 bytes charged.
+        assert_eq!(c.ref_script_fee_e7(18), 19 * 15 * 10_000_000);
+        assert_eq!(c.ref_script_fee_e7(14), 2_250_000_000);
+        // At the cap: 16,387 × 15 = 245,805 lovelace.
+        assert_eq!(c.ref_script_fee_e7(16_384), 2_458_050_000_000);
+        // Past the first tier it is never a (wrong) linear fee.
+        // 25,597 B of flat are 25,600 B charged, the last linear size.
+        assert_eq!(c.ref_script_fee_e7(25_597), 25_600 * 15 * 10_000_000);
+        assert_eq!(c.ref_script_fee_e7(25_598), u128::MAX);
+        let base = ExUnits {
+            cpu: 548_004,
+            mem: 2_068,
+        };
+        assert_eq!(c.total_fee_e7(base, 18), 1_588_346_884 + 2_850_000_000);
+        assert_eq!(Costs::e7_to_lovelace(2_850_000_000), 285.0);
+        assert_eq!(c.total_fee_e7(base, usize::MAX), u128::MAX);
     }
 
     #[test] // Review Focus 3
@@ -283,6 +391,9 @@ mod tests {
         .contains("too large"));
         assert!(bad("\"max_tx_size\": 16384,", "").contains("max_tx_size"));
         assert!(bad("\"max_tx_size\"", "\"extra\": 1, \"max_tx_size\"").contains("extra"));
+        assert!(bad("\"min_fee_ref_script_cost_per_byte\": 15, ", "")
+            .contains("min_fee_ref_script_cost_per_byte"));
+        assert!(bad("\"max_script_bytes\": 16384", "\"max_script_bytes\": 25598").contains("tier"));
         assert!(parse("[1, 2", meta).unwrap_err().contains("not a list"));
         assert!(parse("[1.5]", meta).unwrap_err().contains("not a list"));
     }

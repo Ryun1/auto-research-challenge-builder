@@ -22,8 +22,24 @@ newline). From the same response:
 `protocolVersion.major` 11; `executionUnitPrices` `priceMemory` 0.0577 and
 `priceSteps` 0.0000721 (pinned as the exact fractions 577/10000 and
 721/10000000 lovelace per unit); `maxTxExecutionUnits` 10,000,000,000 steps
-and 16,500,000 memory; `maxTxSize` 16,384 bytes. `max_script_bytes` (16,384)
-is the challenge's cap on the flat script, not a ledger parameter.
+and 16,500,000 memory; `maxTxSize` 16,384 bytes; `minFeeRefScriptCostPerByte` 15 (lovelace per
+byte of reference script, pinned as `min_fee_ref_script_cost_per_byte`; the
+saved copy is the spike's `refs/koios_cli_protocol_params.json`).
+`max_script_bytes` (16,384) is the challenge's cap on the flat script, not a
+ledger parameter.
+
+## The fee of one run
+
+The judge prices one run of a program as a transaction that holds it as a
+reference script pays: the execution fee, `mem × 0.0577 + cpu × 0.0000721`
+lovelace, plus the reference-script fee, `ref_bytes × 15` lovelace, where
+`ref_bytes` is the flat program wrapped once as a CBOR bytestring (flat length
+plus a 1-, 2- or 3-byte header for lengths below 24, 256 and 65,536). The
+ledger's reference-script fee grows by 1.2× per further 25,600 bytes of a
+transaction's reference scripts; the 16,384-byte cap keeps a program below
+that first boundary, so the judge prices bytes linearly and its loader refuses
+a cap that would cross it. All of it is exact integer arithmetic in 1e-7
+lovelace (`kit/src/costs.rs`: `fee_e7`, `ref_script_fee_e7`, `total_fee_e7`).
 
 ## Hashes
 

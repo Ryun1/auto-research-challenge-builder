@@ -3,10 +3,15 @@
 //! was refused; 2 a usage, I/O or judge-side error, printed as
 //! `{"ok": false, "error": "…"}`.
 //!
-//! In `eval`'s summary, `cpu_mean`, `mem_mean` and `fee_mean_lovelace` (and
-//! each case's `fee_lovelace`) are floats for display. Anything that ranks or
+//! In `eval`'s summary, `cpu_mean`, `mem_mean`, `fee_mean_lovelace` (the
+//! execution fee), `ref_script_fee_lovelace` (the reference-script fee each
+//! run pays: 15 lovelace per byte of the program, and of the wrapper if one is
+//! given, each wrapped as a CBOR bytestring) and `total_fee_mean_lovelace`
+//! (their sum), and each case's `fee_lovelace` (execution only), are floats
+//! for display. Anything that ranks or
 //! takes a ratio works from the exact integers instead: each case's `cpu` and
-//! `mem`, and `cpu_max` / `mem_max`; exact fees are `Costs::fee_e7` of those.
+//! `mem`, and `cpu_max` / `mem_max`; exact fees are `Costs::fee_e7` of those
+//! plus `Costs::ref_script_fee_e7` of `script_bytes`.
 //! Results larger than 4,096 bytes are digests (`uplc_kit::eval::MAX_RESULT_BYTES`).
 
 use serde_json::{json, Map, Value};
@@ -358,6 +363,15 @@ fn eval(args: &[String]) -> Out {
     let Some(fee_mean_e7) = fee_sum.checked_add(n as u128 / 2).map(|s| s / n as u128) else {
         return error("the sums over cases overflowed");
     };
+    // Every run pays the reference-script fee of every script it runs.
+    let ref_fee_e7 = c.ref_script_fee_e7(program.flat.len()).saturating_add(
+        wrapper
+            .as_ref()
+            .map_or(0, |w| c.ref_script_fee_e7(w.flat.len())),
+    );
+    if ref_fee_e7 == u128::MAX {
+        return error("the scripts are past the reference-script fee's first tier");
+    }
     (
         0,
         json!({
@@ -374,6 +388,8 @@ fn eval(args: &[String]) -> Out {
                 "mem_mean": mean(mem_sum, n),
                 "mem_max": mem_max,
                 "fee_mean_lovelace": fee_mean_e7 as f64 / 1e7,
+                "ref_script_fee_lovelace": Costs::e7_to_lovelace(ref_fee_e7),
+                "total_fee_mean_lovelace": Costs::e7_to_lovelace(fee_mean_e7 + ref_fee_e7),
                 "fits_tx": c.fits_tx(ExUnits { cpu: cpu_max, mem: mem_max }),
             },
         }),

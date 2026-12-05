@@ -97,6 +97,9 @@ fn eval_check_and_import_print_one_json_object() {
     assert_eq!(s["cpu_mean"], 548_004.0);
     assert_eq!(s["fits_tx"], true);
     assert_eq!(s["fee_mean_lovelace"], 158.8346884);
+    // Ruling K3: 18 bytes of flat are 19 bytes charged at 15 lovelace.
+    assert_eq!(s["ref_script_fee_lovelace"], 285.0);
+    assert_eq!(s["total_fee_mean_lovelace"], 443.8346884);
 
     // check
     let bad = d.file("bad.flat.hex", format!("{BASE}00"));
@@ -295,12 +298,20 @@ fn eval_reports_errors_summaries_and_bad_inputs_as_json() {
         .sum();
     let mean_e7 = (fees + 1) / 3;
     assert_eq!(s["fee_mean_lovelace"], mean_e7 as f64 / 1e7);
+    assert_eq!(s["ref_script_fee_lovelace"], 285.0);
+    assert_eq!(
+        s["total_fee_mean_lovelace"],
+        (mean_e7 + 2_850_000_000) as f64 / 1e7
+    );
 
     // A wrapper: the toy's arguments come from the wrapper's own constants.
     let wrapper_text = "(program 1.1.0 (lam f [f (con data (I 2)) (con data (I 3))]))";
     let wt = d.file("w.uplc", wrapper_text);
     let wout = d.path("w.flat.hex");
-    assert_eq!(judge(&["import", &wt, "--out", &wout]).0, 0);
+    let (code, imported) = judge(&["import", &wt, "--out", &wout]);
+    assert_eq!(code, 0, "{imported}");
+    let wrapper_bytes = imported["script_bytes"].as_u64().unwrap();
+    assert!(wrapper_bytes < 24, "{imported}");
     let none = d.file(
         "none.json",
         json!({"cases": [{"id": "w", "args": []}]}).to_string(),
@@ -316,6 +327,11 @@ fn eval_reports_errors_summaries_and_bad_inputs_as_json() {
     ]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["cases"][0]["result"], json!({"int": "5"}));
+    // Each run pays for both scripts, each wrapped in a 1-byte header.
+    assert_eq!(
+        v["summary"]["ref_script_fee_lovelace"],
+        (285 + 15 * (wrapper_bytes + 1)) as f64
+    );
 
     // A refused wrapper is exit 1 and says it was the wrapper.
     let bad = d.file("bad.hex", format!("{BASE}00"));
