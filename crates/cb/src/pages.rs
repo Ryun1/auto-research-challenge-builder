@@ -325,7 +325,8 @@ fn patch(
     stage: &str,
     commit: &str,
 ) -> Option<String> {
-    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+    // 40 lower-hex only: it names an output file and is a git argument (never an option).
+    if !data::is_commit(commit) {
         return None;
     }
     let base = match stage {
@@ -456,9 +457,8 @@ pub fn challenge(
                     .flatten()
                     .map(|text| (format!("diffs/{slug}/{commit}.patch"), text)),
                 Some(_) => (r["stage"] != "baseline")
-                    .then(|| r["submission"].as_str())
+                    .then(|| data::submission_id(&r["submission"]))
                     .flatten()
-                    .filter(|id| *id != "baseline")
                     .and_then(|id| {
                         landed_patch(&dir, id)
                             .or_else(|| data::blob_patch(repo, r["patch_sha"].as_str()?))
@@ -506,7 +506,7 @@ pub fn challenge(
         "record": record.map(|r| {
             let mut rec = json!({"value": r["value"].as_f64(), "by": str_of(&r["by"]), "at": str_of(&r["at"])});
             // Patch mode: the holder's submission id, so pages can link it.
-            if let Some(id) = r["submission"].as_str().filter(|id| crate::patch::is_id(id) && *id != "baseline") {
+            if let Some(id) = data::submission_id(&r["submission"]) {
                 rec["submission"] = id.into();
             }
             rec
@@ -723,6 +723,31 @@ pub fn index_html(data: &Value) -> String {
     )
 }
 
+/// True for a diff's output path: `diffs/` then non-empty segments, none `.` or `..`, no
+/// backslash or NUL, not absolute.
+pub(crate) fn diff_path_ok(rel: &str) -> bool {
+    let mut segs = rel.split('/');
+    segs.next() == Some("diffs")
+        && !rel.contains(['\\', '\0'])
+        && segs.clone().next().is_some()
+        && segs.all(|s| !s.is_empty() && s != "." && s != "..")
+}
+
+/// Writes each `(path, text)` under `out`; a path that `diff_path_ok` refuses is skipped with
+/// one line on stderr.
+pub(crate) fn write_diffs(out: &Path, patches: &[(String, String)]) -> Result<(), String> {
+    for (rel, text) in patches {
+        if !diff_path_ok(rel) {
+            eprintln!("site: not writing a diff to {rel:?}: not a path under diffs/");
+            continue;
+        }
+        let p = out.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
 /// Writes `index.html`, `assets/` and `challenges.json` into `out`.
 pub fn write(root: &Path, out: &Path, feeds: &[String], generated_at: &str) -> Result<(), String> {
     let candidates = root
@@ -760,11 +785,7 @@ pub fn write(root: &Path, out: &Path, feeds: &[String], generated_at: &str) -> R
     w("assets/app.js", SCRIPT)?;
     // Rewritten whole each build: a diff whose row left the page goes too.
     let _ = std::fs::remove_dir_all(out.join("diffs"));
-    for (rel, text) in &patches {
-        let p = out.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
-        w(rel, text)?;
-    }
+    write_diffs(out, &patches)?;
     let font = out.join("assets/instrument-sans.woff2");
     std::fs::write(&font, FONT).map_err(|e| format!("{}: {e}", font.display()))?;
     w(

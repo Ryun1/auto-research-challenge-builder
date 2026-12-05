@@ -7,7 +7,7 @@
 //! Only allowlisted keys and shapes are copied, strings are clipped and have
 //! invisible characters stripped, and nothing panics.
 
-use super::{cap_patch, clip};
+use super::{clip, MAX_PATCH};
 use crate::patch::{is_id, strip_invisible};
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -138,8 +138,10 @@ pub(crate) fn verdict(
     }
 }
 
-/// A submission id that has a page and a `patches` item: an id, not the lineage root.
-fn submission_id(v: &Value) -> Option<&str> {
+/// The one check of a submission id from results.jsonl before it names anything (a diff path,
+/// a page, a `patches` item, the record holder): it passes `patch::is_id` and is not
+/// `baseline`, the lineage root.
+pub(crate) fn submission_id(v: &Value) -> Option<&str> {
     v.as_str().filter(|id| is_id(id) && *id != "baseline")
 }
 
@@ -227,33 +229,46 @@ pub(crate) fn attempt_page(slug: &str, patch_mode: bool, attempt: &Value) -> Opt
 }
 
 /// Exactly 40 lower-case hex characters: a full git object id.
-fn is_commit(s: &str) -> bool {
+pub(crate) fn is_commit(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Patch mode: the text of the patch whose git blob id an entry recorded (`patch_sha`), read
-/// from the repository's object store, for a patch no longer in the working tree (a rejected
-/// patch is deleted from main). None for anything but 40 lower-hex, a missing or non-blob
-/// object, a directory that is not a repository, or text that is not UTF-8.
-pub(crate) fn blob_patch(repo: &Path, sha: &str) -> Option<String> {
-    if !is_commit(sha) {
-        return None;
-    }
+/// `git -C <repo> cat-file <args>`'s stdout, or None if git fails. Arguments go as argv.
+fn cat_file(repo: &Path, args: &[&str]) -> Option<Vec<u8>> {
     // A relative root's parent is empty: git's `-C ""` leaves the directory as it is.
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(repo)
-        .args(["cat-file", "blob", sha])
+        .arg("cat-file")
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
         .ok()?;
-    if !out.status.success() {
+    out.status.success().then_some(out.stdout)
+}
+
+/// Patch mode: the text of the patch whose git blob id an entry recorded (`patch_sha`), read
+/// from the repository's object store, for a patch no longer in the working tree (a rejected
+/// patch is deleted from main). Only a patch file is published: None for anything but 40
+/// lower-hex, a missing or non-blob object, a directory that is not a repository, a blob
+/// over `MAX_PATCH` bytes (its size is asked first, so it is never read), text that is not
+/// UTF-8, or text that `patch::split` refuses.
+pub(crate) fn blob_patch(repo: &Path, sha: &str) -> Option<String> {
+    if !is_commit(sha) {
         return None;
     }
-    String::from_utf8(out.stdout).ok().map(cap_patch)
+    let size = cat_file(repo, &["-t", sha])
+        .filter(|t| t == b"blob\n")
+        .and_then(|_| cat_file(repo, &["-s", sha]))?;
+    let size: usize = std::str::from_utf8(&size).ok()?.trim().parse().ok()?;
+    if size > MAX_PATCH {
+        return None;
+    }
+    let text = String::from_utf8(cat_file(repo, &["blob", sha])?).ok()?;
+    crate::patch::split(&text).is_ok().then_some(text)
 }
 
 #[cfg(test)]
@@ -671,5 +686,154 @@ mod tests {
         let (c, _) = build(&root, "toy");
         assert!(c["record"].get("submission").is_none());
         assert!(c["attempts"][0]["page"].is_null()); // the baseline
+    }
+
+    #[test]
+    fn hostile_submission_ids_never_reach_a_path() {
+        let dir = crate::patchgate::tests::patch_repo();
+        let root = dir.join("challenges");
+        let sha = crate::pipeline::patch_blob_id(&root, "toy", "alice-first").unwrap();
+        let out = crate::paths::scratch("hostile-ids-site");
+        for bad in [
+            json!("../../evil"),
+            json!("a/b"),
+            json!(".."),
+            json!(""),
+            json!("x".repeat(300)),
+            json!(42),
+            json!({"a": 1}),
+        ] {
+            append(
+                &root,
+                "toy",
+                &json!({"stage": "pr", "status": "rejected", "submission": bad, "patch_sha": sha}),
+            );
+            let (c, patches) = build(&root, "toy");
+            assert!(c["attempts"][0]["diff"].is_null(), "{bad}");
+            assert!(c["attempts"][0]["page"].is_null(), "{bad}");
+            assert!(patches.is_empty(), "{bad}: {patches:?}");
+            assert!(c["patches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p["id"] != bad));
+        }
+        crate::pages::write(&root, &out, &["toy".to_string()], "t").unwrap();
+        assert!(!out.join("evil.patch").exists() && !dir.join("evil.patch").exists());
+        assert!(!out.join("diffs").exists(), "no diff is published at all");
+    }
+
+    #[test]
+    fn a_blob_that_is_not_a_patch_is_not_published() {
+        use crate::pipeline::tests::sh;
+        let dir = crate::patchgate::tests::patch_repo();
+        let root = dir.join("challenges");
+        let blob = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).unwrap();
+            sh(&dir, &format!("git add {name} && git commit -qm {name}"));
+            crate::pipeline::git_str(&dir, &["hash-object", "--", name])
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        let not_a_patch = blob("notes.txt", "just some text\n");
+        let p40 = crate::patchgate::tests::P40;
+        let notes = "n".repeat(super::super::MAX_PATCH);
+        let too_big = blob("big.patch", &p40.replacen("notes here", &notes, 1));
+        assert!(
+            crate::patch::split(&std::fs::read_to_string(dir.join("big.patch")).unwrap()).is_ok()
+        );
+        let a_patch = blob("ok.patch", p40);
+        for sha in [&not_a_patch, &too_big] {
+            assert_eq!(blob_patch(&dir, sha), None, "{sha}");
+            append(
+                &root,
+                "toy",
+                &json!({"stage": "pr", "status": "rejected", "submission": "bob-gone", "patch_sha": sha}),
+            );
+            let (c, patches) = build(&root, "toy");
+            assert!(
+                c["attempts"][0]["diff"].is_null() && patches.is_empty(),
+                "{sha}"
+            );
+        }
+        assert_eq!(blob_patch(&dir, &a_patch).as_deref(), Some(p40));
+    }
+
+    #[test]
+    fn the_write_layer_refuses_paths_outside_diffs() {
+        // `out` sits two levels inside a fresh directory, so an escape of one or two
+        // levels would land in `top` and be seen.
+        let top = crate::paths::scratch("diff-paths");
+        let out = top.join("a/out");
+        std::fs::create_dir_all(&out).unwrap();
+        let bad = [
+            "../x.patch",
+            "/tmp/abs.patch",
+            "diffs//x.patch",
+            "diffs/t\\x.patch",
+            "diffs/../x.patch",
+            "diffs/t/../../x.patch",
+            "diffs/t/./x.patch",
+            "other/x.patch",
+            "diffs",
+            "diffs/",
+            "",
+        ];
+        let mut patches: Vec<(String, String)> = bad
+            .iter()
+            .map(|p| (p.to_string(), "bad\n".to_string()))
+            .collect();
+        patches.push(("diffs/t/ok.patch".into(), "ok\n".into()));
+        crate::pages::write_diffs(&out, &patches).unwrap();
+        for p in bad {
+            assert!(!crate::pages::diff_path_ok(p), "{p}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(out.join("diffs/t/ok.patch")).unwrap(),
+            "ok\n"
+        );
+        let mut written = Vec::new();
+        fn walk(d: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                if e.file_type().unwrap().is_dir() {
+                    walk(&e.path(), out);
+                } else {
+                    out.push(e.path());
+                }
+            }
+        }
+        walk(&top, &mut written);
+        assert_eq!(written, [out.join("diffs/t/ok.patch")]);
+        assert!(!Path::new("/tmp/abs.patch").exists());
+    }
+
+    #[test]
+    fn an_in_place_commit_never_becomes_a_git_option() {
+        let dir = crate::pipeline::tests::repo();
+        let root = dir.join("challenges");
+        crate::pipeline::tests::record_baseline(&root);
+        let target = crate::paths::scratch("injected");
+        for commit in [
+            format!("--output={}", target.display()),
+            "-h".to_string(),
+            "A".repeat(40),
+            format!("-{}", "a".repeat(39)),
+        ] {
+            for stage in ["promotion", "pr"] {
+                append(
+                    &root,
+                    "toy",
+                    &json!({"stage": stage, "status": "promoted", "commit": commit, "value": 1.0}),
+                );
+                let (c, patches) = build(&root, "toy");
+                assert!(
+                    c["attempts"][0]["diff"].is_null() && patches.is_empty(),
+                    "{commit}"
+                );
+                assert!(c["attempts"][0]["page"].is_null(), "{commit}");
+            }
+        }
+        assert!(!target.exists());
     }
 }
