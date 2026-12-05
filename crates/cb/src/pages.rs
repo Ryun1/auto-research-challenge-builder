@@ -1989,19 +1989,29 @@ mod tests {
         );
     }
 
-    /// `node --test` over `lib.js`'s tests, when node is on PATH; with `CB_REQUIRE_NODE=1`
-    /// (CI) a missing node fails.
+    /// `node --test` over every `assets/site/test/*.test.js`, each named as a file (a new test
+    /// file is run without being listed here), when node is on PATH. With `CB_REQUIRE_NODE=1`
+    /// (CI) a missing node fails; otherwise the skip is written straight to stderr, past the
+    /// test harness's capture, so it shows in a plain `cargo test`.
     #[test]
     fn site_js_unit_tests() {
-        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/site/test/lib.test.js");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/site/test");
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().ends_with(".test.js"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "no tests in {}", dir.display());
         match std::process::Command::new("node")
             .arg("--test")
-            .arg(file)
+            .args(&files)
             .output()
         {
             Ok(o) => assert!(
                 o.status.success(),
-                "node --test {file}:\n{}{}",
+                "node --test {files:?}:\n{}{}",
                 String::from_utf8_lossy(&o.stdout),
                 String::from_utf8_lossy(&o.stderr)
             ),
@@ -2010,7 +2020,11 @@ mod tests {
                     std::env::var("CB_REQUIRE_NODE").as_deref() != Ok("1"),
                     "CB_REQUIRE_NODE=1 but node did not run: {e}"
                 );
-                eprintln!("site_js_unit_tests: node not found ({e}); lib.js tests skipped");
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "site_js_unit_tests: node not found ({e}); the script tests were skipped"
+                );
             }
         }
     }
@@ -2038,6 +2052,11 @@ mod tests {
             ));
             assert!(lib.is_some() && enh.is_some() && lib < enh, "{p}");
         }
+        // The open-PR box names this challenge and the repository its links must be in.
+        let ch = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
+        assert!(ch.contains(
+            "<div id=\"open-prs\" data-slug=\"aiken-lms\" data-repo=\"Ryun1/cardano-pq-challenges\">"
+        ));
         assert_eq!(
             std::fs::read_to_string(out.join("assets/lib.js")).unwrap(),
             LIB

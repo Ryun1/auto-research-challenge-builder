@@ -5,6 +5,8 @@
 (function () {
   "use strict";
   var SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+  // site.toml's repo rule: owner/name, neither "." nor "..".
+  var REPO = /^[A-Za-z0-9-]{1,39}\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
 
   function decode(s) {
     try { return decodeURIComponent(s); } catch (e) { return null; }
@@ -19,9 +21,11 @@
     if (!isFinite(t) || typeof nowMs !== "number" || !isFinite(nowMs)) return "";
     var s = (nowMs - t) / 1000;
     if (s < 90 && s > -90) return "just now";
-    if (s > 0 && s < 90 * 60) return Math.round(s / 60) + " min ago";
-    if (s > 0 && s < 36 * 3600) return Math.round(s / 3600) + " h ago";
-    if (s > 0 && s < 45 * 86400) return Math.round(s / 86400) + " days ago";
+    // (Each count on its own line: the script scan refuses a quote after a `/` on its line.)
+    var min = Math.round(s / 60), hours = Math.round(s / 3600), days = Math.round(s / 86400);
+    if (s > 0 && s < 90 * 60) return min + " min ago";
+    if (s > 0 && s < 36 * 3600) return hours + " h ago";
+    if (s > 0 && s < 45 * 86400) return days + " days ago";
     var d = new Date(t);
     return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
   }
@@ -69,6 +73,16 @@
     return typeof u === "string" && /^https:\/\/github\.com\/[A-Za-z0-9._~\/-]*$/.test(u) ? u : null;
   }
 
+  // A pull request's own page in `repo` (the page's checked "owner/name", never state.json's):
+  // only when `u` is exactly that repository's /pull/<digits>, rebuilt from those parts.
+  function prUrl(u, repo) {
+    if (typeof u !== "string" || typeof repo !== "string" || !REPO.test(repo)) return null;
+    var head = "https://github.com/" + repo + "/pull/";
+    if (u.slice(0, head.length).toLowerCase() !== head.toLowerCase()) return null;
+    var n = u.slice(head.length);
+    return /^[1-9][0-9]{0,9}$/.test(n) ? head + n : null;
+  }
+
   // The open pull requests state.json lists as touching challenge `slug`.
   function prsFor(state, slug) {
     if (!state || typeof state !== "object" || !Array.isArray(state.pulls)) return [];
@@ -84,6 +98,7 @@
     rowMatches: rowMatches,
     legacyTarget: legacyTarget,
     safeGithubUrl: safeGithubUrl,
+    prUrl: prUrl,
     prsFor: prsFor
   });
   if (typeof module === "object" && module && module.exports) module.exports = CB;

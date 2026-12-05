@@ -39,14 +39,14 @@
   });
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   // The one way this file sets an attribute: a name from ATTRS, an href through safeUrl.
-  function attr(e, name, value) {
-    if (!has(ATTRS, name)) throw new Error("attribute not allowed: " + name);
+  function attr(e, key, value) {
+    if (!has(ATTRS, key)) throw new Error("attribute not allowed: " + key);
     value = String(value);
-    if (name === "href") {
+    if (key === "href") {
       value = safeUrl(value);
       if (value === null) return e;
     }
-    e.setAttribute(name, value);
+    e.setAttribute(key, value);
     return e;
   }
   // Paths on this site ("../diffs/t/b.patch", climbing at most to ROOT) and
@@ -76,13 +76,13 @@
     for (var k in attrs) if (has(attrs, k)) attr(e, k, attrs[k]);
     return e;
   }
-  function add(parent) {
+  function add(into) {
     for (var i = 1; i < arguments.length; i++) {
       var x = arguments[i];
       if (x === null || x === undefined || x === false) continue;
-      parent.appendChild(typeof x === "string" ? document.createTextNode(x) : x);
+      into.appendChild(typeof x === "string" ? document.createTextNode(x) : x);
     }
-    return parent;
+    return into;
   }
   function str(v) { return typeof v === "string" ? v : ""; }
   function num(v) { return typeof v === "number" && isFinite(v) ? v : null; }
@@ -215,8 +215,10 @@
       add(root, svg("line", { x1: X(t), x2: X(t), y1: m.t, y2: H - m.b, "class": "grid" }));
       add(root, add(svg("text", { x: X(t), y: H - m.b + 17, "text-anchor": "middle" }), tickText(t)));
     });
-    add(root, add(svg("text", { x: m.l + (W - m.l - m.r) / 2, y: H - 8, "text-anchor": "middle", "class": "axis-title" }), axisLabel(ax)),
-      add(svg("text", { x: 0, y: 0, "text-anchor": "middle", "class": "axis-title", transform: "translate(13," + (m.t + (H - m.t - m.b) / 2) + ") rotate(-90)" }), axisLabel(ay)));
+    var midX = m.l + (W - m.l - m.r) / 2;
+    var midY = m.t + (H - m.t - m.b) / 2;
+    add(root, add(svg("text", { x: midX, y: H - 8, "text-anchor": "middle", "class": "axis-title" }), axisLabel(ax)),
+      add(svg("text", { x: 0, y: 0, "text-anchor": "middle", "class": "axis-title", transform: "translate(13," + midY + ") rotate(-90)" }), axisLabel(ay)));
     var nd = R.nd ? nonDominated(pts, ax, ay) : null;
     var label = svg("text", { "class": "pt-label", x: 0, y: 0, visibility: "hidden" });
     function showLabel(p) {
@@ -392,12 +394,12 @@
     var facts = el("dl", "facts");
     function row(k, v) { if (v !== null && v !== "") add(facts, add(el("div"), el("dt", null, k), add(el("dd"), v))); }
     row("Direction", str(s.direction));
-    var parent = str(s.parent);
+    var parentId = str(s.parent);
     if (s.novelty === "builds-on") {
-      var pb = el("button", "link-btn", parent);
+      var pb = el("button", "link-btn", parentId);
       attr(pb, "type", "button");
-      pb.addEventListener("click", function () { selectSub(parent); });
-      row("Novelty", add(el("span"), "builds on ", subById(parent) ? pb : parent));
+      pb.addEventListener("click", function () { selectSub(parentId); });
+      row("Novelty", add(el("span"), "builds on ", subById(parentId) ? pb : parentId));
     } else row("Novelty", "new");
     row("By", str(s.by));
     row("Model", str(s.model));
@@ -412,10 +414,10 @@
       var p = diffPath(s.diff);
       add(host, el("h3", null, "Change"));
       if (p) {
-        var b = attr(el("button", "copy diff-open", "View diff against " + parent), "type", "button");
-        b.addEventListener("click", function () { openDiff(p, str(s.id), "Against " + parent); });
+        var b = attr(el("button", "copy diff-open", "View diff against " + parentId), "type", "button");
+        b.addEventListener("click", function () { openDiff(p, str(s.id), "Against " + parentId); });
         add(host, b);
-      } else add(host, empty("No difference from " + parent + " was recorded."));
+      } else add(host, empty("No difference from " + parentId + " was recorded."));
     } else {
       add(host, el("h3", null, "Files"));
       var files = list(s.files);
@@ -455,10 +457,10 @@
   function diffLines(text) {
     var files = el("div", "diff-files");
     var body = null, stat = null, adds = 0, dels = 0;
-    function close() { if (stat) stat.textContent = "+" + adds + " −" + dels; }
+    function flush() { if (stat) stat.textContent = "+" + adds + " −" + dels; }
     text.replace(/\n$/, "").split("\n").forEach(function (line) {
       if (/^diff --git /.test(line)) {
-        close();
+        flush();
         adds = dels = 0;
         var m = /^diff --git a\/(.*) b\/(.*)$/.exec(line);
         var file = el("details", "diff-file");
@@ -478,7 +480,7 @@
       else if (line.charAt(0) === "-") { cls += " dl-del"; dels++; }
       add(body, el("div", cls, line || " "));
     });
-    close();
+    flush();
     return files;
   }
   var dialog = null;
@@ -491,12 +493,12 @@
     }
     dialog.textContent = "";
     var raw = attr(attr(el("a", "ghost", "Raw patch"), "href", ROOT + diffPath(path)), "download", id + ".patch");
-    var close = attr(el("button", "ghost", "Close"), "type", "button");
-    close.addEventListener("click", function () { if (dialog.close) dialog.close(); else dialog.removeAttribute("open"); });
+    var closeBtn = attr(el("button", "ghost", "Close"), "type", "button");
+    closeBtn.addEventListener("click", function () { if (dialog.close) dialog.close(); else dialog.removeAttribute("open"); });
     var bodyBox = add(el("div", "diff-scroll"), el("p", "empty", "Loading…"));
-    add(dialog, add(el("div", "diff-head"), add(el("div", "diff-title"), el("h2", null, "Diff " + id), el("p", "diff-sub", title)), raw, close), bodyBox);
+    add(dialog, add(el("div", "diff-head"), add(el("div", "diff-title"), el("h2", null, "Diff " + id), el("p", "diff-sub", title)), raw, closeBtn), bodyBox);
     if (typeof dialog.showModal === "function") dialog.showModal(); else dialog.open = true;
-    close.focus();
+    closeBtn.focus();
     var failed = function () { bodyBox.textContent = ""; add(bodyBox, empty("The diff could not be loaded.")); };
     if (typeof fetch !== "function") return failed();
     fetch(ROOT + diffPath(path)).then(function (r) {

@@ -775,6 +775,11 @@ fn attempts_section(c: &Value, cfg: &SiteConfig) -> Html {
     if crate::challenge::is_slug(slug) {
         box_attrs.push(("data-slug", slug));
     }
+    // The repository a listed pull request must belong to: the one this page's own GitHub
+    // links use (site.toml, checked), never anything state.json says.
+    if let Some((_, r)) = public_repo(cfg) {
+        box_attrs.push(("data-repo", r));
+    }
     body.push(el("div", &box_attrs, pulls));
     let rows: Vec<&Value> = arr(&c["attempts"])
         .iter()

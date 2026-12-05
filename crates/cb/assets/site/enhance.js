@@ -1,12 +1,9 @@
-// Enhancements on every page, after lib.js (the global CB). Each page is complete without
-// this script; each feature here runs on its own, so one that fails leaves the rest working
-// and its part of the page as the server wrote it. Controls the server renders `hidden` are
-// shown only once they work; rows are hidden only by the filter.
-//
-// Logins, statuses, PR titles and the address bar's hash are untrusted. The DOM is built only
-// through el() (element names from TAGS, class names checked), text through textContent, and
-// attributes through attr() (names from ATTRS, every href through CB.safeGithubUrl). A value
-// from the hash or from storage is used only once it equals one of the page's own values.
+// Enhancements on every page, after lib.js (CB). Each page is complete without this script;
+// each feature runs on its own, so one that fails leaves the rest, and its part of the page,
+// as the server wrote it. `hidden` controls are shown once they work; only the filter hides.
+// Logins, statuses, PR titles, the hash and storage are untrusted: the DOM is built through
+// el() (TAGS, checked classes), textContent and attr() (ATTRS; hrefs through CB), and a
+// hash or stored value is used only if it equals one of the page's own values.
 // crates/cb/src/pages/script_check.rs pins these helpers and refuses everything else.
 "use strict";
 (function () {
@@ -21,7 +18,7 @@
     bad: "Failed or rejected", warn: "Run failed", base: "Baseline"
   });
 
-  // ---------- helpers (the same text as research.js's; the scan pins both) ----------
+  // helpers (the same text as research.js's; the scan pins both)
   var ATTRS = Object.freeze({
     "class": 1, id: 1, "for": 1, value: 1, href: 1, rel: 1, title: 1, "aria-label": 1,
     "aria-live": 1, "data-theme": 1
@@ -31,14 +28,14 @@
   });
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   // The one way this file sets an attribute: a name from ATTRS, an href through safeUrl.
-  function attr(e, name, value) {
-    if (!has(ATTRS, name)) throw new Error("attribute not allowed: " + name);
+  function attr(e, key, value) {
+    if (!has(ATTRS, key)) throw new Error("attribute not allowed: " + key);
     value = String(value);
-    if (name === "href") {
+    if (key === "href") {
       value = safeUrl(value);
       if (value === null) return e;
     }
-    e.setAttribute(name, value);
+    e.setAttribute(key, value);
     return e;
   }
   // This file links only to GitHub.
@@ -54,17 +51,17 @@
     if (text !== undefined && text !== null) e.textContent = String(text);
     return e;
   }
-  function add(parent) {
+  function add(into) {
     for (var i = 1; i < arguments.length; i++) {
       var x = arguments[i];
       if (x === null || x === undefined || x === false) continue;
-      parent.appendChild(typeof x === "string" ? document.createTextNode(x) : x);
+      into.appendChild(typeof x === "string" ? document.createTextNode(x) : x);
     }
-    return parent;
+    return into;
   }
   function each(list, f) { for (var i = 0; i < list.length; i++) f(list[i], i); }
 
-  // ---------- index.html#<slug>, the old single-page hub's links ----------
+  // index.html#<slug>, the old single-page hub's links
   // Only on the hub, and only to a slug the hub itself links as "<slug>/index.html" that is
   // not also an id on this page.
   function redirectLegacy() {
@@ -77,7 +74,7 @@
     var legacy = CB.legacyTarget(location.hash, slugs); if (legacy !== null) location.replace(legacy);
   }
 
-  // ---------- the theme: system, light, dark ----------
+  // the theme: system, light, dark
   function storedTheme() {
     var t = null;
     try { t = localStorage.getItem("cb-theme"); } catch (e) { t = null; }
@@ -108,7 +105,7 @@
     btn.hidden = false;
   }
 
-  // ---------- copy buttons ----------
+  // copy buttons
   function selectAndCopy(node) {
     try {
       var range = document.createRange();
@@ -139,7 +136,7 @@
     attr(btn, "aria-live", "polite");
     btn.addEventListener("click", function () {
       copyText(target, function (ok) {
-        btn.textContent = ok ? "Copied" : "Selected: press Ctrl+C";
+        btn.textContent = ok ? "Copied" : "Selected. Copy it with your keyboard.";
         clearTimeout(timer);
         timer = setTimeout(function () { btn.textContent = label; }, 2000);
       });
@@ -152,7 +149,7 @@
     });
   }
 
-  // ---------- relative times; the UTC time stays in title and datetime ----------
+  // relative times; the UTC time stays in title and datetime
   function times() {
     var now = Date.now();
     each(document.querySelectorAll("time[datetime]"), function (t) {
@@ -163,7 +160,7 @@
     });
   }
 
-  // ---------- the attempts filter ----------
+  // the attempts filter
   function select(id, label, all, options) {
     var s = attr(el("select"), "id", id);
     add(s, attr(el("option", null, all), "value", ""));
@@ -183,10 +180,10 @@
     });
     authors.sort();
     var outcomes = OUTCOMES.filter(function (s) { return present.indexOf(s) >= 0; });
-    var status = select("filter-status", "Outcome", "All outcomes", outcomes.map(function (s) {
+    var outSel = select("filter-status", "Outcome", "All outcomes", outcomes.map(function (s) {
       return [s, OUTCOME_LABELS[s]];
     }));
-    var by = select("filter-by", "Author", "All authors", authors.map(function (a) { return [a, a]; }));
+    var bySel = select("filter-by", "Author", "All authors", authors.map(function (a) { return [a, a]; }));
     var count = attr(el("p", "filter-count"), "aria-live", "polite");
     // A value from the hash counts only when it is one of the options built above.
     function known(f) {
@@ -196,8 +193,8 @@
       };
     }
     function apply(f, say) {
-      status.select.value = f.status;
-      by.select.value = f.by;
+      outSel.select.value = f.status;
+      bySel.select.value = f.by;
       var shown = 0;
       each(rows, function (r) {
         var row = { by: r.getAttribute("data-by") || "", status: r.getAttribute("data-status") || "" };
@@ -208,16 +205,16 @@
       if (say) count.textContent = shown + " of " + rows.length + " attempts";
     }
     function changed() {
-      var f = known({ by: by.select.value, status: status.select.value });
+      var f = known({ by: bySel.select.value, status: outSel.select.value });
       apply(f, true);
       history.replaceState(null, "", CB.filterHash(f));
     }
-    status.select.addEventListener("change", changed);
-    by.select.addEventListener("change", changed);
+    outSel.select.addEventListener("change", changed);
+    bySel.select.addEventListener("change", changed);
     form.addEventListener("submit", function (e) { e.preventDefault(); });
     var f = known(CB.parseFilter(location.hash));
     var active = !!(f.by || f.status);
-    add(form, status.box, by.box, count);
+    add(form, outSel.box, bySel.box, count);
     form.hidden = false;
     apply(f, active);
     window.addEventListener("hashchange", function () {
@@ -227,10 +224,12 @@
     if (active) document.getElementById("attempts").scrollIntoView();
   }
 
-  // ---------- open pull requests, from the deploy's state.json on this site ----------
+  // open pull requests, from the deploy's state.json on this site
   function openPrs() {
     var box = document.getElementById("open-prs");
     var slug = box ? box.getAttribute("data-slug") || "" : "";
+    // Links only into the page's own repository (site.toml), never state.json's.
+    var repo = box ? box.getAttribute("data-repo") || "" : "";
     if (!/^[a-z0-9-]+$/.test(slug) || typeof fetch !== "function") return;
     fetch(ROOT + "state.json", { cache: "no-store" }).then(function (r) {
       return r.ok ? r.json() : null;
@@ -240,12 +239,13 @@
       if (!prs.length) return;
       var list = el("ul", "pr-list");
       prs.forEach(function (p) {
-        // Title and login in <bdi>: a right-to-left override in either stays inside it.
-        var url = CB.safeGithubUrl(p.url);
-        var name = add(el(url ? "a" : "span"), typeof p.number === "number" ? "#" + p.number + " " : "",
+        // Title and login in <bdi>; a link only if its number is the label's.
+        var url = CB.prUrl(p.url, repo);
+        if (url && url.slice(url.lastIndexOf("/") + 1) !== String(p.number)) url = null;
+        var link = add(el(url ? "a" : "span"), typeof p.number === "number" ? "#" + p.number + " " : "",
           el("bdi", null, typeof p.title === "string" ? p.title.slice(0, 200) : ""));
-        if (url) attr(attr(name, "href", url), "rel", "noopener noreferrer");
-        var item = add(el("li"), name);
+        if (url) attr(attr(link, "href", url), "rel", "noopener noreferrer");
+        var item = add(el("li"), link);
         if (typeof p.author === "string" && p.author) add(item, " by ", el("bdi", null, p.author.slice(0, 64)));
         if (p.draft === true) add(item, " (draft)");
         add(list, item);

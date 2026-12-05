@@ -1,5 +1,14 @@
 //! What a script `cb` ships may do, pinned by a scan the tests run over each shipped script:
-//! `research.js`, `lib.js` and `enhance.js`, each against its own row of [`SCRIPTS`].
+//! `research.js`, `lib.js` and `enhance.js`, each against its own row of [`SCRIPTS`] (a test
+//! checks that these are exactly the `.js` files the site ships).
+//!
+//! The scan is a tripwire for edits, not a proof. What stops injected or hidden code at run
+//! time is the Content-Security-Policy every page carries (`html::CSP`): only the site's own
+//! script files run, nothing is evaluated from a string, no inline script, style or handler
+//! applies, and nothing is loaded from or sent to another origin. The policy does NOT stop
+//! navigation: a script that runs can still send the visitor elsewhere (`location`, a link it
+//! clicks), and it does not limit what a script does to the page it is on. Those are what
+//! this scan, the scripts' own run-time checks and review are for.
 //!
 //! The principle is allow-by-construction.
 //! - **Globals are an allow-list.** Every identifier that is not a keyword, a member (after a
@@ -8,45 +17,60 @@
 //!   the exact member path it reaches (`document.getElementById`, `Object.prototype.
 //!   hasOwnProperty.call`, `navigator.clipboard.writeText`). Anything else reached from a
 //!   global is refused, and so is an assignment to a global path the row does not mark
-//!   writable. A script may not declare a variable named like a browser global, so a local
-//!   cannot stand in for one.
+//!   writable. A name of the window's own ([`WINDOW_NAMES`], `on…`, its constructors: see
+//!   [`is_window_name`]) is a global wherever it appears, declared or not, and declaring one
+//!   is refused: `parent`, `top`, `name` or `status` never pass as locals.
 //! - **The DOM goes through pinned helpers.** `el(tag, cls, text)` (and research's `svg`) are
 //!   the only callers of `document.createElement(tag)` / `document.createElementNS(SVG, tag)`;
 //!   each first checks `has(TAGS, tag)` at run time, and `TAGS` is one frozen literal whose
 //!   names are in [`ALLOWED_TAGS`]. `el` is the only place a class is set, after checking it
-//!   is plain words. `attr(e, name, value)` holds the only `setAttribute` call; it refuses a
+//!   is plain words. `attr(e, key, value)` holds the only `setAttribute` call; it refuses a
 //!   name not in the frozen `ATTRS` literal (names in [`ALLOWED_ATTRS`]) and sends every
 //!   `href` through `safeUrl`. The words in [`PIN_WORDS`] may appear only inside the exact
 //!   texts a row pins, each the number of times it says: this is also how the few navigation
 //!   and storage calls a script needs are allowed (`location.replace(legacy)` right after
 //!   `CB.legacyTarget`, one `history.replaceState` to a `CB.filterHash`, `localStorage` under
 //!   one key, `document.execCommand("copy")`).
+//! - **Regular expressions are pinned.** A `/` is read as a regex only where it starts one of
+//!   the row's [`Expect::regexes`] (exact text and count) in a place JavaScript also reads a
+//!   regex; every other `/` outside strings and comments is a division, and a division
+//!   followed by a quote, a backtick or `/` (on its line, before the next `/`) is refused.
 //! - Text goes in through `textContent`. A request is only one of the row's [`Expect::fetches`]
 //!   spellings, a timer takes a function, and `querySelector(All)` takes one string literal.
 //!
 //! What remains a deny-list: the identifiers in [`FORBIDDEN`] (refused anywhere, as a
 //! variable, member or key), the members in [`FORBIDDEN_MEMBERS`] (refused after a `.`, on
-//! any object: the URL- and window-reaching properties of elements and documents, which a
-//! local reaches without naming a global), a member read with a quoted key (`a["onclick"]`), a
-//! call through a computed member (`a[k](…)`), an assignment to a computed member of anything
-//! but the script's own plain maps, template literals, a backslash outside a literal (a
-//! `eval` escape spells an identifier the matcher would not see), and URLs other than
-//! `https://github.com/…` (the SVG namespace aside) or any `javascript:` in a literal.
+//! any object: the URL- and window-reaching properties of elements, documents and events,
+//! which a local reaches without naming a global), a member read with a quoted key
+//! (`a["onclick"]`), a call through a computed member (`a[k](…)`), an assignment to a
+//! computed member of anything but the script's own plain maps, template literals, a
+//! backslash outside a literal (an escape such as `eval` spells an identifier the
+//! matcher would not see), U+2028, U+2029 and carriage returns anywhere (JavaScript ends a
+//! line at them, this lexer does not), and URLs other than `https://github.com/…` (the SVG
+//! namespace aside) or any `javascript:` in a literal.
 //!
 //! Before matching, comments are removed and the contents of string and regular-expression
 //! literals are blanked (their text is checked separately), so a forbidden word in a comment
 //! or a message does not fail, and a quoted key cannot hide a member.
 //!
-//! What the scan does NOT prove: it reads text, it does not run, scope or type-check the
-//! script. It cannot see what value flows into an allowed call (a data-derived class or
-//! attribute value, a data-derived key read from one of the plain maps), its notion of a
-//! declared name ignores scope, and deliberate obfuscation through strings built from data
-//! (a key assembled at run time and used on an object the scan cannot see is a DOM node) is
-//! beyond it. It is a tripwire for edits, not a proof of safety: review each change to a
-//! shipped script as well. The run-time checks in `el`, `svg` and `attr` are what actually
-//! stop a data-derived element or attribute name.
+//! What the scan cannot guarantee, in plain words:
+//! - It is a hand-written lexer, not a JavaScript parser. Where it and a JavaScript engine
+//!   disagree about where a string, comment or regular expression starts or ends, code can
+//!   hide from it. The rules above close the disagreements known to us (regex against
+//!   division, line terminators, escapes); others may exist.
+//! - It reads text; it does not run, scope or type-check the script. It cannot see what value
+//!   flows into an allowed call, and its notion of a declared name ignores scope.
+//! - A key built from literals at run time (`"ownerDoc" + "ument"`) read with a computed
+//!   member (`e[k]`) reaches any property, and a computed read followed by `.call` reaches
+//!   any function: such a chain on a DOM object can reach the document, the window or a
+//!   navigation the deny-lists name. Only the CSP (for loading and evaluating) and review
+//!   (for the rest) stand behind that.
 //!
-//! Every message reads `<script>:<line>: [<rule>] …`; the rule names are the `R_*` constants.
+//! The run-time checks in `el`, `svg` and `attr` are what actually stop a data-derived element
+//! or attribute name.
+//!
+//! Every message reads `<script>:<line>: [<rule>] …` (`<script>: [<rule>] …` when it is about
+//! the whole file); the rule names are the `R_*` constants.
 
 const R_BACKSLASH: &str = "backslash";
 const R_TEMPLATE: &str = "template-literal";
@@ -65,6 +89,9 @@ const R_CONST: &str = "reassigned";
 const R_BRACKET: &str = "bracket";
 const R_TABLE: &str = "table";
 const R_LITERAL: &str = "literal";
+const R_REGEX: &str = "regex";
+const R_DIVISION: &str = "division";
+const R_LINE: &str = "line-terminator";
 
 /// Identifiers no shipped script may use anywhere (variable, member or key), with why.
 pub(crate) const FORBIDDEN: &[(&str, &str)] = &[
@@ -122,6 +149,12 @@ pub(crate) const FORBIDDEN: &[(&str, &str)] = &[
     ("Reflect", "reaches a property by a string key"),
     ("Proxy", "intercepts property access"),
     ("pushState", "changes the address to any URL"),
+    ("navigation", "the Navigation API: goes to any URL"),
+    ("navigate", "goes to any URL"),
+    (
+        "assign",
+        "location.assign on a location reached another way",
+    ),
 ];
 
 /// Members no shipped script may use on any object (after a `.`), with why: they reach a URL
@@ -152,6 +185,7 @@ pub(crate) const FORBIDDEN_MEMBERS: &[(&str, &str)] = &[
     ("opener", "reaches another window"),
     ("top", "reaches another window"),
     ("frames", "reaches another window"),
+    ("view", "reaches the window from an event"),
 ];
 
 /// Words that may appear only inside the exact texts a script's row pins (see
@@ -238,27 +272,155 @@ const BASE: &[Global] = &[
     ("decodeURIComponent", &[""]),
 ];
 
-/// Names no script may declare, so that a local never stands in for a browser global (with
-/// each script's own globals).
-const GLOBAL_NAMES: &[&str] = &[
-    "document",
+/// Names of the window's own properties (and the JavaScript built-ins), lower-case ones listed
+/// here and the rest by [`is_window_name`]'s patterns. Each is a GLOBAL wherever it appears:
+/// a script may not declare one, and a use must be on the script's allow-list. So `parent`,
+/// `top`, `name` or `status` never pass as locals. Assembled from node's
+/// `Object.getOwnPropertyNames(globalThis)` (its Node-only modules and `require`/`module`/
+/// `process`/`Buffer` left out, as no browser has them) and the browser `Window` members.
+const WINDOW_NAMES: &[&str] = &[
+    // the window and its other names
     "window",
+    "self",
+    "globalThis",
+    "parent",
+    "top",
+    "frames",
+    "opener",
+    "frameElement",
+    "length",
+    "closed",
+    "name",
+    "status",
+    "origin",
+    "event",
+    "external",
+    "navigation",
+    "clientInformation",
+    "chrome",
+    // objects it holds
+    "document",
     "location",
     "history",
     "navigator",
     "localStorage",
     "sessionStorage",
-    "fetch",
+    "indexedDB",
+    "caches",
+    "cookieStore",
+    "crypto",
+    "performance",
+    "screen",
+    "visualViewport",
+    "customElements",
+    "speechSynthesis",
+    "trustedTypes",
+    "scheduler",
+    "launchQueue",
+    "documentPictureInPicture",
+    "sharedStorage",
+    "fence",
+    "styleMedia",
+    "console",
+    "locationbar",
+    "menubar",
+    "personalbar",
+    "scrollbars",
+    "statusbar",
+    "toolbar",
+    // its numbers and flags
+    "innerWidth",
+    "innerHeight",
+    "outerWidth",
+    "outerHeight",
+    "scrollX",
+    "scrollY",
+    "pageXOffset",
+    "pageYOffset",
+    "screenX",
+    "screenY",
+    "screenLeft",
+    "screenTop",
+    "devicePixelRatio",
+    "isSecureContext",
+    "crossOriginIsolated",
+    "originAgentCluster",
+    "credentialless",
+    "defaultStatus",
+    "offscreenBuffering",
+    // its functions
+    "alert",
+    "confirm",
+    "prompt",
+    "print",
+    "open",
+    "close",
+    "stop",
+    "focus",
+    "blur",
+    "postMessage",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
+    "requestIdleCallback",
+    "cancelIdleCallback",
+    "getComputedStyle",
+    "getSelection",
+    "matchMedia",
+    "moveBy",
+    "moveTo",
+    "resizeBy",
+    "resizeTo",
+    "scroll",
+    "scrollBy",
+    "scrollTo",
+    "find",
+    "queueMicrotask",
     "setTimeout",
-    "Object",
-    "Array",
-    "JSON",
-    "Math",
-    "Document",
-    "Element",
-    "Node",
-    "HTMLElement",
+    "clearTimeout",
+    "setInterval",
+    "clearInterval",
+    "atob",
+    "btoa",
+    "fetch",
+    "createImageBitmap",
+    "structuredClone",
+    "reportError",
+    "showOpenFilePicker",
+    "showSaveFilePicker",
+    "showDirectoryPicker",
+    "getScreenDetails",
+    "queryLocalFonts",
+    "webkitRequestAnimationFrame",
+    "webkitCancelAnimationFrame",
+    // JavaScript's global functions and values
+    "eval",
+    "escape",
+    "unescape",
+    "isFinite",
+    "isNaN",
+    "parseFloat",
+    "parseInt",
+    "decodeURI",
+    "decodeURIComponent",
+    "encodeURI",
+    "encodeURIComponent",
 ];
+
+/// Whether `w` names a property of the window: [`WINDOW_NAMES`], an `on…` event handler, or
+/// an upper-case name (every constructor the window holds, `Image`, `Option`, `Audio`,
+/// `Document`, `HTMLElement` …, is one) that is not a script's own constant. A script's own
+/// upper-case names are constants written in capitals and underscores (`ROOT`, `ATTRS`,
+/// `OUTCOME_LABELS`) or one capital (`R`); no window property is spelled so.
+fn is_window_name(w: &str) -> bool {
+    let constant = w
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    let handler =
+        w.len() > 2 && w.starts_with("on") && w[2..].bytes().all(|b| b.is_ascii_lowercase());
+    WINDOW_NAMES.contains(&w)
+        || handler
+        || (w.as_bytes().first().is_some_and(u8::is_ascii_uppercase) && !constant)
+}
 
 /// Words that are never globals.
 const KEYWORDS: &[&str] = &[
@@ -307,6 +469,9 @@ pub(crate) struct Expect {
     pins: &'static [(&'static str, &'static str, Option<usize>)],
     /// Text (comments removed) the script must contain.
     guards: &'static [&'static str],
+    /// The script's regular expression literals, exact text with flags, and how many times
+    /// each appears: the only places a `/` is read as a regex (any other is a division).
+    regexes: &'static [(&'static str, usize)],
     /// The only `fetch` spellings, besides `typeof fetch`.
     fetches: &'static [&'static str],
     /// Whether the script has the `ATTRS` / `TAGS` tables (and so its own DOM helpers).
@@ -321,8 +486,8 @@ pub(crate) struct Expect {
 const HELPER_GUARDS: &[&str] = &[
     "var ATTRS = Object.freeze({",
     "var TAGS = Object.freeze({",
-    "if (!has(ATTRS, name)) throw",
-    "if (name === \"href\") {",
+    "if (!has(ATTRS, key)) throw",
+    "if (key === \"href\") {",
     "value = safeUrl(value);",
     "if (!has(TAGS, tag)) throw",
     "if (!/^[a-z][a-z0-9 -]*$/.test(cls)) throw",
@@ -349,7 +514,7 @@ pub(crate) const RESEARCH_JS: Expect = Expect {
         ("fetch", &[""]),
     ],
     pins: &[
-        ("setAttribute", "e.setAttribute(name, value)", Some(1)),
+        ("setAttribute", "e.setAttribute(key, value)", Some(1)),
         ("createElement", "document.createElement(tag)", Some(1)),
         (
             "createElementNS",
@@ -357,10 +522,30 @@ pub(crate) const RESEARCH_JS: Expect = Expect {
             Some(1),
         ),
         ("className", "e.className = cls", Some(1)),
-        ("ATTRS", "has(ATTRS, name)", Some(1)),
+        ("ATTRS", "has(ATTRS, key)", Some(1)),
         ("TAGS", "has(TAGS, tag)", Some(2)),
     ],
     guards: HELPER_GUARDS,
+    regexes: &[
+        (r"/^(\.\.\/)*$/", 1),
+        (r"/^https:\/\/github\.com\/[A-Za-z0-9._~\/-]*$/", 1),
+        (r"/^(\.\.\/)*/", 1),
+        (
+            r"/^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/",
+            1,
+        ),
+        (r"/^[a-z][a-z0-9 -]*$/", 1),
+        (r"/-/g", 1),
+        (r"/^diffs\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\.patch$/", 1),
+        (r"/\n$/", 1),
+        (r"/^diff --git /", 1),
+        (r"/^diff --git a\/(.*) b\/(.*)$/", 1),
+        (r"/^(--- |\+\+\+ |index )/", 1),
+        (
+            r"/^(new file|deleted file|similarity|rename |old mode|new mode|Binary )/",
+            1,
+        ),
+    ],
     fetches: &["fetch(ROOT + diffPath(path))"],
     tables: true,
     data_maps: &["R", "slots", "out", "kids", "seen"],
@@ -389,6 +574,7 @@ pub(crate) const ENHANCE_JS: Expect = Expect {
                 "rowMatches",
                 "legacyTarget",
                 "safeGithubUrl",
+                "prUrl",
                 "prsFor",
             ],
         ),
@@ -417,10 +603,10 @@ pub(crate) const ENHANCE_JS: Expect = Expect {
         ("fetch", &[""]),
     ],
     pins: &[
-        ("setAttribute", "e.setAttribute(name, value)", Some(1)),
+        ("setAttribute", "e.setAttribute(key, value)", Some(1)),
         ("createElement", "document.createElement(tag)", Some(1)),
         ("className", "e.className = cls", Some(1)),
-        ("ATTRS", "has(ATTRS, name)", Some(1)),
+        ("ATTRS", "has(ATTRS, key)", Some(1)),
         ("TAGS", "has(TAGS, tag)", Some(1)),
         ("location", "location.hash", None),
         ("location", LEGACY_REDIRECT, Some(1)),
@@ -431,6 +617,12 @@ pub(crate) const ENHANCE_JS: Expect = Expect {
         ("execCommand", COPY_FALLBACK, Some(1)),
     ],
     guards: HELPER_GUARDS,
+    regexes: &[
+        (r"/^(\.\.\/)*$/", 1),
+        (r"/^[a-z][a-z0-9 -]*$/", 1),
+        (r"/^([a-z0-9-]+)\/index\.html$/", 1),
+        (r"/^[a-z0-9-]+$/", 1),
+    ],
     fetches: &["fetch(ROOT + \"state.json\", { cache: \"no-store\" })"],
     tables: true,
     data_maps: &[],
@@ -445,6 +637,16 @@ pub(crate) const LIB_JS: Expect = Expect {
     ],
     pins: &[],
     guards: &["var CB = Object.freeze({"],
+    regexes: &[
+        (r"/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/", 1),
+        (
+            r"/^[A-Za-z0-9-]{1,39}\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/",
+            1,
+        ),
+        (r"/^\d{4}-\d\d-\d\dT/", 1),
+        (r"/^https:\/\/github\.com\/[A-Za-z0-9._~\/-]*$/", 1),
+        (r"/^[1-9][0-9]{0,9}$/", 1),
+    ],
     fetches: &[],
     tables: false,
     data_maps: &[],
@@ -458,6 +660,9 @@ pub(crate) const SCRIPTS: &[(&Expect, &str)] = &[
     (&LIB_JS, super::LIB),
 ];
 
+/// `bad`'s place for a problem about the whole file.
+const WHOLE: usize = usize::MAX;
+
 /// The SVG namespace: the one `http://` literal a script may hold.
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
@@ -468,36 +673,76 @@ struct Lexed {
     plain: Vec<u8>,
     blank: Vec<u8>,
     literals: Vec<(usize, String)>,
-    problems: Vec<(usize, &'static str, String)>,
+    /// How many times each of the row's pinned regular expressions was read as one.
+    regex_counts: Vec<usize>,
+    problems: Vec<(Option<usize>, &'static str, String)>,
 }
 
 fn is_ident(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
-/// Whether a `/` after code `before` starts a regular expression (not a division).
+/// Whether a `/` after code `before` is where JavaScript reads a regular expression: after an
+/// operator or opening bracket, or a keyword that takes an expression. Not after `)`, `]` or
+/// `}`, where either reading is possible (`if (x) /re/` against `(a) / b`; a block against an
+/// object literal): a pinned regex there is refused rather than guessed at.
 fn regex_may_start(before: &[u8]) -> bool {
     let trimmed = before.trim_ascii_end();
     match trimmed.last() {
         None => true,
-        Some(b) if b"(,=:[!&|?{};+-*%<>~^".contains(b) => true,
+        Some(b) if b"(,=:[!&|?{;+-*%<>~^".contains(b) => {
+            // `x++ /` and `x-- /` are divisions.
+            !(trimmed.ends_with(b"++") || trimmed.ends_with(b"--"))
+        }
         Some(b) if is_ident(*b) => {
             let start = trimmed
                 .iter()
                 .rposition(|b| !is_ident(*b))
                 .map_or(0, |i| i + 1);
-            matches!(&trimmed[start..], b"return" | b"typeof" | b"case")
+            matches!(
+                &trimmed[start..],
+                b"return"
+                    | b"typeof"
+                    | b"case"
+                    | b"else"
+                    | b"throw"
+                    | b"do"
+                    | b"in"
+                    | b"of"
+                    | b"void"
+                    | b"delete"
+                    | b"new"
+                    | b"instanceof"
+                    | b"yield"
+                    | b"await"
+            )
         }
         _ => false,
     }
 }
 
-fn lex(src: &str) -> Lexed {
+/// Lexes `src`. A regular expression is read only where it is one of `regexes` (exact text,
+/// flags included) AND JavaScript would read a regex there; every other `/` outside strings
+/// and comments is a division. A division whose right operand starts with a quote, a backtick
+/// or `/`, or that is followed on its line by a quote or backtick before the next `/`, is
+/// refused: that is where a JavaScript engine could read a regex containing a quote that this
+/// lexer would take as the start of a string over real code.
+fn lex(src: &str, regexes: &[(&str, usize)]) -> Lexed {
     let s = src.as_bytes();
     let mut plain = s.to_vec();
     let mut blank = s.to_vec();
     let mut literals = Vec::new();
+    let mut regex_counts = vec![0; regexes.len()];
     let mut problems = Vec::new();
+    for (at, c) in src.char_indices() {
+        if matches!(c, '\u{2028}' | '\u{2029}' | '\r') {
+            problems.push((
+                Some(at),
+                R_LINE,
+                format!("{c:?}: a line terminator this lexer does not treat as one"),
+            ));
+        }
+    }
     let mut i = 0;
     let wipe = |v: &mut Vec<u8>, from: usize, to: usize| {
         for b in &mut v[from.min(s.len())..to.min(s.len())] {
@@ -523,39 +768,76 @@ fn lex(src: &str) -> Lexed {
                 wipe(&mut blank, i, end);
                 i = end;
             }
-            b'/' if regex_may_start(&blank[..i]) => {
-                let mut j = i + 1;
-                let mut class = false;
-                while j < s.len() && s[j] != b'\n' {
-                    match s[j] {
-                        b'\\' => j += 1,
-                        b'[' => class = true,
-                        b']' => class = false,
-                        b'/' if !class => break,
-                        _ => {}
+            b'/' => {
+                // The longest pinned text here, not followed by more flags.
+                let pin = (0..regexes.len())
+                    .filter(|&k| {
+                        let re = regexes[k].0;
+                        src[i..].starts_with(re)
+                            && !s.get(i + re.len()).copied().is_some_and(is_ident)
+                    })
+                    .max_by_key(|&k| regexes[k].0.len());
+                match pin {
+                    Some(k) if regex_may_start(&blank[..i]) => {
+                        let re = regexes[k].0;
+                        let close = re.rfind('/').unwrap_or(0);
+                        regex_counts[k] += 1;
+                        literals.push((i, re[1..close].to_string()));
+                        // The pattern and the flags: neither is code.
+                        wipe(&mut blank, i + 1, i + re.len());
+                        i += re.len();
                     }
-                    j += 1;
+                    Some(_) => {
+                        problems.push((
+                            Some(i),
+                            R_REGEX,
+                            "a pinned regular expression where JavaScript may read a division"
+                                .into(),
+                        ));
+                        i += 1;
+                    }
+                    None => {
+                        // A division. Its right operand, and the rest of its line up to the
+                        // next `/`, must not hold what a regex reading would hide behind.
+                        let next = s[i + 1..]
+                            .iter()
+                            .position(|b| !b.is_ascii_whitespace() && *b != b'=')
+                            .map(|n| s[i + 1 + n]);
+                        let line_end = s[i + 1..]
+                            .iter()
+                            .position(|b| *b == b'\n')
+                            .map_or(s.len(), |n| i + 1 + n);
+                        let until = s[i + 1..line_end]
+                            .iter()
+                            .position(|b| *b == b'/')
+                            .map_or(line_end, |n| i + 1 + n);
+                        if matches!(next, Some(b'"' | b'\'' | b'`' | b'/'))
+                            || s[i + 1..until]
+                                .iter()
+                                .any(|b| matches!(b, b'"' | b'\'' | b'`'))
+                        {
+                            problems.push((
+                                Some(i),
+                                R_DIVISION,
+                                "a `/` that is not one of this script's pinned regular \
+                                 expressions, before a quote, backtick or `/`"
+                                    .into(),
+                            ));
+                        }
+                        i += 1;
+                    }
                 }
-                literals.push((i, String::from_utf8_lossy(&s[i + 1..j.min(s.len())]).into()));
-                let mut end = j + 1;
-                while end < s.len() && s[end].is_ascii_alphabetic() {
-                    end += 1;
-                }
-                // The contents and the flags: neither is code.
-                wipe(&mut blank, i + 1, j);
-                wipe(&mut blank, j + 1, end);
-                i = end;
             }
             q @ (b'"' | b'\'' | b'`') => {
                 if q == b'`' {
-                    problems.push((i, R_TEMPLATE, "a template literal".into()));
+                    problems.push((Some(i), R_TEMPLATE, "a template literal".into()));
                 }
                 let mut j = i + 1;
                 while j < s.len() && s[j] != q {
                     if s[j] == b'\\' {
                         j += 1;
                     } else if s[j] == b'\n' && q != b'`' {
-                        problems.push((i, R_UNTERMINATED, "an unterminated string".into()));
+                        problems.push((Some(i), R_UNTERMINATED, "an unterminated string".into()));
                         break;
                     }
                     j += 1;
@@ -571,6 +853,7 @@ fn lex(src: &str) -> Lexed {
         plain,
         blank,
         literals,
+        regex_counts,
         problems,
     }
 }
@@ -750,9 +1033,11 @@ fn table_names(plain: &str, table: &str) -> Option<Vec<String>> {
 
 /// Every problem with shipped script `src` against its row `x`; empty when clean.
 pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
-    let lexed = lex(src);
+    let lexed = lex(src, x.regexes);
     let code = &lexed.blank[..];
     let plain = String::from_utf8_lossy(&lexed.plain).into_owned();
+    // `<script>:<line>:` for a problem at a place; `<script>:` for one about the whole file
+    // (a missing guard, a count, a table), passed as `WHOLE`.
     let line = |at: usize| {
         src.as_bytes()[..at.min(src.len())]
             .iter()
@@ -762,10 +1047,27 @@ pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
     };
     let mut out: Vec<String> = Vec::new();
     let mut bad = |at: usize, rule: &str, msg: String| {
-        out.push(format!("{}:{}: [{rule}] {msg}", x.name, line(at)));
+        let place = if at == WHOLE {
+            String::new()
+        } else {
+            format!("{}:", line(at))
+        };
+        out.push(format!("{}:{place} [{rule}] {msg}", x.name));
     };
     for (at, rule, msg) in &lexed.problems {
-        bad(*at, rule, msg.clone());
+        bad(at.unwrap_or(WHOLE), rule, msg.clone());
+    }
+    for (k, (re, n)) in x.regexes.iter().enumerate() {
+        if lexed.regex_counts[k] != *n {
+            bad(
+                WHOLE,
+                R_REGEX,
+                format!(
+                    "the regular expression {re} is read {} times, not {n}",
+                    lexed.regex_counts[k]
+                ),
+            );
+        }
     }
     for (i, &c) in code.iter().enumerate() {
         if c == b'\\' {
@@ -779,9 +1081,11 @@ pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
 
     let globals: Vec<&Global> = BASE.iter().chain(x.globals).collect();
     let decl = declared(code);
-    let local = |w: &str| decl.iter().any(|(_, d)| d == w);
+    // A window name is a global wherever it appears, declared or not: a local of that name
+    // would let the real global through wherever the local is out of scope.
+    let local = |w: &str| !is_window_name(w) && decl.iter().any(|(_, d)| d == w);
     for (at, name) in &decl {
-        if GLOBAL_NAMES.contains(&name.as_str()) || globals.iter().any(|(g, _)| g == name) {
+        if is_window_name(name) || globals.iter().any(|(g, _)| g == name) {
             bad(
                 *at,
                 R_DECLARE,
@@ -905,7 +1209,7 @@ pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
         if let Some(n) = n {
             if found != *n {
                 bad(
-                    0,
+                    WHOLE,
                     R_PIN,
                     format!("{pin:?} appears {found} times, not {n}: {word} is pinned"),
                 );
@@ -914,7 +1218,7 @@ pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
     }
     for g in x.guards {
         if !plain.contains(g) {
-            bad(0, R_GUARD, format!("a helper lacks its guard {g:?}"));
+            bad(WHOLE, R_GUARD, format!("a helper lacks its guard {g:?}"));
         }
     }
     // Brackets: no quoted key, no call through a computed member, no assignment to a computed
@@ -963,7 +1267,7 @@ pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
         for (table, allowed) in [("ATTRS", ALLOWED_ATTRS), ("TAGS", ALLOWED_TAGS)] {
             match table_names(&plain, table) {
                 None => bad(
-                    0,
+                    WHOLE,
                     R_TABLE,
                     format!("no `var {table} = Object.freeze({{ … }});` table"),
                 ),
@@ -972,7 +1276,7 @@ pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
                         let prefixed =
                             table == "ATTRS" && (n.starts_with("aria-") || n.starts_with("data-"));
                         if !prefixed && !allowed.contains(&n.as_str()) {
-                            bad(0, R_TABLE, format!("{table} lists {n:?}"));
+                            bad(WHOLE, R_TABLE, format!("{table} lists {n:?}"));
                         }
                     }
                 }
@@ -1019,19 +1323,39 @@ mod tests {
         }
     }
 
+    /// Every `.js` the site ships is scanned: the scripts in `assets/site/` (the node tests in
+    /// `test/` are not shipped) and those a built site's `assets/` holds are exactly the
+    /// names in [`SCRIPTS`].
+    #[test]
+    fn every_shipped_script_is_scanned() {
+        let mut scanned: Vec<String> = SCRIPTS.iter().map(|(x, _)| x.name.to_string()).collect();
+        scanned.sort();
+        let js_in = |dir: &std::path::Path| {
+            let mut v: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".js"))
+                .collect();
+            v.sort();
+            v
+        };
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/site");
+        assert_eq!(js_in(&src), scanned);
+        let (out, _) = crate::pages::layout::fixture_site("scanned");
+        assert_eq!(js_in(&out.join("assets")), scanned);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
     #[test]
     fn messages_name_the_line_and_the_rule() {
-        let p = script_problems(
-            &LIB_JS,
-            &format!("{}\n\nx.innerHTML = s;\n", super::super::LIB),
-        );
-        let n = super::super::LIB.lines().count() + 3;
-        assert!(
-            p.iter().any(|m| m.starts_with(&format!(
-                "lib.js:{n}: [{R_WORD}] \"innerHTML\" is refused as an identifier anywhere"
-            ))),
-            "{p:?}"
-        );
+        let lib = super::super::LIB;
+        let p = script_problems(&LIB_JS, &format!("{lib}\n\nx.innerHTML = s;\n"));
+        let n = lib.lines().count() + 3;
+        let want =
+            format!("lib.js:{n}: [{R_WORD}] \"innerHTML\" is refused as an identifier anywhere");
+        assert!(p.iter().any(|m| m.starts_with(&want)), "{p:?}");
+        // A common word says what it is: refused as an identifier anywhere.
         let p = script_problems(
             &RESEARCH_JS,
             &format!("{}\nvar t = x.domain;\n", super::super::RESEARCH),
@@ -1039,6 +1363,14 @@ mod tests {
         assert!(
             p.iter()
                 .any(|m| m.contains("\"domain\" is refused as an identifier anywhere")),
+            "{p:?}"
+        );
+        // A problem with the whole file names no line.
+        let src = super::super::ENHANCE.replace("value = safeUrl(value);", "value = value;");
+        let p = script_problems(&ENHANCE_JS, &src);
+        assert!(
+            p.iter()
+                .any(|m| m.starts_with(&format!("enhance.js: [{R_GUARD}]"))),
             "{p:?}"
         );
     }
@@ -1059,9 +1391,23 @@ mod tests {
             ("eval(s);", R_WORD),
             ("new Function(s)();", R_WORD),
             ("var t = `${s}`;", R_TEMPLATE),
-            // escaped identifiers
+            // escaped identifiers and line terminators the lexer does not treat as such
             ("\\u0065val(s);", R_BACKSLASH),
             ("e.inner\\u0048TML = s;", R_BACKSLASH),
+            ("// x\u{2028}e.innerHTML = s;", R_LINE),
+            ("// x\u{2029}e.innerHTML = s;", R_LINE),
+            ("// x\re.innerHTML = s;", R_LINE),
+            // code hidden from the lexer by a slash it reads one way and JavaScript the other
+            ("if (s) /\"/.test(s); e.innerHTML = s; //\"", R_DIVISION),
+            ("if (s) {} else /\"/.test(s); e.innerHTML = s; //\"", R_DIVISION),
+            ("throw /\"/; e.innerHTML = s; //\"", R_DIVISION),
+            ("if (s) /x\"/.test(s); e.innerHTML = s; //\"", R_DIVISION),
+            ("var q = 1 / '2';", R_DIVISION),
+            ("var q = 1 / `2`;", R_DIVISION),
+            ("var y = {} / 1; e.write(s); var z = 1 / 2;", R_MEMBER),
+            ("i++ / 1; e.write(s); var t = 1 /2;", R_MEMBER),
+            ("if (s) /^[a-z][a-z0-9 -]*$/.test(s);", R_REGEX),
+            ("var r = /^[a-z][a-z0-9 -]*$/;", R_REGEX),
             // timers
             ("setTimeout(\"go()\", 1);", R_TIMER),
             ("setTimeout(s, 1);", R_TIMER),
@@ -1112,7 +1458,26 @@ mod tests {
                 R_WORD,
             ),
             ("Object.getPrototypeOf(x);", R_GLOBAL),
-            // globals off the list
+            // the window by its other names, declared or not
+            ("parent.x = s;", R_GLOBAL),
+            ("x = parent;", R_GLOBAL),
+            ("parent.name = s;", R_GLOBAL),
+            ("parent.navigation.navigate(\"https:\" + \"//evil.example/\");", R_GLOBAL),
+            ("parent.navigation.navigate(u);", R_WORD),
+            ("var n = new parent.Image(); n.srcset = u;", R_GLOBAL),
+            ("parent.navigator.clipboard.readText();", R_GLOBAL),
+            ("function g(top) { return top; } top.navigation.navigate(u);", R_DECLARE),
+            ("function g(top) { return top; } top.x = u;", R_GLOBAL),
+            ("x.addEventListener(\"click\", function (ev) { ev.view.x = u; });", R_MEMBER),
+            ("var name = s;", R_DECLARE),
+            ("function f(status) { return status; }", R_DECLARE),
+            ("function close() {}", R_DECLARE),
+            ("name = s;", R_GLOBAL),
+            ("new Image();", R_GLOBAL),
+            ("new Option(s);", R_GLOBAL),
+            ("clientInformation.x = s;", R_GLOBAL),
+            ("onerror = f;", R_GLOBAL),
+            ("frames.x = s;", R_GLOBAL),
             ("new Element();", R_GLOBAL),
             ("Node.prototype.x = s;", R_GLOBAL),
             ("HTMLElement.prototype.x = s;", R_GLOBAL),
@@ -1122,7 +1487,8 @@ mod tests {
             ("document.title = s;", R_GLOBAL),
             ("e.ownerDocument.title = s;", R_MEMBER),
             ("e.getRootNode().title = s;", R_MEMBER),
-            ("Object.assign(a, {onclick: f});", R_GLOBAL),
+            ("Object.assign(a, {onclick: f});", R_WORD),
+            ("L.assign(u);", R_WORD),
             ("var document = x;", R_DECLARE),
             ("function f(window) { return window; }", R_DECLARE),
             ("function f(a, Object) { return Object; }", R_DECLARE),
@@ -1141,7 +1507,7 @@ mod tests {
             ("navigator.sendBeacon(u, s);", R_WORD),
             ("navigator.serviceWorker.register(s);", R_GLOBAL),
             ("window.open(s);", R_GLOBAL),
-            ("open(s);", R_OPEN),
+            ("x.open(s);", R_OPEN),
             ("document.cookie = s;", R_WORD),
             ("document.domain = s;", R_WORD),
             ("parent.postMessage(s, \"*\");", R_WORD),
@@ -1176,7 +1542,7 @@ mod tests {
     }
 
     /// Each allowance enhance.js has is exactly as wide as its pinned text: the neighbours are
-    /// refused, and by the rule named.
+    /// refused, and by the rule named; research.js has none of them.
     #[test]
     fn enhance_js_allowances_admit_only_their_own_shape() {
         let src = super::super::ENHANCE;
@@ -1228,22 +1594,15 @@ mod tests {
         ] {
             refused(&ENHANCE_JS, src, snippet, rule);
         }
-        // research.js has none of these allowances.
-        for snippet in [
-            "location.hash;",
-            "localStorage.getItem(\"cb-theme\");",
-            "document.execCommand(\"copy\");",
-            "navigator.clipboard.writeText(s);",
-            "history.replaceState(null, \"\", CB.filterHash(f));",
+        for (snippet, rule) in [
+            ("location.hash;", R_PIN),
+            ("localStorage.getItem(\"cb-theme\");", R_PIN),
+            ("document.execCommand(\"copy\");", R_PIN),
+            ("navigator.clipboard.writeText(s);", R_GLOBAL),
+            ("history.replaceState(null, \"\", CB.filterHash(f));", R_PIN),
+            ("CB.relTime(s);", R_GLOBAL),
         ] {
-            assert!(
-                !script_problems(
-                    &RESEARCH_JS,
-                    &format!("{}\n{snippet}\n", super::super::RESEARCH)
-                )
-                .is_empty(),
-                "{snippet}"
-            );
+            refused(&RESEARCH_JS, super::super::RESEARCH, snippet, rule);
         }
     }
 
@@ -1253,7 +1612,7 @@ mod tests {
         let src = super::super::LIB;
         for (snippet, rule) in [
             ("document.getElementById(\"x\");", R_GLOBAL),
-            ("e.setAttribute(name, value);", R_PIN),
+            ("e.setAttribute(key, value);", R_PIN),
             ("e.className = cls;", R_PIN),
             ("var ATTRS = Object.freeze({ id: 1 });", R_PIN),
             ("window.x = s;", R_GLOBAL),
@@ -1290,7 +1649,7 @@ mod tests {
                     "var TAGS = Object.freeze({\n    script: 1,",
                     R_TABLE,
                 ),
-                ("if (!has(ATTRS, name)) throw", "if (false) throw", R_GUARD),
+                ("if (!has(ATTRS, key)) throw", "if (false) throw", R_GUARD),
                 ("value = safeUrl(value);", "value = value;", R_GUARD),
                 ("if (!has(TAGS, tag)) throw", "if (false) throw", R_GUARD),
                 (
@@ -1323,9 +1682,16 @@ mod tests {
         assert!(script_problems(&LIB_JS, &src)
             .iter()
             .any(|m| m.contains(&format!("[{R_GUARD}]"))));
+        // A pinned regular expression removed or repeated is refused by its count.
+        let src = super::super::LIB.replacen("/^[1-9][0-9]{0,9}$/.test(n)", "n.length > 0", 1);
+        assert_ne!(src, super::super::LIB);
+        assert!(script_problems(&LIB_JS, &src)
+            .iter()
+            .any(|m| m.contains(&format!("[{R_REGEX}]"))));
     }
 
-    /// A word in a comment or in a string is not code; a comparison is not an assignment.
+    /// A word in a comment or in a string is not code; a comparison is not an assignment; a
+    /// division with no quote after it on its line is a division.
     #[test]
     fn comments_strings_and_comparisons_pass() {
         let clean = super::super::RESEARCH;
@@ -1333,7 +1699,7 @@ mod tests {
             "{clean}\n// innerHTML, location, eval( and a.href = s are never used\n\
              /* document.write(s) */\nvar note = \"no innerHTML, location or eval here\";\n\
              function retrieval(x) {{ return x.count == 1 && R[x] === 2 && slots[x] = 3; }}\n\
-             var re = /\\u0065\\./g;\n"
+             var half = (note.length - 1) / 2, third = half / 3;\n"
         );
         assert_eq!(script_problems(&RESEARCH_JS, &ok), Vec::<String>::new());
     }
