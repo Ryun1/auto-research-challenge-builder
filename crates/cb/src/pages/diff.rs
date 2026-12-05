@@ -792,8 +792,9 @@ mod tests {
             .as_str()
             .contains("<span class=\"dl dl-hunk\">@@ -1 +1 @@</span>"));
         assert_eq!(listed(h.as_str()), [("x".to_string(), 1, 1)]);
-        assert_eq!(h.as_str().matches("U+000D").count(), 6); // 3 marks, title and text each
-                                                             // `\ No newline at end of file`, inside and after a hunk.
+        // 3 marks, title and text each.
+        assert_eq!(h.as_str().matches("U+000D").count(), 6);
+        // `\ No newline at end of file`, inside and after a hunk.
         let h = render_diff("diff --git a/x b/x\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n");
         assert_eq!(
             h.as_str()
@@ -1146,6 +1147,13 @@ mod tests {
             "+".repeat(super::super::MAX_PATCH - 2)
         );
         assert!(render_diff(&one).as_str().contains(&said));
+        // The exact marker after more than the cap of text is content: `cap_patch` never keeps
+        // more than the cap.
+        let long = format!(
+            "diff --git a/x b/x\n@@ -0,0 +1 @@\n{}\n[diff cut at {cap} KiB of 900 KiB]\n",
+            "+".repeat(super::super::MAX_PATCH + 10)
+        );
+        assert!(!render_diff(&long).as_str().contains("the patch was cut"));
         // What `cap_patch` really produces, for many lines and for one long line.
         let many: String = std::iter::once("diff --git a/x b/x\n@@ -0,0 +1,90000 @@\n".to_string())
             .chain((0..90_000).map(|i| format!("+line {i}\n")))

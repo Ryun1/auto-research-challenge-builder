@@ -192,23 +192,23 @@ pub(crate) fn value_text(c: &Value, v: Option<f64>) -> String {
 
 /// `t` as printed in `t`'s layout, rounded away from the record: up when `up`, else down.
 /// The printed number is never between the record and `t`.
-fn bar(t: f64, dec: usize, up: bool) -> String {
+/// None when no printed number lies on the right side (the next one past `t` overflows,
+/// near ±`f64::MAX`): a bar printed on the wrong side is never shown.
+fn bar(t: f64, dec: usize, up: bool) -> Option<String> {
     let l = layout(t, dec);
     let s = render(t, l);
     let Some(p) = parse(&s) else {
-        return s;
+        return Some(s);
     };
     let wrong_side = if up { p < t } else { p > t };
     if !wrong_side {
-        return s;
+        return Some(s);
     }
     let step = unit(&s, l);
     let next = if up { p + step } else { p - step };
-    if next.is_finite() {
-        render(next, l)
-    } else {
-        s
-    }
+    let s = render(next, l);
+    let right_side = parse(&s).is_some_and(|q| if up { q >= t } else { q <= t });
+    (next.is_finite() && right_side).then_some(s)
 }
 
 /// `value_text` of `v`, with more decimals when the usual ones would print it on the other
@@ -389,7 +389,7 @@ pub(crate) fn bar_text(c: &Value, (t, strict): (f64, bool)) -> Option<String> {
         (false, false) => "≤",
         (false, true) => "<",
     };
-    let b = bar(t, decimals(c), maxi);
+    let b = bar(t, decimals(c), maxi)?;
     let x = if is_speedup(c) { "×" } else { "" };
     Some(format!("{op} {b}{x}"))
 }
@@ -711,6 +711,19 @@ mod tests {
     }
 
     /// Review B Minor 2: a value is never printed on the other side of the bar than it is.
+    /// Near ±`f64::MAX` a bar is on the right side of `t` or not printed at all.
+    #[test]
+    fn a_bar_near_the_largest_float_is_right_or_absent() {
+        for t in [f64::MAX, -f64::MAX, f64::MAX / 1.0001, -f64::MAX / 1.0001] {
+            for up in [true, false] {
+                if let Some(s) = bar(t, 4, up) {
+                    let p = parse(&s).unwrap();
+                    assert!(if up { p >= t } else { p <= t }, "{t} {up} {s}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_value_is_never_printed_across_the_bar() {
         let c = json!({"direction": "maximise", "metric": "m", "min_improvement_bips": 100,

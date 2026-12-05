@@ -1137,6 +1137,20 @@ mod tests {
         std::fs::write(out.join("a/index.html"), "<h1>a</h1><a href=\"/x\">x</a><a href=\"../b/index.html\">b</a><a href=\"#nope\">n</a><a href=\"javascript:x\">j</a><a href=\"../a\">d</a>").unwrap();
         let p = check_links(&out, "https://x.io/pq");
         assert_eq!(p.len(), 5, "{p:#?}");
+        // One message per broken link, each naming that link.
+        for link in [
+            "\"/x\"",
+            "\"../b/index.html\"",
+            "\"#nope\"",
+            "\"javascript:x\"",
+            "\"../a\"",
+        ] {
+            assert_eq!(
+                p.iter().filter(|m| m.contains(link)).count(),
+                1,
+                "{link}: {p:#?}"
+            );
+        }
     }
 
     /// One problem each: the page and what is wrong with it.

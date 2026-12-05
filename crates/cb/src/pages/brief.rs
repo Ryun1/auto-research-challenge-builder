@@ -619,8 +619,28 @@ mod tests {
                 "{bad}"
             );
         }
-        // `cb patch <slug> --id <id>` writes challenges/<slug>/submissions/<id>.patch
-        // (workdir::write_patch_listed, root `challenges`): the file scored and committed.
+        // The file scored and committed is the one `cb patch` writes: run `cb work` and
+        // `cb patch` (workdir) on a toy repository and compare paths.
+        let repo = crate::patchgate::tests::patch_repo();
+        let w = crate::workdir::work(&repo.join("challenges"), "toy", None, false).unwrap();
+        std::fs::write(w.join("answer"), "31\n").unwrap();
+        let args = crate::workdir::PatchArgs {
+            id: "alice-unrolled",
+            summary: "s",
+            builds_on: None,
+            model: None,
+            harness: None,
+            notes: None,
+            work: None,
+        };
+        let written = crate::workdir::write_patch(&repo.join("challenges"), "toy", &args).unwrap();
+        let toy = enter_commands(&json!({"slug": "toy", "submission_mode": "patch"}), &cfg());
+        let scored = toy
+            .iter()
+            .find_map(|l| l.strip_prefix("cb score toy --patch "))
+            .unwrap();
+        let scored = scored.trim_matches('"').replace("$ID", "alice-unrolled");
+        assert_eq!(written, repo.join(&scored));
         let file = "\"challenges/aiken-lms/submissions/$ID.patch\"";
         assert!(lines.contains(&format!("cb score aiken-lms --patch {file}")));
         assert!(lines.iter().any(|l| l

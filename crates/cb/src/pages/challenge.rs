@@ -735,9 +735,12 @@ fn tidy(s: &str) -> String {
         let Ok(v) = written.parse::<f64>() else {
             continue;
         };
-        // Shortened only when the six figures are shorter than what was written.
+        // Shortened only when the six figures are shorter than what was written, and only
+        // inside about 1e-12..1e15, where six figures with at most 17 decimals are exact
+        // enough (smaller would read 0, larger or overflowing would read `inf`).
         let six = six_figures(v);
-        let shown = if written.contains('.') && six.len() < written.len() {
+        let in_range = v.is_finite() && (v == 0.0 || (1e-12..1e15).contains(&v.abs()));
+        let shown = if in_range && written.contains('.') && six.len() < written.len() {
             six
         } else {
             written.to_string()
@@ -1144,68 +1147,42 @@ fn why_section(c: &Value) -> Option<Html> {
     Some(section("why", "Why it matters", body))
 }
 
-/// `#targets`: outside reference points from `[[targets]]`, never ranked with submissions.
-fn targets_section(c: &Value) -> Option<Html> {
-    let ts: Vec<&Value> = arr(&c["targets"])
+/// The `[[targets]]` with a label: the rows of either kind of `#targets`.
+fn labelled_targets(c: &Value) -> Vec<&Value> {
+    arr(&c["targets"])
         .iter()
         .filter(|t| !str_of(&t["label"]).trim().is_empty())
-        .collect();
-    if ts.is_empty() {
-        return None;
+        .collect()
+}
+
+/// A target's name cell: its label, then its year.
+fn target_name(t: &Value) -> Html {
+    let mut name = el("strong", &[], untrusted_plain(str_of(&t["label"])));
+    if let Some(y) = t["year"].as_u64() {
+        name.push(text(" "));
+        name.push(el("span", &[("class", "sub")], text(&y.to_string())));
     }
-    let status_word = |s: &str| match s {
-        "measured-here" => "measured here".to_string(),
-        _ => s.to_string(),
-    };
-    let comparable_word = |s: &str| match s {
-        "exact" => "like for like".to_string(),
-        "comparable" => "comparable".to_string(),
-        "different" => "different setup".to_string(),
-        _ => s.to_string(),
-    };
-    // As the bar: with nothing promoted, the baseline holds the record.
-    let rec = if num::record_is_baseline(c) {
-        finite(&c["baseline"]["value"])
-    } else {
-        finite(&c["record"]["value"]).or_else(|| finite(&c["baseline"]["value"]))
-    };
-    let maximise = c["direction"] == "maximise";
-    let rows = Html::concat(ts.iter().map(|t| {
-        let mut name = el("strong", &[], untrusted_plain(str_of(&t["label"])));
-        if let Some(y) = t["year"].as_u64() {
-            name.push(text(" "));
-            name.push(el("span", &[("class", "sub")], text(&y.to_string())));
-        }
-        let comparable = str_of(&t["comparable"]);
-        let mut kind = untrusted_plain(&format!("{}, ", status_word(str_of(&t["status"]))));
-        let class = if comparable == "exact" {
-            "out out-wait"
-        } else {
-            "out"
-        };
-        kind.push(el(
-            "span",
-            &[("class", class)],
-            untrusted_plain(&comparable_word(comparable)),
-        ));
-        let v = finite(&t["value"]);
-        let cmp = match (comparable, v, rec) {
-            ("exact", Some(v), Some(r)) if r == v => "the record matches it",
-            ("exact", Some(v), Some(r)) if (maximise && r > v) || (!maximise && r < v) => {
-                "the record beats it"
-            }
-            ("exact", Some(_), Some(_)) => "the record trails it",
-            ("exact", _, _) => "no record yet",
-            _ => "context only",
-        };
-        let mut tr = td(name);
-        tr.push(el("td", &[("class", "num")], value_html(c, v)));
-        tr.push(td(kind));
-        tr.push(td(text(cmp)));
-        el("tr", &[], tr)
-    }));
-    let mut table = thead(&["Reference", &metric_label(c), "Kind", "vs record"]);
-    table.push(el("tbody", &[], rows));
+    name
+}
+
+/// A target's `status` and `comparable` in words.
+fn status_word(s: &str) -> &str {
+    match s {
+        "measured-here" => "measured here",
+        _ => s,
+    }
+}
+
+fn comparable_word(s: &str) -> &str {
+    match s {
+        "exact" => "like for like",
+        "different" => "different setup",
+        _ => s,
+    }
+}
+
+/// `#targets` of either kind: the note, the table, then each target's note and source.
+fn targets_body(ts: &[&Value], table: Html) -> Html {
     let mut body = el(
         "p",
         &[("class", "block-note")],
@@ -1230,7 +1207,55 @@ fn targets_section(c: &Value) -> Option<Html> {
         el("li", &[], li)
     }));
     body.push(el("ul", &[("class", "ctx-list ctx-sources")], notes));
-    Some(section("targets", "Reference points", body))
+    section("targets", "Reference points", body)
+}
+
+/// `#targets`: outside reference points from `[[targets]]`, never ranked with submissions.
+fn targets_section(c: &Value) -> Option<Html> {
+    let ts = labelled_targets(c);
+    if ts.is_empty() {
+        return None;
+    }
+    // As the bar: with nothing promoted, the baseline holds the record.
+    let rec = if num::record_is_baseline(c) {
+        finite(&c["baseline"]["value"])
+    } else {
+        finite(&c["record"]["value"]).or_else(|| finite(&c["baseline"]["value"]))
+    };
+    let maximise = c["direction"] == "maximise";
+    let rows = Html::concat(ts.iter().map(|t| {
+        let name = target_name(t);
+        let comparable = str_of(&t["comparable"]);
+        let mut kind = untrusted_plain(&format!("{}, ", status_word(str_of(&t["status"]))));
+        let class = if comparable == "exact" {
+            "out out-wait"
+        } else {
+            "out"
+        };
+        kind.push(el(
+            "span",
+            &[("class", class)],
+            untrusted_plain(comparable_word(comparable)),
+        ));
+        let v = finite(&t["value"]);
+        let cmp = match (comparable, v, rec) {
+            ("exact", Some(v), Some(r)) if r == v => "the record matches it",
+            ("exact", Some(v), Some(r)) if (maximise && r > v) || (!maximise && r < v) => {
+                "the record beats it"
+            }
+            ("exact", Some(_), Some(_)) => "the record trails it",
+            ("exact", _, _) => "no record yet",
+            _ => "context only",
+        };
+        let mut tr = td(name);
+        tr.push(el("td", &[("class", "num")], value_html(c, v)));
+        tr.push(td(kind));
+        tr.push(td(text(cmp)));
+        el("tr", &[], tr)
+    }));
+    let mut table = thead(&["Reference", &metric_label(c), "Kind", "vs record"]);
+    table.push(el("tbody", &[], rows));
+    Some(targets_body(&ts, table))
 }
 
 /// `#data`: the challenge's feed (when one was written), the site's data and the agent brief.
@@ -1405,10 +1430,7 @@ fn research_subs_section(c: &Value) -> Html {
 
 /// `#targets` for a research challenge: each reference point's value on each axis it reports.
 fn research_targets_section(c: &Value) -> Option<Html> {
-    let ts: Vec<&Value> = arr(&c["targets"])
-        .iter()
-        .filter(|t| !str_of(&t["label"]).trim().is_empty())
-        .collect();
+    let ts = labelled_targets(c);
     if ts.is_empty() {
         return None;
     }
@@ -1421,55 +1443,19 @@ fn research_targets_section(c: &Value) -> Option<Html> {
     cols.extend(axes.iter().copied());
     cols.push("Kind");
     let rows = Html::concat(ts.iter().map(|t| {
-        let mut name = el("strong", &[], untrusted_plain(str_of(&t["label"])));
-        if let Some(y) = t["year"].as_u64() {
-            name.push(text(" "));
-            name.push(el("span", &[("class", "sub")], text(&y.to_string())));
-        }
-        let mut tr = td(name);
+        let mut tr = td(target_name(t));
         for ax in &axes {
             let v = finite(&t["values"][*ax]).map_or(text("–"), num::measure_html);
             tr.push(el("td", &[("class", "num")], v));
         }
-        let status = match str_of(&t["status"]) {
-            "measured-here" => "measured here",
-            s => s,
-        };
-        let comparable = match str_of(&t["comparable"]) {
-            "exact" => "like for like",
-            "different" => "different setup",
-            s => s,
-        };
+        let status = status_word(str_of(&t["status"]));
+        let comparable = comparable_word(str_of(&t["comparable"]));
         tr.push(td(untrusted_plain(&format!("{status}, {comparable}"))));
         el("tr", &[], tr)
     }));
     let mut table = thead(&cols);
     table.push(el("tbody", &[], rows));
-    let mut body = el(
-        "p",
-        &[("class", "block-note")],
-        text("Outside results, for context. Never ranked with submissions."),
-    );
-    body.push(wrapped_table("targets", "Reference points", table));
-    let notes = Html::concat(ts.iter().map(|t| {
-        let note = str_of(&t["note"]);
-        let mut li = el(
-            "strong",
-            &[],
-            untrusted_plain(&format!("{}: ", str_of(&t["label"]))),
-        );
-        if !note.trim().is_empty() {
-            li.push(untrusted_plain(&format!("{note} ")));
-        }
-        li.push(el(
-            "span",
-            &[("class", "ctx-source")],
-            untrusted_plain(&format!("Source: {}", str_of(&t["source"]))),
-        ));
-        el("li", &[], li)
-    }));
-    body.push(el("ul", &[("class", "ctx-list ctx-sources")], notes));
-    Some(section("targets", "Reference points", body))
+    Some(targets_body(&ts, table))
 }
 
 /// `#rules` "Rules at a glance": each axis (id, unit, which way is better), the open
@@ -1868,12 +1854,23 @@ mod tests {
             "{s}"
         );
         assert!(s.contains("<td class=\"num\" role=\"cell\" data-label=\"Baseline\">−2.0000</td><td class=\"num\" role=\"cell\" data-label=\"Record\">−3.5000</td><td class=\"num\" role=\"cell\" data-label=\"Improvement\">+75.00%</td>"), "{s}");
-        assert!(
-            s.contains("<p class=\"bar-value\">&lt; −3.6000</p>")
-                || s.contains("<p class=\"bar-value\">< −3.6000</p>"),
-            "{s}"
-        );
-        assert!(!s.contains(">-"), "an ASCII minus: {s}");
+        assert!(s.contains("<p class=\"bar-value\">&lt; −3.6000</p>"), "{s}");
+        // No ASCII minus in any number the page prints: every numeric cell, the bar and the
+        // facts beside it (scoped to them, so a hyphen in prose or an id is not flagged).
+        let mut numbers = 0;
+        for open in ["class=\"num\"", "class=\"bar-value\"", "<dd"] {
+            for (at, _) in s.match_indices(open) {
+                // The text from the end of this start tag to the next tag.
+                let body = &s[at..];
+                let body = &body[body.find('>').map_or(body.len(), |i| i + 1)..];
+                let body = &body[..body.find('<').unwrap_or(body.len())];
+                if body.chars().any(|c| c.is_ascii_digit()) {
+                    numbers += 1;
+                    assert!(!body.contains('-'), "an ASCII minus in {body:?}");
+                }
+            }
+        }
+        assert!(numbers >= 6, "{numbers}");
     }
 
     #[test]
@@ -2143,6 +2140,13 @@ mod tests {
             assert!(t.chars().count() <= r.chars().count() + 1, "{r:?} → {t:?}");
         }
         assert_eq!(tidy("é1.2345678—≥"), "é1.23457—≥");
+        // Outside about 1e-12..1e15 a number is kept as written: never `0` or `inf`.
+        let tiny = "0.000000000000000000001234567";
+        assert_eq!(tidy(tiny), tiny);
+        let huge = format!("{}.5", "9".repeat(310));
+        assert_eq!(tidy(&huge), huge);
+        assert_eq!(tidy(&format!("x {huge} y")), format!("x {huge} y"));
+        assert_eq!(tidy("0.0000000000012345678"), "0.00000000000123457");
     }
 
     /// Closed: the sentence and nothing else. Pending: commands and a note. In place: steps

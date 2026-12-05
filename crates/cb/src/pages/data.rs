@@ -338,14 +338,16 @@ pub(crate) fn threat_model(dir: &Path) -> Value {
 
 /// The n newest non-baseline attempts across challenges: {slug, at, by, submission?, stage, status, value, page?}.
 ///
-/// Newest by `at`, ties broken by results order (later first). Only challenges whose
+/// Newest by `at` read as a time (an offset converted to UTC, so `13:00+01:00` is before
+/// `12:30Z`); an `at` that is not a time sorts after every one that is, by its text; ties
+/// broken by results order (later first). Only challenges whose
 /// `attempts` is an array take part (a research challenge's is a count object). Every field
 /// is re-checked as it is copied: `by` and `at` as clipped text, `submission` through
 /// `submission_id`, `stage` and `status` as short words, `value` finite; `page` is the
 /// attempt's own page, and only when its challenge has a page.
 pub(crate) fn activity(challenges: &[Value], n: usize) -> Vec<Value> {
-    // (at, results index, row)
-    let mut rows: Vec<(String, usize, Value)> = Vec::new();
+    // ((at as a time, at as text), results index, row)
+    let mut rows: Vec<((Option<i64>, String), usize, Value)> = Vec::new();
     for c in challenges {
         let (Some(slug), Some(attempts)) = (c["slug"].as_str(), c["attempts"].as_array()) else {
             continue;
@@ -377,7 +379,7 @@ pub(crate) fn activity(challenges: &[Value], n: usize) -> Vec<Value> {
                 row["page"] = page.into();
             }
             // `attempts` is newest first: index `i` is results entry `len - 1 - i`.
-            rows.push((at, attempts.len() - 1 - i, row));
+            rows.push(((super::num::epoch(&at), at), attempts.len() - 1 - i, row));
         }
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
@@ -1123,6 +1125,17 @@ mod tests {
         assert_eq!(activity(&[], 15), Vec::<Value>::new());
         assert_eq!(act.len(), 4);
         assert_eq!(activity(&act, 1).len(), 0); // rows are not challenges
+                                                // Times with offsets sort as times, not as text; text that is no time goes last.
+        let c = json!({"slug": "c", "page": "c/index.html", "attempts": [
+            row("2026-12-04T13:00:00+01:00", json!("c-offset"), "c"),
+            row("2026-12-04T12:30:00Z", json!("c-utc"), "c"),
+            row("t0", json!("c-text"), "c"),
+        ]});
+        let ids: Vec<Value> = activity(&[c], 5)
+            .iter()
+            .map(|r| r["submission"].clone())
+            .collect();
+        assert_eq!(ids, [json!("c-utc"), json!("c-offset"), json!("c-text")]);
     }
 
     #[test]

@@ -72,7 +72,10 @@
 //!   `code_cannot_hide_from_the_lexer`).
 //! - String literals `'…'` and `"…"`: as JavaScript does, but each must close on its own line
 //!   ([`R_UNTERMINATED`]; `code_cannot_hide_from_the_lexer`). An escaped quote is skipped as
-//!   JavaScript skips it.
+//!   JavaScript skips it. The only escapes allowed are `\"`, `\'`, `\\` and `\n`
+//!   ([`R_ESCAPE`]; `the_scan_finds_each_forbidden_construct`): the literal checks read a
+//!   string's text as written, so `\u0061`, `\x61` or `\/` would let a literal mean a word
+//!   or URL that the checks do not see.
 //! - Line continuation (a backslash before a line end, inside a string): refused
 //!   ([`R_UNTERMINATED`]; `code_cannot_hide_from_the_lexer`).
 //! - Template literals: refused ([`R_TEMPLATE`]; `the_scan_finds_each_forbidden_construct`).
@@ -147,6 +150,7 @@ const R_CONST: &str = "reassigned";
 const R_BRACKET: &str = "bracket";
 const R_TABLE: &str = "table";
 const R_LITERAL: &str = "literal";
+const R_ESCAPE: &str = "escape";
 const R_PINNED_LINE: &str = "pinned-line";
 const R_SLASH: &str = "slash";
 const R_CHAR: &str = "character";
@@ -985,7 +989,21 @@ fn lex_line(
                 }
                 let mut j = i + 1;
                 while j < to && s[j] != q {
-                    j += if s[j] == b'\\' { 2 } else { 1 };
+                    if s[j] == b'\\' {
+                        let next = s.get(j + 1).filter(|_| j + 1 < to);
+                        if !matches!(next, Some(b'"' | b'\'' | b'\\' | b'n') | None) {
+                            lx.problems.push((
+                                Some(j),
+                                R_ESCAPE,
+                                "a string escape other than \\\" \\' \\\\ \\n (the literal \
+                                 checks read the text as written)"
+                                    .into(),
+                            ));
+                        }
+                        j += 2;
+                    } else {
+                        j += 1;
+                    }
                 }
                 if j >= to {
                     lx.problems.push((
@@ -1697,6 +1715,11 @@ mod tests {
             ("var u = \"http://x/\";", R_LITERAL),
             ("var u = \"https://evil.example/\";", R_LITERAL),
             ("var u = 'javascript:alert(1)';", R_LITERAL),
+            // an escape would let a literal spell what the literal checks look for
+            ("var u = \"java\\u0073cript:alert(1)\";", R_ESCAPE),
+            ("var u = \"https:\\/\\/evil.example/\";", R_ESCAPE),
+            ("var u = 'j\\x61vascript:x';", R_ESCAPE),
+            ("var u = \"a\\tb\";", R_ESCAPE),
             ("ROOT = s;", R_CONST),
             ("ROOT += s;", R_CONST),
             ("globalThis.x = s;", R_WORD),
@@ -2052,6 +2075,17 @@ mod tests {
                     .filter(|l| l.trim_start_matches([' ', '\t']) == *text)
                     .count();
                 assert_eq!(found, *n, "{}: {text:?}", x.name);
+            }
+        }
+    }
+
+    /// No pinned line starts with `/`: such a line would be a comment, or a regular
+    /// expression whose meaning depends on the line before it, which the pin does not cover.
+    #[test]
+    fn no_pinned_line_starts_with_a_slash() {
+        for (x, _) in SCRIPTS {
+            for (text, _) in x.lines {
+                assert!(!text.starts_with('/'), "{}: {text:?}", x.name);
             }
         }
     }
