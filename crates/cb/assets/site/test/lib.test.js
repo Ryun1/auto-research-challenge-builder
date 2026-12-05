@@ -92,16 +92,14 @@ test("prsFor reads only well-formed state", () => {
 });
 test("a pull request links only into the page's own repository", () => {
   const repo = "Ryun1/cardano-pq-challenges";
-  assert.equal(CB.prUrl("https://github.com/Ryun1/cardano-pq-challenges/pull/12", repo), "https://github.com/Ryun1/cardano-pq-challenges/pull/12");
-  // GitHub's own spelling of the owner may differ in case: the link is rebuilt from the page's.
-  assert.equal(CB.prUrl("https://github.com/ryun1/Cardano-PQ-Challenges/pull/7", repo), "https://github.com/Ryun1/cardano-pq-challenges/pull/7");
-  for (const u of ["https://github.com/evil/repo/pull/12", "https://github.com/Ryun1/cardano-pq-challenges/pull/12/files",
-    "https://github.com/Ryun1/cardano-pq-challenges/pull/0", "https://github.com/Ryun1/cardano-pq-challenges/pull/12#x",
-    "https://github.com/Ryun1/cardano-pq-challenges/issues/12", "https://github.com/Ryun1/cardano-pq-challenges/pull/",
-    "https://github.com/Ryun1/cardano-pq-challenges-x/pull/12", "javascript:alert(1)", null, 12]) {
-    assert.equal(CB.prUrl(u, repo), null, String(u));
+  // Built from the number and the page's repository: state.json carries no URL.
+  assert.equal(CB.prUrl(12, repo), "https://github.com/Ryun1/cardano-pq-challenges/pull/12");
+  assert.equal(CB.prUrl(9999999999, repo), "https://github.com/Ryun1/cardano-pq-challenges/pull/9999999999");
+  for (const n of [0, -1, 1.5, 1e21, NaN, Infinity, 10000000000, "12", "https://github.com/Ryun1/cardano-pq-challenges/pull/12",
+    "javascript:alert(1)", null, undefined, [12], { valueOf: () => 12 }]) {
+    assert.equal(CB.prUrl(n, repo), null, String(n));
   }
-  for (const r of ["", "Ryun1", "Ryun1/..", "a/b/c", "a b/c", null, "Ryun1/x\"/pull/1"]) {
-    assert.equal(CB.prUrl("https://github.com/" + r + "/pull/1", r), null, String(r));
+  for (const r of ["", "Ryun1", "Ryun1/..", "a/b/c", "a b/c", null, 12, "Ryun1/x\"/pull/1"]) {
+    assert.equal(CB.prUrl(1, r), null, String(r));
   }
 });

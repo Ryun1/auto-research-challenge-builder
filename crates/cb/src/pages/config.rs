@@ -282,6 +282,13 @@ pub(crate) fn parse(src: &str) -> Result<SiteConfig, Vec<String>> {
         if l.chars().any(char::is_control) {
             p.push(format!("{f}: no control characters"));
         }
+        // Pasted into a shell as it is: `#` is not a comment in an interactive zsh, and `<`
+        // or `>` would redirect.
+        if l.contains(['#', '<', '>']) {
+            p.push(format!(
+                "{f}: no #, < or > (the line is pasted into a shell)"
+            ));
+        }
     }
     if raw.upcoming.len() > MAX_UPCOMING {
         p.push(format!("upcoming: at most {MAX_UPCOMING} items"));
@@ -384,6 +391,8 @@ mod tests {
             ("[site]\ntitle = \"t\"\naccent = \"#ffff00\"\n", "accent"), // 1.01:1 on the paper
             ("[site]\ntitle = \"t\"\naccent = \"red\"\n", "accent"),
             ("[site]\ntitle = \"t\"\nsetup = [\"a\\nb\"]\n", "setup"),
+            ("[site]\ntitle = \"t\"\nsetup = [\"get-cb   # fetch cb\"]\n", "setup[0]: no #"),
+            ("[site]\ntitle = \"t\"\nsetup = [\"get-cb > log\"]\n", "setup[0]: no #"),
             ("[site]\ntitle = \"t\"\nlogo = \"x\"\n", "logo"),
             ("[site]\ntitle = \"t\"\n[[upcoming]]\nslug = \"x\"\ntitle = \"t\"\none_line = \"o\"\n", "slug"),
             ("[site]\ntitle = \"t\"\n[[upcoming]]\nslug = \"abc\"\ntitle = \"t\"\none_line = \"o\"\nlink = \"javascript:alert(1)\"\n", "link"),

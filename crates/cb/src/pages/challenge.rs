@@ -651,15 +651,40 @@ fn enter_section(c: &Value, cfg: &SiteConfig, base_url: &str) -> Html {
         ));
     }
     let commands = brief::enter_commands(c, cfg);
-    if !commands.is_empty() {
-        let code = el("code", &[("id", "enter-cmds")], text(&commands.join("\n")));
-        body.push(el("pre", &[("class", "cmds"), ("tabindex", "0")], code));
-        body.push(copy_button("enter-cmds", "Copy commands"));
+    if let Some([setup, after]) = &commands {
+        // Two blocks, each with its own Copy button (the script copies its target's text).
+        let blocks = [
+            (
+                "Set up",
+                brief::SETUP_LEAD.to_string(),
+                setup,
+                "enter-setup",
+                "Copy set-up commands",
+            ),
+            (
+                "After editing",
+                brief::after_lead(slug),
+                after,
+                "enter-after",
+                "Copy after-editing commands",
+            ),
+        ];
+        for (head, lead, lines, id, label) in blocks {
+            body.push(el("h3", &[], text(head)));
+            body.push(el("p", &[], code_text(&lead)));
+            let code = el("code", &[("id", id)], text(&lines.join("\n")));
+            body.push(el("pre", &[("class", "cmds"), ("tabindex", "0")], code));
+            body.push(copy_button(id, label));
+        }
         if let Some(note) = brief::builds_on_note(c) {
             body.push(el("p", &[("class", "builds-on-note")], code_text(&note)));
         }
     }
     if let Some(steps) = steps_list(c) {
+        // Under the commands, SUBMITTING.md's steps explain them.
+        if commands.is_some() {
+            body.push(el("h3", &[], text("What the commands do")));
+        }
         body.push(steps);
     }
     let prompt = c["prompt"].as_str().filter(|p| !p.trim().is_empty());
@@ -1955,12 +1980,31 @@ mod tests {
         assert!(p.contains(
             "gh repo fork Ryun1/cardano-pq-challenges --clone &amp;&amp; cd cardano-pq-challenges"
         ));
+        // Two blocks, each with its Copy button; the fixture's setup lines in the first.
         assert!(
-            p.contains("scripts/get-cb.sh\ngit switch -c &quot;$ID&quot;\ncb work aiken-lms"),
+            p.contains("<h3>Set up</h3><p><code>ID</code> is your GitHub login")
+                && p.contains("<pre class=\"cmds\" tabindex=\"0\"><code id=\"enter-setup\">ID=yourlogin-short-name\ngh repo fork ")
+                && p.contains("scripts/get-cb.sh\nexport PATH=&quot;$PWD/bin:$PATH&quot;\ngit switch -c &quot;$ID&quot;\ncb work aiken-lms</code></pre><button type=\"button\" class=\"copy\" data-copy=\"enter-setup\" hidden=\"\">Copy set-up commands</button><h3>After editing</h3>"),
             "{p}"
         );
-        assert!(p.contains("ID=yourlogin-short-name   # your GitHub login"));
-        assert!(p.contains("cb patch aiken-lms --id &quot;$ID&quot;"));
+        assert!(p.contains("<code id=\"enter-after\">[ &quot;$ID&quot; != yourlogin-short-name ] &amp;&amp; cb patch aiken-lms --id &quot;$ID&quot;"));
+        assert!(p.contains("gh pr create --fill</code></pre><button type=\"button\" class=\"copy\" data-copy=\"enter-after\" hidden=\"\">Copy after-editing commands</button>"));
+        assert!(
+            p.contains("<h3>What the commands do</h3><ol class=\"steps\">"),
+            "{p}"
+        );
+        // Nothing a Copy button copies (the block's text, unescaped) holds `#`, `<` or `>`.
+        for id in ["enter-setup", "enter-after"] {
+            let at = p.find(&format!("<code id=\"{id}\">")).unwrap();
+            let block = &p[at + id.len() + 12..];
+            let block = block[..block.find("</code>").unwrap()]
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
+            assert!(!block.contains(['#', '<', '>']), "{block}");
+        }
         assert!(!p.contains("&lt;your-login&gt;"));
         assert!(
             p.contains("<pre id=\"agent-prompt\">")
@@ -2191,7 +2235,7 @@ mod tests {
         );
         assert_eq!(
             s.matches("<button type=\"button\" class=\"copy\"").count(),
-            2,
+            3,
             "{s}"
         );
         c["submission_mode"] = "inplace".into();
@@ -2202,7 +2246,9 @@ mod tests {
             "{s}"
         );
         assert!(
-            !s.contains("enter-cmds") && s.contains("A maintainer merges it."),
+            !s.contains("enter-setup")
+                && !s.contains("What the commands do")
+                && s.contains("A maintainer merges it."),
             "{s}"
         );
         assert!(

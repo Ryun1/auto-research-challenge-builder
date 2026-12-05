@@ -285,7 +285,9 @@ fn section(id: &'static str, heading: &str, body: Html) -> Html {
 /// patch mode, else the in-place steps if any is in place; then, if some open challenge enters
 /// another way (a research challenge, or in-place beside patch), the sentence
 /// `Each challenge page says how to enter it.` (which is all there is when none has steps).
-fn how(open: &[&Value]) -> Html {
+/// With a private repository (`public_repo` false) the first step says so instead of
+/// "Fork the repository".
+fn how(open: &[&Value], public_repo: bool) -> Html {
     let patch = |c: &&Value| c["submission_mode"] == "patch";
     let inplace = |c: &&Value| c["submission_mode"] == "inplace" && c["type"] != "research";
     // The steps shown, and whether they describe every open challenge.
@@ -311,6 +313,20 @@ fn how(open: &[&Value]) -> Html {
     let mut body = Html::default();
     if !steps.is_empty() {
         let items = steps.iter().map(|s| {
+            let s = match s.strip_prefix("Fork the repository") {
+                Some(rest) if !public_repo => {
+                    let rest = rest.strip_prefix(" and").unwrap_or(rest);
+                    format!(
+                        "Get access to the repository (it is private: entry is by invitation){}",
+                        if rest.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", then{rest} on a branch")
+                        }
+                    )
+                }
+                _ => s.to_string(),
+            };
             let s = if fixed {
                 s.replace(" with fresh seeds", "")
             } else {
@@ -429,7 +445,7 @@ pub(crate) fn hub(data: &Value, cfg: &SiteConfig) -> Html {
         return main;
     }
     if !open.is_empty() {
-        main.push(how(&open));
+        main.push(how(&open, cfg.public_repo));
     }
     let open_body = if open.is_empty() {
         none_open
@@ -598,6 +614,26 @@ mod tests {
         };
         let h = render(&json!({"challenges": [salted("a", "inplace", true)]}), &cfg);
         assert!(h.contains("Two runs on main with fresh seeds"), "{h}");
+        // A private repository is never "forked" (Review S29).
+        let private = SiteConfig {
+            public_repo: false,
+            ..SiteConfig::default()
+        };
+        let h = render(
+            &json!({"challenges": [salted("a", "inplace", true)]}),
+            &private,
+        );
+        assert!(h.contains("<li>Get access to the repository (it is private: entry is by invitation), then change the challenge&#39;s editable files on a branch</li>") && !h.contains("Fork"), "{h}");
+        let patch = json!({"challenges": [salted("p", "patch", true)]});
+        let h = render(&patch, &private);
+        assert!(
+            h.contains(
+                "<li>Get access to the repository (it is private: entry is by invitation)</li>"
+            ) && !h.contains("Fork"),
+            "{h}"
+        );
+        let public = cfg.clone();
+        assert!(render(&patch, &public).contains("<li>Fork the repository</li>"));
         let h = render(
             &json!({"challenges": [salted("a", "inplace", true), salted("b", "inplace", false)]}),
             &cfg,

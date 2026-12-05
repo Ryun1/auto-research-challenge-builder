@@ -949,15 +949,16 @@ impl Href {
             .then(|| Href::new(format!("{base}/{path}"), Kind::Absolute))
     }
 
-    /// `#id` on the same page, for an id written in `cb`'s source. Panics, in every build, if
-    /// `id` is not `[A-Za-z][A-Za-z0-9-]*`.
-    /// An internal page's section: `<path>#<id>`, `id` a fixed section name.
+    /// An internal page's section: `<path>#<id>`, `id` a fixed section name. Panics, in every
+    /// build, if `id` is not `[A-Za-z][A-Za-z0-9-]*`.
     pub fn internal_at(path: &str, depth: usize, id: &'static str) -> Option<Href> {
         assert!(name_at(id) == Some(id), "Href::internal_at: {id:?}");
         let h = Href::internal(path, depth)?;
         Some(Href::new(format!("{}#{id}", h.url), Kind::Internal))
     }
 
+    /// `#id` on the same page, for an id written in `cb`'s source. Panics, in every build, if
+    /// `id` is not `[A-Za-z][A-Za-z0-9-]*`.
     pub fn fragment(id: &'static str) -> Href {
         assert!(name_at(id) == Some(id), "Href::fragment: {id:?}");
         Href::new(format!("#{id}"), Kind::Fragment)

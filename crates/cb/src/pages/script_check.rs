@@ -766,7 +766,7 @@ pub(crate) const LIB_JS: Expect = Expect {
             1,
         ),
         (
-            r#"return /^[1-9][0-9]{0,9}$/.test(n) ? head + n : null;"#,
+            r#"return /^[1-9][0-9]{0,9}$/.test(String(n)) ? head + n : null;"#,
             1,
         ),
     ],

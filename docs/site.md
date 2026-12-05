@@ -75,7 +75,8 @@ The rules behind that tree:
   without it every landed patch would read "Not on main", so the build fails,
   with one line on stderr however many files it hit. The Site workflow stops at
   a failed `cb feed`, before it pushes anything, so the published site keeps
-  the challenge until the build is fixed.
+  the challenge, and also stops updating: until the challenge loads again,
+  no challenge's pages change, however many results land.
 - **Dropped attributes.** An attribute whose value fails its rule is left out
   of the page (see "Security model of the pages"), and the build prints
   `site: warning: <n> attribute(s) left out …` on stderr. The pages stay safe,
@@ -152,7 +153,7 @@ Lengths are counted in characters.
 | `public_repo` | `true` or `false`. | `true` |
 | `accent` | `#rrggbb` (either case; stored lower-case), at least 4.5:1 against the light paper `#F5F6F8` and the light surface `#FFFFFF`. | `#0f6b7a` |
 | `accent_dark` | `#rrggbb`, at least 4.5:1 against the dark paper `#161A21` and the dark surface `#1D222B`. | `#5cc3d1` |
-| `setup` | At most 4 lines, each not blank, at most 120 characters, no control characters. | none |
+| `setup` | At most 4 lines, each not blank, at most 120 characters, no control characters, and no `#`, `<` or `>` (each line is pasted into a shell). | none |
 | `[[upcoming]]` | At most 8 entries. | none |
 | `[[upcoming]]` `slug` | Required: lower-case letters, digits and `-`, 3 to 63 characters, starting with a letter or digit. | |
 | `[[upcoming]]` `title` | Required; not blank; at most 120 characters. | |
@@ -171,10 +172,13 @@ What each key does:
   paragraph of `agent.md`.
 - `repo`: with `public_repo` true, the first line of a patch-mode challenge's
   Enter commands, on the page and in its brief
-  (`gh repo fork <repo> --clone && cd <name>`). With `public_repo` false the
-  repository is named nowhere on the site: there is no fork line, and the Enter
-  box and the brief say "The repository is private: entry is by invitation, and
-  invited participants get access to it." instead.
+  (`gh repo fork <repo> --clone && cd <name>`). With `public_repo` false `cb`
+  names the repository nowhere: there is no fork line, and the Enter box and the
+  brief say "The repository is private: entry is by invitation, and invited
+  participants get access to it." instead. Files the maintainer wrote
+  (`PROMPT.md`, `SUBMITTING.md`, the README, `context.toml`, `site.toml`'s
+  `setup` and links) are published as written: if they name the repository, so
+  does the site.
 - `public_repo`: with `repo` set and `public_repo` true, the pages link to the
   repository: the footer's Repository link, the "Open pull requests on GitHub"
   link, pull-request and commit links on submission pages, and the link to the
@@ -210,7 +214,7 @@ intro = "Make post-quantum signature checks cheap enough to use on Cardano mainn
 repo = "<owner>/cardano-pq-challenges"
 accent = "#5b3fd1"
 accent_dark = "#b4a6ff"
-setup = ["scripts/get-cb.sh"]
+setup = ["scripts/get-cb.sh", "export PATH=\"$PWD/bin:$PATH\""]
 
 [[upcoming]]
 slug = "plutus-slh-dsa"
@@ -294,7 +298,9 @@ when any is in place. When the steps shown do not cover every open challenge
 "Each challenge page says how to enter it."; with no steps to show, that
 sentence is all it says. The steps say "with fresh seeds" only when every open
 challenge they describe salts its inputs (`judging.salted_inputs`); one with
-fixed inputs drops it.
+fixed inputs drops it. With `public_repo` false the first step is not
+"Fork the repository" but "Get access to the repository (it is private: entry
+is by invitation)".
 
 ### The challenge page
 
@@ -320,25 +326,49 @@ fresh seeds" when the inputs are fixed).
 
 #### The Enter commands
 
-Patch mode. Every line pastes into a shell as it is: nothing the Copy button
-copies holds a `<` or `>`, and a test runs the block through `bash -n`. The
-first line sets the id once, and the others use `"$ID"`:
+Patch mode. The commands come in two blocks, each with its own Copy button:
+"Set up" and "After editing". Every line pastes into bash and into macOS's
+default interactive zsh as it is: nothing a Copy button copies holds a `#`
+(an interactive zsh does not read it as a comment, so a trailing comment would
+leave `$ID` empty), a `<` or a `>` (redirections). Explanations are prose above
+each block. Above "Set up": `ID` is your GitHub login, a hyphen and a short
+name for this attempt; change it on the first line. Above "After editing": the
+optional `--model "…"` and `--harness "…"` flags of `cb patch`, and that the
+chain stops at the first command that fails, so a failed check opens no pull
+request.
+
+Set up:
 
 ```sh
-ID=yourlogin-short-name   # your GitHub login, a hyphen, a short name
-gh repo fork <repo> --clone && cd <name>     # public repository only
+ID=yourlogin-short-name
+gh repo fork <repo> --clone && cd <name>
 <the setup lines from site.toml>
 git switch -c "$ID"
 cb work <slug>
-# edit work/<slug>/, then write and check the patch (--model and --harness are optional):
-cb patch <slug> --id "$ID" --summary "what you changed" --model "your model" --harness "your harness"
-cb score <slug> --patch "challenges/<slug>/submissions/$ID.patch"
-git add "challenges/<slug>/submissions/$ID.patch" && git commit -m "<slug>: $ID" && git push -u origin "$ID"
-gh pr create --fill
 ```
 
-A test parses every `cb` line, each flag included, against the CLI's own
-definition. The brief carries the same lines. Steps taken from `SUBMITTING.md`
+The fork line is there for a public repository only.
+
+After editing:
+
+```sh
+[ "$ID" != yourlogin-short-name ] && cb patch <slug> --id "$ID" --summary "what you changed" &&
+cb score <slug> --patch "challenges/<slug>/submissions/$ID.patch" && grep -q '"status": "valid"' score.json && git add "challenges/<slug>/submissions/$ID.patch" && git commit -m "<slug>: $ID" && git push -u origin "$ID" && gh pr create --fill
+```
+
+The chain refuses to run while `ID` is still the placeholder. `cb score`
+exits 0 for a patch that does not verify (its claim says `rejected`), so the
+chain goes on only when `score.json` says `"status": "valid"`.
+
+Tests run both blocks through `bash -n` and `zsh -n`, and paste them into
+`zsh -f -i` with stub `cb`, `git` and `gh` that log their arguments: the id
+reaches every command, and a rejected patch stops the chain before `git add`.
+Where zsh is not installed those halves print that they were skipped. Under
+the commands, the steps taken from `SUBMITTING.md` are headed "What the
+commands do".
+
+A test parses every `cb` command, each flag included, against the CLI's own
+definition. The brief carries the same blocks and the same prose. Steps taken from `SUBMITTING.md`
 keep a list under a step (its items joined into the step's text), and a step
 over 400 characters is cut at a word, ending `…`.
 
@@ -461,10 +491,14 @@ The other verdicts:
 - "Was the record until <the next record>."
 - "Rejected on main: <reason>. Its patch was removed." (in place: "The change
   was reverted.")
-- "Landed; waiting for the two runs on main." When the newest decision on main
-  of a landed patch failed for reasons outside it (`infra_failed`), nothing
-  runs it again on its own: "Landed; its runs on main failed for reasons
-  outside the submission, and it is waiting for a maintainer."
+- "Landed; waiting for the two runs on main." Patch-mode promotions are
+  scored by the Accept drain (`cb pending`). When the newest decision on main
+  of a landed patch failed for reasons outside it (`infra_failed`), the drain
+  runs it again: "Landed; its runs on main failed for reasons outside the
+  submission, and the next run on main tries again." At three such entries
+  (`pending::STUCK_AFTER`) the drain stops and lists it as stuck: "Landed; its
+  runs on main failed for reasons outside the submission, and it is waiting for
+  a maintainer."
 - "Checked at the pull request. Not on main."
 - "Failed checks at the pull request: <reason>. Not on main." (in place, without
   "Not on main.")
@@ -535,7 +569,8 @@ The notes and the diff are rendered on the server as text, with no script: a
   when that term lies on the near side of the record (a record at or below
   zero, or a step of 0) the record itself decides, and the bar reads `> r`
   (`< r`). The challenge JSON carries it as `to_beat` and `to_beat_strict`
-  (an addition). A step over 10000 bips is treated as no step, and a bar that
+  (an addition). The step is not capped: a step over 10000 bips gives the bar
+  the pipeline would decide by (past zero, when minimising), and a bar that
   overflows is not shown. The verdict sentences use the same function.
 - A value printed beside the bar (the attempts table, the leaderboard) gets
   more decimals when the usual ones would put it on the other side of the bar
@@ -581,10 +616,12 @@ From the repository, written by the maintainer:
 
 From the Site workflow, `state.json`: `generated_at` and `pulls`, the
 repository's open pull requests, each with its number, title, author's login,
-`created_at`, URL, whether it is a draft, and the challenges whose files it
+`created_at`, whether it is a draft, and the challenges whose files it
 touches. The workflow writes it whatever `public_repo` says, so a private
 repository's open pull-request titles and authors are in this public file;
-only its pages leave them out. No workflow runs and no repository name.
+only its pages leave them out. No workflow runs, no URL and no repository name:
+the page builds each pull request's link from its number and `site.toml`'s
+`repo` (`CB.prUrl`), and only when `public_repo` is true.
 
 From `results.jsonl`, which a submission's pull request or run writes, each
 entry's: time, stage, status, value, `record_before`, `min_improvement_bips`,
@@ -725,10 +762,11 @@ A challenge brief holds:
 
 - the title and the one line from `context.toml` (else the README summary);
 - the record (value, login and patch id) and the bar to beat, or "none yet";
-- Enter: the patch-mode commands (the `ID=` line, the fork line for a public
-  repository, the `setup` lines, `git switch -c`, `cb work`, `cb patch`,
-  `cb score`, commit and push, `gh pr create`; the same lines as the page's
-  Enter box) and how to declare
+- Enter: the patch-mode commands in the same two blocks as the page's Enter
+  box, with the same prose ("Set up": the `ID=` line, the fork line for a
+  public repository, the `setup` lines, `git switch -c`, `cb work`; "After
+  editing": `cb patch`, `cb score`, the status check, commit, push and
+  `gh pr create` in one chain) and how to declare
   `Builds-on`, or the steps from `SUBMITTING.md`;
 - the limits: editable paths, patch file and tree sizes, the id format, and
   that `Builds-on` is attribution only;

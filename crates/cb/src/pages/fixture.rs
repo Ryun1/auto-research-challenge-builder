@@ -61,7 +61,7 @@ intro = "Make post-quantum signature checks cheap enough to use on Cardano mainn
 repo = "Ryun1/cardano-pq-challenges"
 accent = "#5b3fd1"
 accent_dark = "#b4a6ff"
-setup = ["scripts/get-cb.sh"]
+setup = ["scripts/get-cb.sh", "export PATH=\"$PWD/bin:$PATH\""]
 
 [[upcoming]]
 slug = "plutus-slh-dsa"
@@ -476,7 +476,9 @@ fn landed_patches() -> Vec<(&'static str, String)> {
     let notes = |a: &str| {
         format!("{a}\nMeasured with cb score on the salted sample before opening the PR.\n")
     };
-    let lms = "diff --git a/src/lms.ak b/src/lms.ak\n--- a/src/lms.ak\n+++ b/src/lms.ak\n@@ -40,0 +41,3 @@\n+fn chain_15(x: ByteArray) -> ByteArray {\n+  x |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step\n+}\n";
+    // With a context line, so the fixture site alone shows each kind of diff line (`dl-ctx`
+    // included) without the builder's git history.
+    let lms = "diff --git a/src/lms.ak b/src/lms.ak\n--- a/src/lms.ak\n+++ b/src/lms.ak\n@@ -40,1 +40,4 @@\n }\n+fn chain_15(x: ByteArray) -> ByteArray {\n+  x |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step |> step\n+}\n";
     let simple =
         |id: &'static str, first: &str| (id, patch_text(id, &notes(first), &hex_diff(id, &[])));
     vec![

@@ -845,13 +845,14 @@ fn research_challenge(
             } else if safe_component(&id) {
                 let sd = dir.join("submissions").join(&id);
                 s["files"] = json!(file_listing(&sd));
-                // A regular file only (a symlink is not followed), and no more than MAX_README.
+                // A regular file in a real directory only (no symlink is followed, the
+                // submission's directory included), and no more than MAX_README.
                 let readme = sd.join("README.md");
-                let text = std::fs::symlink_metadata(&readme)
-                    .is_ok_and(|m| m.is_file())
-                    .then(|| data::read_capped(&readme, MAX_README))
-                    .flatten()
-                    .unwrap_or_default();
+                let text = (std::fs::symlink_metadata(&sd).is_ok_and(|m| m.is_dir())
+                    && std::fs::symlink_metadata(&readme).is_ok_and(|m| m.is_file()))
+                .then(|| data::read_capped(&readme, MAX_README))
+                .flatten()
+                .unwrap_or_default();
                 let excerpt: Vec<String> = paragraphs(&text)
                     .iter()
                     .filter(|p| !p.starts_with(['#', '|', '`', '<']))
@@ -985,26 +986,27 @@ pub(crate) fn base_url(raw: &str) -> Result<String, String> {
 /// patch: the build prints that once, however many challenges it hit.
 const GIT_FAILED: &str = "git hash-object failed on a landed patch";
 
-/// `path` made absolute and resolved, as far as it exists; the rest appended as written.
+/// `path` made absolute and resolved, as far as it exists; the rest appended as written,
+/// with `.` dropped and `..` taking off the name before it, as creating the directories would
+/// (`nosuch/../challenges` is `challenges`).
 fn resolved(path: &Path) -> Result<std::path::PathBuf, String> {
+    use std::path::Component;
     let abs = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut base = abs.as_path();
-    let mut rest = Vec::new();
-    loop {
-        if let Ok(c) = base.canonicalize() {
-            return Ok(rest
-                .iter()
-                .rev()
-                .fold(c, |p: std::path::PathBuf, n| p.join(n)));
-        }
-        match (base.parent(), base.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name.to_os_string());
-                base = parent;
+    let mut out = std::path::PathBuf::new();
+    for c in abs.components() {
+        match c {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                out.pop();
             }
-            _ => return Ok(abs),
+            c => out.push(c),
+        }
+        // Where it exists, the real path (symbolic links followed).
+        if let Ok(real) = out.canonicalize() {
+            out = real;
         }
     }
+    Ok(out)
 }
 
 /// Refuses an `--out` that is `--root`, lies inside it, or contains it (the repository root
@@ -1483,26 +1485,31 @@ mod tests {
     #[test]
     fn every_class_in_the_style_sheet_is_used() {
         // Classes the pages carry: every `class="…"` the generator wrote, over the fixture
-        // site and the builder's own challenges.
+        // site and the builder's own challenges. CI checks out one commit (depth 1), and the
+        // builder's in-place diffs come from git history it does not have: every class of a
+        // diff must come from the fixture site (`dl-ctx` is checked below).
         let (out, _) = layout::fixture_site("classes");
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges");
         let out2 = crate::paths::scratch("classes-builder");
         crate::feed::build(&root, &out2, "https://x", "2026-12-05T00:00:00Z").unwrap();
-        let mut markup = std::collections::BTreeSet::new();
-        for f in layout::walk_html(&out)
-            .into_iter()
-            .chain(layout::walk_html(&out2))
-        {
-            let t = std::fs::read_to_string(&f).unwrap();
-            for (i, _) in t.match_indices(" class=\"") {
-                let v = &t[i + 8..];
-                markup.extend(
-                    v[..v.find('"').unwrap()]
-                        .split_whitespace()
-                        .map(String::from),
-                );
+        let classes = |dir: &Path| {
+            let mut set = std::collections::BTreeSet::new();
+            for f in layout::walk_html(dir) {
+                let t = std::fs::read_to_string(&f).unwrap();
+                for (i, _) in t.match_indices(" class=\"") {
+                    let v = &t[i + 8..];
+                    set.extend(
+                        v[..v.find('"').unwrap()]
+                            .split_whitespace()
+                            .map(String::from),
+                    );
+                }
             }
-        }
+            set
+        };
+        let fixture_classes = classes(&out);
+        let mut markup = fixture_classes.clone();
+        markup.extend(classes(&out2));
         let _ = std::fs::remove_dir_all(&out);
         let _ = std::fs::remove_dir_all(&out2);
         // … and the literal classes of the generator's source, for states the fixtures do
@@ -1669,6 +1676,10 @@ mod tests {
                 markup.contains(n) || scripted.contains(n),
                 "{n} is not written"
             );
+            // `dl-ctx` (a diff's context line) from the fixture site itself.
+            if n == "dl-ctx" {
+                assert!(fixture_classes.contains(n), "{n}: not on the fixture site");
+            }
             assert!(!styled.contains(n), "{n} has a rule: drop it from NAMES");
         }
         let unstyled: Vec<_> = markup
@@ -1978,6 +1989,11 @@ mod tests {
             root.join("new/site"),
             repo.clone(),
             repo.join("challenges/../challenges"),
+            // `..` after a directory that does not exist yet: resolved as the build would
+            // create it (Review S29 D3).
+            repo.join("nosuch/../challenges"),
+            repo.join("nosuch/deeper/../../challenges/toy"),
+            root.join("toy/nosuch/.."),
             std::path::PathBuf::from("/"),
         ] {
             let e = write(&root, &out, &[], "t", "https://x").unwrap_err();
@@ -1988,6 +2004,7 @@ mod tests {
         // Nothing was deleted or added.
         assert!(root.join("toy/results.jsonl").exists());
         assert!(!root.join("new").exists() && !root.join("feeds").exists());
+        assert!(!repo.join("nosuch").exists());
         // A sibling of the challenges is fine.
         write(&root, &repo.join("site"), &[], "t", "https://x").unwrap();
     }
@@ -2130,6 +2147,17 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, &sd).unwrap();
         assert!(file_listing(&sd).is_empty());
         assert_eq!(file_listing(&elsewhere), vec!["answer", "build.sh"]);
+        // ...and its (regular) README is not read through it (Review S29 D4).
+        std::fs::remove_file(elsewhere.join("README.md")).unwrap();
+        std::fs::write(elsewhere.join("README.md"), "SECRET through the link.\n").unwrap();
+        let c = challenge(&root, &root.join("none"), "t", true, &mut Vec::new()).unwrap();
+        let a = c["submissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "a")
+            .unwrap();
+        assert_eq!(a["readme"], "", "{a}");
         // A README past the cap is cut at a line within it.
         std::fs::remove_file(elsewhere.join("README.md")).unwrap();
         let long = format!("{}\n\nTAIL\n", "word ".repeat(MAX_README as usize / 5));
@@ -2793,7 +2821,8 @@ mod tests {
         assert!(!RESEARCH.contains(".hidden") && !LIB.contains("hidden"));
         let (out, _) = layout::fixture_site("revealed");
         let t = std::fs::read_to_string(out.join("aiken-lms/index.html")).unwrap();
-        for ((class, tag, _), n) in REVEALED.into_iter().zip([1, 2, 1]) {
+        // Copy buttons: the two command blocks and the agent prompt.
+        for ((class, tag, _), n) in REVEALED.into_iter().zip([1, 3, 1]) {
             let open = format!("<{tag} ");
             let tags: Vec<&str> = t
                 .match_indices(&open)

@@ -232,18 +232,16 @@ pub(crate) fn value_by_bar(c: &Value, v: Option<f64>) -> String {
             return t + x;
         }
     }
-    s
+    // Seventeen decimals are not enough (a value a ulp from a small bar): the shortest form
+    // that reads back as `v` itself.
+    format!("{v:e}") + x
 }
 
-/// The step `bips` as a fraction (bips / 10 000). A step over 10 000 bips (100%) is not one a
-/// challenge is configured with; the site treats it as no step rather than print a bar or a
-/// ratio past zero.
+/// The step `bips` as a fraction (bips / 10 000), uncapped, as `pipeline::record` takes it:
+/// a step over 10 000 bips (100%) gives the bar the pipeline would decide by, even one past
+/// zero.
 pub(crate) fn step_frac(bips: u64) -> f64 {
-    if bips > 10_000 {
-        0.0
-    } else {
-        bips as f64 / 10_000.0
-    }
+    bips as f64 / 10_000.0
 }
 
 /// The bar a value must clear against `record` with step `bips`: `(threshold, strict)`, from
@@ -268,8 +266,12 @@ pub(crate) fn step_pct(bips: u64) -> Option<String> {
 }
 
 /// `Minimum step`: `1% past the record`, or `… past the baseline` while the baseline is the
-/// standing value; `any improvement` with no step.
+/// standing value; `any improvement` with no step, or when the bar is strict (the record
+/// itself decides: a record at or below zero, where the step term falls on the near side).
 pub(crate) fn min_step(c: &Value) -> String {
+    if challenge_bar(c).is_some_and(|b| b.1) {
+        return "any improvement".into();
+    }
     let past = if record_is_baseline(c) {
         "the baseline"
     } else {
@@ -667,7 +669,7 @@ mod tests {
         };
         for maxi in [true, false] {
             for rec in [-2.0, -0.5, 0.0, 1e-12, 0.5, 1.0, 2.0, 1234.5] {
-                for bips in [0, 1, 100, 2500, 10_000] {
+                for bips in [0, 1, 100, 2500, 10_000, 10_001, 30_000] {
                     let bar = bar_for(maxi, rec, bips).unwrap();
                     for k in -400..=400 {
                         let x = rec + k as f64 * 0.01 * rec.abs().max(0.01);
@@ -696,10 +698,11 @@ mod tests {
         assert_eq!(text("minimise", 0.0, 100), "< 0.0000");
         assert_eq!(text("maximise", 2.0, 0), "> 2.0000");
         assert_eq!(text("minimise", 2.0, 0), "< 2.0000");
-        // A step over 100% is no step: never a bar past zero.
-        assert_eq!(text("minimise", 2.0, 10_001), "< 2.0000");
-        assert_eq!(text("maximise", 2.0, 10_001), "> 2.0000");
+        // A step over 100% is still the pipeline's step: the bar is what it would decide by.
+        assert_eq!(text("maximise", 1.0, 10_001), "≥ 2.0001");
+        assert_eq!(text("minimise", 2.0, 10_001), "≤ −0.0002");
         assert_eq!(step_frac(10_000), 1.0);
+        assert_eq!(step_frac(10_001), 1.0001);
         // Overflow: no bar.
         assert_eq!(bar_for(true, f64::MAX, 100), None);
         assert_eq!(bar_for(false, f64::NAN, 100), None);
@@ -707,7 +710,18 @@ mod tests {
         assert_eq!(ratio_needed(true, 100), "at least 1.0100×");
         assert_eq!(ratio_needed(false, 100), "at most 0.9900×");
         assert_eq!(ratio_needed(true, 0), "more than 1×");
-        assert_eq!(ratio_needed(false, 10_001), "less than 1×");
+        assert_eq!(ratio_needed(true, 10_001), "at least 2.0001×");
+        // "Minimum step" says what the bar says (Review S29 D7).
+        let step = |rec: f64| {
+            let bar = bar_for(true, rec, 100).unwrap();
+            min_step(
+                &json!({"direction": "maximise", "min_improvement_bips": 100,
+                "record": {"value": rec, "status": "promoted"}, "to_beat": bar.0, "to_beat_strict": bar.1}),
+            )
+        };
+        assert_eq!(step(2.0), "1% past the record");
+        assert_eq!(step(-2.0), "any improvement");
+        assert_eq!(step(0.0), "any improvement");
     }
 
     /// Review B Minor 2: a value is never printed on the other side of the bar than it is.
@@ -741,6 +755,14 @@ mod tests {
         assert_eq!(value_by_bar(&c, Some(4.99996)), "4.99996");
         assert_eq!(value_by_bar(&c, Some(5.0)), "5.0000");
         assert_eq!(value_by_bar(&c, None), "–");
+        // A ulp under a bar of 0.001: no fixed form up to 17 decimals reads under it.
+        let c = json!({"direction": "maximise", "metric": "m", "min_improvement_bips": 0,
+            "record": {"value": 0.0009}, "to_beat": 0.001, "to_beat_strict": false,
+            "attempts": [{"value": 0.001}]});
+        let v = f64::from_bits(0.001f64.to_bits() - 1);
+        let s = value_by_bar(&c, Some(v));
+        assert_eq!(s.parse::<f64>(), Ok(v), "{s}");
+        assert_eq!(s, format!("{v:e}"));
     }
 
     /// A challenge whose `to_beat` is `t`; `whole` keeps every other value whole.

@@ -214,10 +214,28 @@ fn record_sentence(c: &Value, e: Option<&Value>) -> Html {
     text(&sentence)
 }
 
+/// What entry `e` (one of `c`'s attempts, newest first) had to get past: "the record", or
+/// "the baseline" when no promotion older than it set one (as `num::min_step` says it).
+/// "the record" for an entry it cannot place.
+fn standing_before(c: &Value, e: &Value) -> &'static str {
+    let attempts = arr(&c["attempts"]);
+    match attempts.iter().position(|x| std::ptr::eq(x, e)) {
+        Some(i)
+            if !attempts[i + 1..]
+                .iter()
+                .any(|x| is_promotion(x, "promoted")) =>
+        {
+            "the baseline"
+        }
+        _ => "the record",
+    }
+}
+
 /// The sentence for a promotion `e` that was valid but did not become the record, by the
 /// same rules as [`record_sentence`].
 fn valid_sentence(c: &Value, e: Option<&Value>) -> Html {
     const NOT: &str = "Valid on main; it did not become the record.";
+    let past = e.map_or("the record", |e| standing_before(c, e));
     let bips = e.and_then(entry_bips);
     let sentence = match (e.and_then(rule_of), bips) {
         (Some(Rule::Paired { mean }), Some(0)) => format!(
@@ -227,8 +245,8 @@ fn valid_sentence(c: &Value, e: Option<&Value>) -> Html {
             ratio_needed(c, 0)
         ),
         (Some(Rule::Paired { mean }), Some(b)) => format!(
-            "Valid on main, but not past the record by the minimum step: its runs averaged {} \
-             the record on the same samples; it needed {}.",
+            "Valid on main, but not past {past} by the minimum step: its runs averaged {} \
+             {past} on the same samples; it needed {}.",
             ratio_text(c, b, mean),
             ratio_needed(c, b)
         ),
@@ -244,7 +262,7 @@ fn valid_sentence(c: &Value, e: Option<&Value>) -> Html {
             format!("{NOT} The record before it was {}.", vt(c, Some(record)))
         }
         (None, Some(b)) if b > 0 => {
-            "Valid on main, but not past the record by the minimum step.".into()
+            format!("Valid on main, but not past {past} by the minimum step.")
         }
         (None, _) => NOT.into(),
     };
@@ -294,8 +312,11 @@ pub(crate) const FAILED_ON_MAIN_REVERTED: &str = "Its runs on main failed for re
 /// Either mode, a pull request whose run failed: a new push runs the check again.
 pub(crate) const FAILED_AT_PR: &str =
     "The last run failed for reasons outside the submission; push again to re-run.";
-/// Patch mode, a landed patch whose newest promotion entry is `infra_failed`: the drain stops
-/// retrying it, and a maintainer decides what happens next.
+/// Patch mode, a landed patch whose newest promotion entry is `infra_failed`, with fewer than
+/// `pending::STUCK_AFTER` such entries: the Accept drain runs it again.
+pub(crate) const FAILED_ON_MAIN_RETRY: &str = "Landed; its runs on main failed for reasons outside the submission, and the next run on main tries again.";
+/// The same at `pending::STUCK_AFTER` or more: the drain stops retrying it, and a maintainer
+/// decides what happens next.
 pub(crate) const FAILED_ON_MAIN_LANDED: &str = "Landed; its runs on main failed for reasons outside the submission, and it is waiting for a maintainer.";
 /// Patch mode, a run that failed on main for a patch that is not in the tree.
 const FAILED_ON_MAIN: &str =
@@ -333,13 +354,20 @@ fn patch_verdict(c: &Value, item: &Value, entries: &[(usize, &Value)]) -> Html {
             " Its patch was removed.",
         ),
         "deciding" if item["landed"] == true => {
-            // The newest decision on main failed: nothing re-runs it on its own.
+            // The newest decision on main failed: the Accept drain runs it again until
+            // `pending::STUCK_AFTER` failures, then leaves it for a maintainer.
+            let failed = |e: &Value| e["stage"] == "promotion" && e["status"] == "infra_failed";
             let newest_promotion = entries
                 .iter()
                 .rev()
                 .find(|(_, e)| e["stage"] == "promotion");
-            if newest_promotion.is_some_and(|(_, e)| e["status"] == "infra_failed") {
-                text(FAILED_ON_MAIN_LANDED)
+            if newest_promotion.is_some_and(|(_, e)| failed(e)) {
+                let failures = entries.iter().filter(|(_, e)| failed(e)).count();
+                text(if failures >= crate::pending::STUCK_AFTER {
+                    FAILED_ON_MAIN_LANDED
+                } else {
+                    FAILED_ON_MAIN_RETRY
+                })
             } else {
                 text("Landed; waiting for the two runs on main.")
             }
@@ -390,9 +418,10 @@ fn inplace_verdict(c: &Value, newest: usize) -> Html {
             s.push(text("."));
             s
         }
-        ("pr", "valid_not_promoted") => {
-            text("Valid at the pull request, but not past the record by the minimum step.")
-        }
+        ("pr", "valid_not_promoted") => text(&format!(
+            "Valid at the pull request, but not past {} by the minimum step.",
+            standing_before(c, e)
+        )),
         ("promotion", "infra_failed") => text(FAILED_ON_MAIN_REVERTED),
         ("pr", "infra_failed") => text(FAILED_AT_PR),
         (_, "infra_failed") => text("The last run failed for reasons outside the submission."),
@@ -697,7 +726,9 @@ fn inplace_page(
 mod tests {
     use super::super::html;
     use super::super::layout::{check_links, fixture_site};
-    use super::{FAILED_AT_PR, FAILED_ON_MAIN_LANDED, FAILED_ON_MAIN_REVERTED};
+    use super::{
+        FAILED_AT_PR, FAILED_ON_MAIN_LANDED, FAILED_ON_MAIN_RETRY, FAILED_ON_MAIN_REVERTED,
+    };
     use serde_json::json;
 
     fn page(out: &std::path::Path, rel: &str) -> String {
@@ -982,8 +1013,12 @@ mod tests {
         std::fs::write(&results, format!("{text}{more}")).unwrap();
         let out = crate::paths::scratch("failed-runs-fixture");
         crate::pages::write(&repo.join("challenges"), &out, &[], "t", "https://x/").unwrap();
+        // One failure on main: the Accept drain runs it again (Review S29 D8).
         let frank = page(&out, "aiken-lms/s/frank-w-batch.html");
-        assert!(frank.contains(FAILED_ON_MAIN_LANDED), "{frank}");
+        assert!(
+            frank.contains(FAILED_ON_MAIN_RETRY) && !frank.contains("maintainer"),
+            "{frank}"
+        );
         let erin = page(&out, "aiken-lms/s/erin-again.html");
         assert!(erin.contains(FAILED_AT_PR), "{erin}");
         // alice-unrolled's failed run was followed by a decision: its page reads the decision.
@@ -992,6 +1027,16 @@ mod tests {
         for p in [&frank, &erin, &alice] {
             assert!(!p.contains("retried"));
         }
+        // At `pending::STUCK_AFTER` failures the drain leaves it for a human.
+        let fail = format!("{}\n", more.lines().next().unwrap());
+        let mut all = format!("{text}{more}");
+        for _ in 1..crate::pending::STUCK_AFTER {
+            all += &fail;
+        }
+        std::fs::write(&results, all).unwrap();
+        crate::pages::write(&repo.join("challenges"), &out, &[], "t", "https://x/").unwrap();
+        let frank = page(&out, "aiken-lms/s/frank-w-batch.html");
+        assert!(frank.contains(FAILED_ON_MAIN_LANDED), "{frank}");
     }
 
     /// Review B Important 1, on the two real shapes in this repository's ledger-cbor results:
@@ -1016,7 +1061,8 @@ mod tests {
             .filter(|(s, _)| s == "promotion")
             .map(|(_, c)| c)
             .collect();
-        assert_eq!(on_main.len(), 2, "{failed:?}");
+        // Live data that grows: at least the two known today, never an exact count.
+        assert!(on_main.len() >= 2, "{failed:?}");
         let mut patches = Vec::new();
         let c =
             crate::pages::challenge(&root, &root.join("none"), "ledger-cbor", true, &mut patches)
@@ -1128,10 +1174,44 @@ mod tests {
             entry["min_improvement_bips"] = bips;
         }
         let item = json!({"id": "a-x", "landed": true, "verdict": verdict, "attempts": [0]});
-        let mut c = patch_challenge(item, json!([entry]));
+        // An older record, so the entry had a record to get past.
+        let older = json!({"stage": "promotion", "status": "promoted", "submission": "o-ld",
+                           "value": 1.1});
+        let mut c = patch_challenge(item, json!([entry, older]));
         c["direction"] = json!(direction);
         c["min_improvement_bips"] = json!(500);
         render(&c, "a-x")
+    }
+
+    /// Review S28: with no record before it (the baseline standing), a sentence never says
+    /// "past the record"; the same entry after a record says it.
+    #[test]
+    fn with_no_record_a_sentence_says_past_the_baseline() {
+        let item = json!({"id": "a-x", "landed": true, "verdict": "valid", "attempts": [0]});
+        let entry = json!({"stage": "promotion", "status": "valid_not_promoted",
+            "submission": "a-x", "value": 1.2, "min_improvement_bips": 100,
+            "runs": [{"value": 1.19, "paired_ratio": 1.005}, {"value": 1.2, "paired_ratio": 1.004}]});
+        let base = json!({"stage": "baseline", "status": "baseline", "submission": "baseline",
+            "value": 1.0});
+        let c = patch_challenge(item, json!([entry, base]));
+        let h = render(&c, "a-x");
+        assert!(h.contains("Valid on main, but not past the baseline by the minimum step: its runs averaged 1.0045× the baseline on the same samples"), "{h}");
+        assert!(!h.contains("past the record"), "{h}");
+        // In place, at the pull request.
+        let pr = json!({"stage": "pr", "status": "valid_not_promoted", "value": 1.0,
+            "commit": "a".repeat(40)});
+        let mut c = json!({"slug": "toy", "submission_mode": "inplace", "direction": "maximise",
+            "attempts": [pr, base]});
+        assert_eq!(
+            super::inplace_verdict(&c, 0).to_string(),
+            "Valid at the pull request, but not past the baseline by the minimum step."
+        );
+        c["attempts"] =
+            json!([pr, {"stage": "promotion", "status": "promoted", "value": 1.0}, base]);
+        assert_eq!(
+            super::inplace_verdict(&c, 0).to_string(),
+            "Valid at the pull request, but not past the record by the minimum step."
+        );
     }
 
     /// Each sentence states the rule `pipeline::record` decided by: the mean candidate/record

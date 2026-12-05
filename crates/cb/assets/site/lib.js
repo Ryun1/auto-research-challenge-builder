@@ -72,14 +72,12 @@
     return typeof u === "string" && /^https:\/\/github\.com\/[A-Za-z0-9._~\/-]*$/.test(u) ? u : null;
   }
 
-  // A pull request's own page in `repo` (the page's checked "owner/name", never state.json's):
-  // only when `u` is exactly that repository's /pull/<digits>, rebuilt from those parts.
-  function prUrl(u, repo) {
-    if (typeof u !== "string" || typeof repo !== "string" || !REPO.test(repo)) return null;
+  // Pull request `n`'s page in `repo` (the page's checked "owner/name"): state.json carries
+  // only the number, never a URL, so nothing there names the repository.
+  function prUrl(n, repo) {
+    if (typeof n !== "number" || typeof repo !== "string" || !REPO.test(repo)) return null;
     var head = "https://github.com/" + repo + "/pull/";
-    if (u.slice(0, head.length).toLowerCase() !== head.toLowerCase()) return null;
-    var n = u.slice(head.length);
-    return /^[1-9][0-9]{0,9}$/.test(n) ? head + n : null;
+    return /^[1-9][0-9]{0,9}$/.test(String(n)) ? head + n : null;
   }
 
   // The open pull requests state.json lists as touching challenge `slug`.

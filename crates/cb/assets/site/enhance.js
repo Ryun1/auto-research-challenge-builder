@@ -239,9 +239,8 @@
       if (!prs.length) return;
       var list = el("ul", "pr-list");
       prs.forEach(function (p) {
-        // Title and login in <bdi>; a link only if its number is the label's.
-        var url = CB.prUrl(p.url, repo);
-        if (url && url.slice(url.lastIndexOf("/") + 1) !== String(p.number)) url = null;
+        // Title and login in <bdi>; the link is built from the number and data-repo.
+        var url = CB.prUrl(p.number, repo);
         var link = add(el(url ? "a" : "span"), typeof p.number === "number" ? "#" + p.number + " " : "",
           el("bdi", null, typeof p.title === "string" ? p.title.slice(0, 200) : ""));
         if (url) attr(attr(link, "href", url), "rel", "noopener noreferrer");

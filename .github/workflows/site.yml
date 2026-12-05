@@ -64,7 +64,8 @@ jobs:
         run: ./target/release/cb feed --out site --base-url "$SITE_URL" --at "$(date -u +%FT%TZ)"
       - name: Pipeline state (open PRs per challenge)
         # Only what the challenge pages read: the time and the open pull requests. No workflow
-        # runs and no repository name (docs/site.md, "What is public").
+        # runs, no repository name and no URL: the page builds each link from the number and
+        # site.toml's repository (docs/site.md, "What is public").
         run: |
           set -o pipefail # a failed API call fails the step: no silently partial state
           gh api "repos/$REPO/pulls?state=open&per_page=50" --jq '.[].number' > numbers.txt
@@ -73,7 +74,7 @@ jobs:
             gh api --paginate "repos/$REPO/pulls/$n/files?per_page=100" --jq '.[].filename' \
               | jq -R -s 'split("\n") | map(select(startswith("challenges/")) | split("/")[1]) | unique' > touched.json
             gh api "repos/$REPO/pulls/$n" --jq '{number, title, author: .user.login, created_at,
-              url: .html_url, draft}' | jq --slurpfile t touched.json '. + {challenges: $t[0]}' > pull.json
+              draft}' | jq --slurpfile t touched.json '. + {challenges: $t[0]}' > pull.json
             jq --slurpfile p pull.json '. + $p' pulls.json > pulls.next && mv pulls.next pulls.json
           done < numbers.txt
           jq -n --arg at "$(date -u +%FT%TZ)" --slurpfile pulls pulls.json \
