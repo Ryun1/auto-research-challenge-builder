@@ -1,0 +1,407 @@
+//! The `uplc-judge` commands, run as a stranger runs them: every run prints
+//! exactly one JSON value on stdout.
+
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const BASE: &str = "01010022337006eb4008cdc01bad00148001";
+const BASE_TEXT: &str = "(program 1.1.0 (lam a (lam b [(builtin addInteger) [(builtin unIData) a] [(builtin addInteger) [(builtin unIData) b] (con integer 0)]])))";
+const WRAPPER: &str = "010100223232325333573466e212000001149858cc010d5d09aab9e37546ae84d5d11aab9e37540026ae84d5d10011aba1357446ae88004d55cf1baa0011";
+
+/// A fresh directory under the system temp dir, removed on drop.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let p = std::env::temp_dir().join(format!("uplc-judge-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Dir(p)
+    }
+    fn file(&self, name: &str, content: impl AsRef<[u8]>) -> String {
+        let p = self.0.join(name);
+        std::fs::write(&p, content).unwrap();
+        p.to_str().unwrap().to_string()
+    }
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).to_str().unwrap().to_string()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Runs uplc-judge; (exit code, the single JSON value on stdout).
+fn judge(args: &[&str]) -> (i32, Value) {
+    let out = Command::new(env!("CARGO_BIN_EXE_uplc-judge"))
+        .args(args)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut values = serde_json::Deserializer::from_str(&stdout).into_iter::<Value>();
+    let first = values
+        .next()
+        .unwrap_or_else(|| panic!("no JSON on stdout for {args:?}"))
+        .unwrap();
+    assert!(
+        values.next().is_none(),
+        "more than one JSON value: {stdout}"
+    );
+    assert!(first.is_object(), "{stdout}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    (out.status.code().unwrap(), first)
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn eval_check_and_import_print_one_json_object() {
+    let d = Dir::new("main");
+    let base = d.file("base.flat.hex", BASE);
+    let cases = d.file(
+        "cases.json",
+        json!({"cases": [{"id": "a", "args": [{"int": "2"}, {"int": "3"}]}]}).to_string(),
+    );
+
+    // eval
+    let (code, v) = judge(&["eval", "--program", &base, "--cases", &cases]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["script_bytes"], 18);
+    assert_eq!(v["version"], "1.1.0");
+    assert_eq!(
+        v["cap"],
+        json!({"cpu": 100_000_000_000u64, "mem": 165_000_000})
+    );
+    assert_eq!(v["cases"][0]["id"], "a");
+    assert_eq!(v["cases"][0]["result"], json!({"int": "5"}));
+    assert_eq!(v["cases"][0]["cpu"], 548_004);
+    assert_eq!(v["cases"][0]["mem"], 2_068);
+    assert_eq!(v["cases"][0]["fee_lovelace"], 158.8346884);
+    let s = &v["summary"];
+    assert_eq!(s["n"], 1);
+    assert_eq!(s["errors"], 0);
+    assert_eq!(s["cpu_max"], 548_004);
+    assert_eq!(s["mem_max"], 2_068);
+    assert_eq!(s["cpu_mean"], 548_004.0);
+    assert_eq!(s["fits_tx"], true);
+    assert_eq!(s["fee_mean_lovelace"], 158.8346884);
+
+    // check
+    let bad = d.file("bad.flat.hex", format!("{BASE}00"));
+    let (code, v) = judge(&["check", &bad]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["refusal"], "trailing-bytes");
+    let (code, v) = judge(&["check", &base]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        v,
+        json!({"ok": true, "script_bytes": 18, "version": "1.1.0"})
+    );
+
+    // import: textual, CBOR-wrapped, aiken export JSON
+    let want = format!("{BASE}\n");
+    let text = d.file("base.uplc", BASE_TEXT);
+    let cbor = d.file("base.cbor.hex", "5201010022337006eb4008cdc01bad00148001");
+    let export = d.file(
+        "base.export.json",
+        json!({"name": "toy", "compiledCode": "5201010022337006eb4008cdc01bad00148001", "hash": "x"})
+            .to_string(),
+    );
+    for input in [&text, &cbor, &export] {
+        let out = d.path("imported.flat.hex");
+        let _ = std::fs::remove_file(&out);
+        let (code, v) = judge(&["import", input, "--out", &out]);
+        assert_eq!(code, 0, "{input}: {v}");
+        assert_eq!(v, json!({"ok": true, "out": out, "script_bytes": 18}));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), want, "{input}");
+    }
+
+    // import: the 62-byte wrapper wraps at 80 characters
+    let w = d.file("wrapper.hex", WRAPPER);
+    let out = d.path("wrapper.flat.hex");
+    let (code, v) = judge(&["import", &w, "--out", &out]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["script_bytes"], 62);
+    let written = std::fs::read_to_string(&out).unwrap();
+    let lines: Vec<usize> = written.lines().map(str::len).collect();
+    assert_eq!(lines, vec![80, 44]);
+    assert!(written.ends_with('\n'));
+    assert_eq!(written.replace('\n', ""), WRAPPER);
+}
+
+#[test]
+fn import_handles_double_wrapping_and_refuses_what_verify_refuses() {
+    let d = Dir::new("import");
+    // Double CBOR wrapping, uppercase, CRLF.
+    let double = d.file("double.hex", "535201010022337006EB4008CDC01BAD00148001\r\n");
+    let out = d.path("out.flat.hex");
+    let (code, v) = judge(&["import", &double, "--out", &out]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), format!("{BASE}\n"));
+
+    // A refused program leaves no output file behind, and no temp file.
+    let before = files_in(&d.0);
+    let trailing = d.file("trailing.hex", format!("{BASE}00"));
+    let fresh = d.path("never.flat.hex");
+    let (code, v) = judge(&["import", &trailing, "--out", &fresh]);
+    assert_eq!(
+        (code, v["refusal"].as_str()),
+        (1, Some("trailing-bytes")),
+        "{v}"
+    );
+    assert!(!Path::new(&fresh).exists());
+    let mut expected = before.clone();
+    expected.push("trailing.hex".into());
+    expected.sort();
+    assert_eq!(files_in(&d.0), expected);
+
+    // An existing output is left as it was when the import is refused.
+    let keep = d.file("keep.flat.hex", "unchanged");
+    let (code, _) = judge(&["import", &trailing, "--out", &keep]);
+    assert_eq!(code, 1);
+    assert_eq!(std::fs::read_to_string(&keep).unwrap(), "unchanged");
+
+    for (name, content, code_want) in [
+        ("garbage.uplc", "(program 1.1.0 (lam x", "parse"),
+        ("free.uplc", "(program 1.1.0 y)", "parse"),
+        ("badwrap.hex", "5301010022", "cbor"),
+        ("bom.hex", "\u{feff}01010022", "bom"),
+        (
+            "constr.uplc",
+            "(program 1.0.0 (constr 0))",
+            "constr-case-in-1.0.0",
+        ),
+    ] {
+        let input = d.file(name, content);
+        let (code, v) = judge(&["import", &input, "--out", &fresh]);
+        assert_eq!(
+            (code, v["refusal"].as_str()),
+            (1, Some(code_want)),
+            "{name}: {v}"
+        );
+        assert!(!Path::new(&fresh).exists(), "{name}");
+    }
+
+    // Deep text nesting is refused before the recursive parser sees it.
+    let deep = format!(
+        "(program 1.1.0 {}(con integer 1){})",
+        "(delay ".repeat(100_000),
+        ")".repeat(100_000)
+    );
+    let input = d.file("deep.uplc", deep);
+    let (code, v) = judge(&["import", &input, "--out", &fresh]);
+    assert_eq!((code, v["refusal"].as_str()), (1, Some("too-large")), "{v}");
+
+    // Never overwrites its own input, by name or through a link.
+    let src = d.file("self.flat.hex", BASE);
+    let (code, v) = judge(&["import", &src, "--out", &src]);
+    assert_eq!(code, 2, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("input"));
+    #[cfg(unix)]
+    {
+        let link = d.path("link.flat.hex");
+        std::os::unix::fs::symlink(&src, &link).unwrap();
+        let (code, _) = judge(&["import", &src, "--out", &link]);
+        assert_eq!(code, 2);
+    }
+    assert_eq!(std::fs::read_to_string(&src).unwrap(), BASE);
+
+    // Usage and I/O errors.
+    let missing = d.path("missing.hex");
+    for args in [
+        vec!["import", &src],
+        vec!["import", &src, "--out"],
+        vec!["import", &missing, "--out", &fresh],
+    ] {
+        let (code, v) = judge(&args);
+        assert_eq!(code, 2, "{args:?}: {v}");
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].is_string());
+    }
+}
+
+#[test]
+fn eval_reports_errors_summaries_and_bad_inputs_as_json() {
+    let d = Dir::new("eval");
+    let base = d.file("base.flat.hex", BASE);
+    let cases = d.file(
+        "cases.json",
+        json!({"cases": [
+            {"id": "ok", "args": [{"int": "2"}, {"int": "3"}]},
+            {"id": "bad", "args": [{"bytes": "00"}, {"int": "1"}]},
+            {"id": "big", "args": [{"int": "123456789012345678901234567890"}, {"cbor": "01"}]},
+        ]})
+        .to_string(),
+    );
+    let (code, v) = judge(&["eval", "--program", &base, "--cases", &cases]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["cases"][1]["result"]["budget_exceeded"], false);
+    assert!(v["cases"][1]["result"]["error"].is_string());
+    assert_eq!(v["cases"][1]["cpu"], 20_844);
+    assert_eq!(
+        v["cases"][2]["result"],
+        json!({"int": "123456789012345678901234567891"})
+    );
+    let s = &v["summary"];
+    assert_eq!((s["n"].clone(), s["errors"].clone()), (json!(3), json!(1)));
+    assert_eq!(s["cpu_max"], 548_424);
+    // (548004 + 20844 + 548424) / 3 = 372424
+    assert_eq!(s["cpu_mean"], 372_424.0);
+    // (2068 + 132 + 2069) / 3 = 1423
+    assert_eq!(s["mem_mean"], 1_423.0);
+    // Fees in 1e-7 lovelace: 1588346884 + 226443324 + 1589325604, / 3, to the nearest.
+    let fees: u128 = [(548_004u128, 2_068u128), (20_844, 132), (548_424, 2_069)]
+        .iter()
+        .map(|(cpu, mem)| cpu * 721 + mem * 577_000)
+        .sum();
+    let mean_e7 = (fees + 1) / 3;
+    assert_eq!(s["fee_mean_lovelace"], mean_e7 as f64 / 1e7);
+
+    // A wrapper: the toy's arguments come from the wrapper's own constants.
+    let wrapper_text = "(program 1.1.0 (lam f [f (con data (I 2)) (con data (I 3))]))";
+    let wt = d.file("w.uplc", wrapper_text);
+    let wout = d.path("w.flat.hex");
+    assert_eq!(judge(&["import", &wt, "--out", &wout]).0, 0);
+    let none = d.file(
+        "none.json",
+        json!({"cases": [{"id": "w", "args": []}]}).to_string(),
+    );
+    let (code, v) = judge(&[
+        "eval",
+        "--program",
+        &base,
+        "--cases",
+        &none,
+        "--wrapper",
+        &wout,
+    ]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["cases"][0]["result"], json!({"int": "5"}));
+
+    // A refused wrapper is exit 1 and says it was the wrapper.
+    let bad = d.file("bad.hex", format!("{BASE}00"));
+    let (code, v) = judge(&[
+        "eval",
+        "--program",
+        &base,
+        "--cases",
+        &none,
+        "--wrapper",
+        &bad,
+    ]);
+    assert_eq!(
+        (code, v["refusal"].as_str()),
+        (1, Some("trailing-bytes")),
+        "{v}"
+    );
+    assert!(v["detail"].as_str().unwrap().starts_with("the wrapper"));
+
+    // Bad cases files are exit 2 with one JSON object, never a panic.
+    let deep = format!("{}00", "81".repeat(100_000));
+    for (name, content) in [
+        ("notjson", "{".to_string()),
+        ("empty", json!({"cases": []}).to_string()),
+        ("list", json!([]).to_string()),
+        (
+            "extra",
+            json!({"cases": [{"id": "a", "args": []}], "x": 1}).to_string(),
+        ),
+        ("noid", json!({"cases": [{"args": []}]}).to_string()),
+        (
+            "dup",
+            json!({"cases": [{"id": "a", "args": []}, {"id": "a", "args": []}]}).to_string(),
+        ),
+        (
+            "argtype",
+            json!({"cases": [{"id": "a", "args": [{"string": "x"}]}]}).to_string(),
+        ),
+        (
+            "huge",
+            json!({"cases": [{"id": "a", "args": [{"int": "9".repeat(100_000)}]}]}).to_string(),
+        ),
+        (
+            "nested",
+            json!({"cases": [{"id": "a", "args": [{"cbor": deep}]}]}).to_string(),
+        ),
+        (
+            "deepjson",
+            format!("{}{}", "[".repeat(100_000), "]".repeat(100_000)),
+        ),
+    ] {
+        let f = d.file(&format!("{name}.json"), content);
+        let (code, v) = judge(&["eval", "--program", &base, "--cases", &f]);
+        assert_eq!(code, 2, "{name}: {v}");
+        assert_eq!(v["ok"], false, "{name}");
+        assert!(v["error"].is_string(), "{name}: {v}");
+    }
+
+    // Usage errors.
+    for args in [
+        vec!["eval"],
+        vec!["eval", "--program", &base],
+        vec![
+            "eval",
+            "--program",
+            &base,
+            "--cases",
+            &cases,
+            "--bogus",
+            "x",
+        ],
+        vec![
+            "eval",
+            "--program",
+            &base,
+            "--program",
+            &base,
+            "--cases",
+            &cases,
+        ],
+        vec!["check"],
+        vec!["nonsense"],
+        vec![],
+    ] {
+        let (code, v) = judge(&args);
+        assert_eq!(code, 2, "{args:?}: {v}");
+        assert!(v["error"].is_string(), "{args:?}: {v}");
+    }
+    let missing = d.path("missing.hex");
+    let (code, v) = judge(&["check", &missing]);
+    assert_eq!((code, v["ok"].clone()), (2, json!(false)), "{v}");
+}
+
+#[test]
+fn eval_stops_an_infinite_loop_at_the_cap() {
+    let d = Dir::new("loop");
+    // [(lam x [x x]) (lam x [x x])]
+    let omega = d.file(
+        "omega.uplc",
+        "(program 1.1.0 [(lam x [x x]) (lam x [x x])])",
+    );
+    let flat = d.path("omega.flat.hex");
+    assert_eq!(judge(&["import", &omega, "--out", &flat]).0, 0);
+    let cases = d.file(
+        "c.json",
+        json!({"cases": [{"id": "l", "args": []}]}).to_string(),
+    );
+    let started = std::time::Instant::now();
+    let (code, v) = judge(&["eval", "--program", &flat, "--cases", &cases]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["cases"][0]["result"]["budget_exceeded"], true, "{v}");
+    assert_eq!(v["summary"]["errors"], 1);
+    assert_eq!(v["summary"]["fits_tx"], false);
+    assert!(started.elapsed().as_secs() < 60);
+}

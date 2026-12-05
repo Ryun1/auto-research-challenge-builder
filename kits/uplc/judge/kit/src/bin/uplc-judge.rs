@@ -1,33 +1,554 @@
+//! `uplc-judge`: the kit's command line. Every command prints exactly one
+//! JSON object on stdout, in every outcome. Exit codes: 0 done; 1 the program
+//! was refused; 2 a usage, I/O or judge-side error, printed as
+//! `{"ok": false, "error": "…"}`.
+
+use serde_json::{json, Map, Value};
+use std::fs;
+use std::io::{Read, Write};
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use uplc_kit::costs::{self, Costs, ExUnits};
+use uplc_kit::eval::{evaluate_cases, outcome_json, Outcome};
+use uplc_kit::program::{parse_hex, read_program, Checked, Refusal};
+use uplc_kit::{data, UPLC_CRATE};
+
+const USAGE: &str = "usage: uplc-judge version | check <hex-file> | \
+    eval --program <hex-file> --cases <json-file> [--wrapper <hex-file>] | \
+    import <in> --out <file>";
+
+/// A program file larger than this cannot hold 16,384 bytes of flat in any
+/// sane layout; it is refused without being read in full.
+const MAX_PROGRAM_FILE: u64 = 1 << 20;
+/// The largest cases file `eval` reads.
+const MAX_CASES_FILE: u64 = 64 << 20;
+/// The largest file `import` reads.
+const MAX_IMPORT_FILE: u64 = 16 << 20;
+/// A textual program nesting deeper than this cannot fit 16,384 bytes of
+/// flat (each term is at least 4 bits); refused before the recursive parser.
+const MAX_TEXT_NESTING: usize = 40_000;
+/// The stack of the thread that parses and encodes a textual program.
+const TEXT_STACK_BYTES: usize = 1 << 30;
+/// Hex line width of the files `import` writes.
+const LINE: usize = 80;
+
+/// An exit code and the one JSON object to print.
+type Out = (u8, Value);
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let (code, out) = match panic::catch_unwind(AssertUnwindSafe(|| run(&args))) {
+        Ok(out) => out,
+        Err(_) => error("internal error: uplc-judge panicked (details on stderr)"),
+    };
+    println!("{out}");
+    ExitCode::from(code)
+}
+
+fn run(args: &[String]) -> Out {
+    let rest = args.get(1..).unwrap_or(&[]);
     match args.first().map(String::as_str) {
-        Some("version") => match uplc_kit::costs::mainnet() {
-            Ok(c) => {
-                let out = serde_json::json!({
-                    "kit": "uplc",
-                    "uplc_crate": uplc_kit::UPLC_CRATE,
-                    "protocol_major": c.protocol_major,
-                    "plutus_v3_params": c.plutus_v3.len(),
-                    "plutus_v3_sha256": uplc_kit::costs::canonical_sha256(&c.plutus_v3),
-                });
-                println!("{out}");
-                ExitCode::SUCCESS
+        Some("version") if rest.is_empty() => version(),
+        Some("check") => check(rest),
+        Some("eval") => eval(rest),
+        Some("import") => import(rest),
+        _ => error(USAGE),
+    }
+}
+
+fn error(message: impl Into<String>) -> Out {
+    (2, json!({"ok": false, "error": message.into()}))
+}
+
+fn refused(r: &Refusal, which: Option<&str>) -> Out {
+    let detail = match which {
+        Some(w) => format!("{w}: {}", r.detail),
+        None => r.detail.clone(),
+    };
+    (1, json!({"ok": false, "refusal": r.code, "detail": detail}))
+}
+
+fn mainnet() -> Result<Costs, Out> {
+    costs::mainnet().map_err(|e| error(format!("cost model: {e}")))
+}
+
+fn version() -> Out {
+    match costs::mainnet() {
+        Ok(c) => (
+            0,
+            json!({
+                "kit": "uplc",
+                "uplc_crate": UPLC_CRATE,
+                "protocol_major": c.protocol_major,
+                "plutus_v3_params": c.plutus_v3.len(),
+                "plutus_v3_sha256": costs::canonical_sha256(&c.plutus_v3),
+            }),
+        ),
+        Err(e) => (
+            1,
+            json!({"ok": false, "detail": format!("cost model: {e}")}),
+        ),
+    }
+}
+
+/// Splits `args` into positionals and `--flag value` pairs from `allowed`.
+fn parse_args(args: &[String], allowed: &[&str]) -> Result<(Vec<String>, Map<String, Value>), Out> {
+    let mut positional = Vec::new();
+    let mut flags = Map::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if let Some(name) = a.strip_prefix("--") {
+            if !allowed.contains(&name) {
+                return Err(error(format!("unknown option --{name}; {USAGE}")));
             }
-            Err(e) => {
-                let out = serde_json::json!({"ok": false, "detail": format!("cost model: {e}")});
-                println!("{out}");
-                ExitCode::from(1)
+            let Some(value) = it.next() else {
+                return Err(error(format!("--{name} needs a value; {USAGE}")));
+            };
+            if flags.insert(name.to_string(), json!(value)).is_some() {
+                return Err(error(format!("--{name} given twice")));
             }
-        },
-        _ => {
-            let out = serde_json::json!({
-                "ok": false,
-                "detail": "usage: uplc-judge version",
-            });
-            println!("{out}");
-            ExitCode::from(2)
+        } else {
+            positional.push(a.clone());
         }
+    }
+    Ok((positional, flags))
+}
+
+/// Reads at most `max` bytes of `path`; `Ok(None)` if the file is larger.
+fn read_capped(path: &str, max: u64) -> Result<Option<Vec<u8>>, Out> {
+    let file = fs::File::open(path).map_err(|e| error(format!("cannot read {path}: {e}")))?;
+    let mut bytes = Vec::new();
+    file.take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| error(format!("cannot read {path}: {e}")))?;
+    Ok((bytes.len() as u64 <= max).then_some(bytes))
+}
+
+/// Reads and checks a program hex file.
+fn read_checked(path: &str, costs: &Costs, which: Option<&str>) -> Result<Checked, Out> {
+    let Some(text) = read_capped(path, MAX_PROGRAM_FILE)? else {
+        let r = Refusal {
+            code: "too-large",
+            detail: format!(
+                "the file is over {MAX_PROGRAM_FILE} bytes; a program is at most {} bytes of flat",
+                costs.max_script_bytes
+            ),
+        };
+        return Err(refused(&r, which));
+    };
+    read_program(&text, costs).map_err(|r| program_refused(&r, which))
+}
+
+/// A refusal, or exit 2 when the judge itself failed while reading.
+fn program_refused(r: &Refusal, which: Option<&str>) -> Out {
+    if r.code == "judge-fault" {
+        return error(r.detail.clone());
+    }
+    refused(r, which)
+}
+
+fn check(args: &[String]) -> Out {
+    let (pos, _) = match parse_args(args, &[]) {
+        Ok(p) => p,
+        Err(out) => return out,
+    };
+    let [path] = pos.as_slice() else {
+        return error(USAGE);
+    };
+    let c = match mainnet() {
+        Ok(c) => c,
+        Err(out) => return out,
+    };
+    match read_checked(path, &c, None) {
+        Ok(p) => (
+            0,
+            json!({"ok": true, "script_bytes": p.script_bytes, "version": version_string(&p)}),
+        ),
+        Err(out) => out,
+    }
+}
+
+fn version_string(p: &Checked) -> String {
+    let (a, b, c) = p.version;
+    format!("{a}.{b}.{c}")
+}
+
+/// One case of a cases file.
+struct Case {
+    id: String,
+    args: Vec<uplc::PlutusData>,
+}
+
+/// `{"cases": [{"id": "…", "args": [<arg>, …]}, …]}`: at least one case,
+/// unique ids, no other keys, every argument through `data::from_json`.
+fn parse_cases(bytes: &[u8]) -> Result<Vec<Case>, String> {
+    let v: Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("the cases file is not JSON: {e}"))?;
+    let shape = r#"the cases file is {"cases": [{"id": "…", "args": [<arg>, …]}, …]}"#;
+    let top = v.as_object().ok_or(shape)?;
+    if top.len() != 1 {
+        return Err(format!("{shape}, with no other keys"));
+    }
+    let cases = top.get("cases").and_then(Value::as_array).ok_or(shape)?;
+    if cases.is_empty() {
+        return Err("the cases file has no cases".into());
+    }
+    let mut out: Vec<Case> = Vec::with_capacity(cases.len());
+    let mut seen = std::collections::HashSet::new();
+    for (i, case) in cases.iter().enumerate() {
+        let obj = case
+            .as_object()
+            .filter(|o| o.len() == 2)
+            .ok_or_else(|| format!("case {i}: a case is {{\"id\": \"…\", \"args\": […]}}"))?;
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("case {i}: \"id\" must be a string"))?;
+        if !seen.insert(id) {
+            return Err(format!("case {i}: the id is used twice"));
+        }
+        let args = obj
+            .get("args")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("case {i}: \"args\" must be a list"))?;
+        let args = args
+            .iter()
+            .enumerate()
+            .map(|(j, a)| data::from_json(a).map_err(|e| format!("case {i}, argument {j}: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        out.push(Case {
+            id: id.to_string(),
+            args,
+        });
+    }
+    Ok(out)
+}
+
+/// The mean of `n` values summing to `sum`, as the nearest f64 to the exact quotient's
+/// integer part plus its fraction.
+fn mean(sum: i128, n: i128) -> f64 {
+    (sum / n) as f64 + (sum % n) as f64 / n as f64
+}
+
+fn eval(args: &[String]) -> Out {
+    let (pos, flags) = match parse_args(args, &["program", "cases", "wrapper"]) {
+        Ok(p) => p,
+        Err(out) => return out,
+    };
+    let flag = |k: &str| flags.get(k).and_then(Value::as_str);
+    let (Some(program), Some(cases_path), true) = (flag("program"), flag("cases"), pos.is_empty())
+    else {
+        return error(USAGE);
+    };
+    let c = match mainnet() {
+        Ok(c) => c,
+        Err(out) => return out,
+    };
+    let program = match read_checked(program, &c, None) {
+        Ok(p) => p,
+        Err(out) => return out,
+    };
+    let wrapper = match flag("wrapper").map(|w| read_checked(w, &c, Some("the wrapper"))) {
+        None => None,
+        Some(Ok(w)) => Some(w),
+        Some(Err(out)) => return out,
+    };
+    let cases = match read_capped(cases_path, MAX_CASES_FILE) {
+        Err(out) => return out,
+        Ok(None) => return error(format!("the cases file is over {MAX_CASES_FILE} bytes")),
+        Ok(Some(bytes)) => match parse_cases(&bytes) {
+            Ok(cases) => cases,
+            Err(e) => return error(e),
+        },
+    };
+    let cap = c.eval_cap();
+    let all_args: Vec<_> = cases.iter().map(|k| k.args.clone()).collect();
+    let evaluations = match evaluate_cases(&program, wrapper.as_ref(), &all_args, &c, cap) {
+        Ok(e) => e,
+        // A fault's text may quote the submission: it goes to stderr only.
+        Err(fault) => {
+            eprintln!("judge fault: {fault:?}");
+            return error("a failure of the judge, not of the submission (details on stderr)");
+        }
+    };
+
+    let n = evaluations.len() as i128;
+    let (mut cpu_sum, mut mem_sum, mut fee_sum) = (0i128, 0i128, 0u128);
+    let (mut cpu_max, mut mem_max, mut errors) = (0i64, 0i64, 0usize);
+    let mut out_cases = Vec::with_capacity(evaluations.len());
+    for (case, e) in cases.iter().zip(&evaluations) {
+        let fee = c.fee_e7(e.used);
+        let sums = (
+            cpu_sum.checked_add(e.used.cpu.into()),
+            mem_sum.checked_add(e.used.mem.into()),
+            fee_sum.checked_add(fee),
+        );
+        let (Some(cpu), Some(mem), Some(fees)) = sums else {
+            return error("the sums over cases overflowed");
+        };
+        (cpu_sum, mem_sum, fee_sum) = (cpu, mem, fees);
+        cpu_max = cpu_max.max(e.used.cpu);
+        mem_max = mem_max.max(e.used.mem);
+        errors += usize::from(matches!(e.outcome, Outcome::Error { .. }));
+        out_cases.push(json!({
+            "id": case.id,
+            "result": outcome_json(&e.outcome),
+            "cpu": e.used.cpu,
+            "mem": e.used.mem,
+            "fee_lovelace": c.fee_lovelace(e.used),
+        }));
+    }
+    // The mean fee, rounded to the nearest 1e-7 lovelace (halves up).
+    let Some(fee_mean_e7) = fee_sum.checked_add(n as u128 / 2).map(|s| s / n as u128) else {
+        return error("the sums over cases overflowed");
+    };
+    (
+        0,
+        json!({
+            "ok": true,
+            "script_bytes": program.script_bytes,
+            "version": version_string(&program),
+            "cap": {"cpu": cap.cpu, "mem": cap.mem},
+            "cases": out_cases,
+            "summary": {
+                "n": evaluations.len(),
+                "errors": errors,
+                "cpu_mean": mean(cpu_sum, n),
+                "cpu_max": cpu_max,
+                "mem_mean": mean(mem_sum, n),
+                "mem_max": mem_max,
+                "fee_mean_lovelace": fee_mean_e7 as f64 / 1e7,
+                "fits_tx": c.fits_tx(ExUnits { cpu: cpu_max, mem: mem_max }),
+            },
+        }),
+    )
+}
+
+fn import(args: &[String]) -> Out {
+    let (pos, flags) = match parse_args(args, &["out"]) {
+        Ok(p) => p,
+        Err(out) => return out,
+    };
+    let ([input], Some(out)) = (pos.as_slice(), flags.get("out").and_then(Value::as_str)) else {
+        return error(USAGE);
+    };
+    let c = match mainnet() {
+        Ok(c) => c,
+        Err(out) => return out,
+    };
+    if same_file(Path::new(input), Path::new(out)) {
+        return error("--out names the input file; import never overwrites its input");
+    }
+    let bytes = match read_capped(input, MAX_IMPORT_FILE) {
+        Err(out) => return out,
+        Ok(None) => return error(format!("{input} is over {MAX_IMPORT_FILE} bytes")),
+        Ok(Some(b)) => b,
+    };
+    let flat = match to_flat(input, &bytes) {
+        Ok(f) => f,
+        Err(out) => return out,
+    };
+    let mut text = String::with_capacity(flat.len() * 2 + flat.len() / 40 + 1);
+    for chunk in hex::encode(&flat).as_bytes().chunks(LINE) {
+        text.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+        text.push('\n');
+    }
+    write_checked(out, &text, &c)
+}
+
+/// Whether `a` and `b` name the same existing file (through links too).
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) if x == y => return true,
+        _ => {}
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (fs::metadata(a), fs::metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    false
+}
+
+/// Writes `text` to a temporary file beside `out`, runs `read_program` on
+/// what was written, and only then renames it to `out`.
+fn write_checked(out: &str, text: &str, c: &Costs) -> Out {
+    let out_path = Path::new(out);
+    let Some(name) = out_path.file_name() else {
+        return error(format!("--out {out} does not name a file"));
+    };
+    let dir = match out_path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let tmp = dir.join(format!(
+        ".{}.import-{}.tmp",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        });
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return error(format!("cannot write {}: {e}", tmp.display()));
+    }
+    let result = match fs::read(&tmp) {
+        Err(e) => error(format!("cannot read back {}: {e}", tmp.display())),
+        Ok(back) => match read_program(&back, c) {
+            Err(r) => program_refused(&r, None),
+            Ok(p) => match fs::rename(&tmp, out_path) {
+                Err(e) => error(format!("cannot rename {} to {out}: {e}", tmp.display())),
+                Ok(()) => {
+                    return (
+                        0,
+                        json!({"ok": true, "out": out, "script_bytes": p.script_bytes}),
+                    )
+                }
+            },
+        },
+    };
+    let _ = fs::remove_file(&tmp);
+    result
+}
+
+fn refusal(code: &'static str, detail: impl Into<String>) -> Refusal {
+    Refusal {
+        code,
+        detail: printable(&detail.into()),
+    }
+}
+
+/// Control characters to spaces, at most 200 characters.
+fn printable(s: &str) -> String {
+    let mut out: String = s
+        .chars()
+        .take(200)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if s.chars().nth(200).is_some() {
+        out.pop();
+        out.push('…');
+    }
+    out
+}
+
+/// The bare flat bytes an import input holds.
+fn to_flat(input: &str, bytes: &[u8]) -> Result<Vec<u8>, Out> {
+    if input.ends_with(".uplc") {
+        let text = std::str::from_utf8(bytes).map_err(|e| {
+            refused(
+                &refusal("parse", format!("the textual program is not UTF-8: {e}")),
+                None,
+            )
+        })?;
+        return text_to_flat(text);
+    }
+    let compiled: Option<String> = serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|v| v.get("compiledCode")?.as_str().map(str::to_string));
+    let hex_bytes = parse_hex(compiled.as_deref().map_or(bytes, str::as_bytes))
+        .map_err(|r| refused(&r, None))?;
+    unwrap_cbor(hex_bytes).map_err(|r| refused(&r, None))
+}
+
+/// Removes up to two CBOR bytestring wrappers. A flat program starts with its
+/// major version (1), never with a bytestring header (0x40..=0x5f).
+fn unwrap_cbor(mut bytes: Vec<u8>) -> Result<Vec<u8>, Refusal> {
+    for _ in 0..2 {
+        if !matches!(bytes.first(), Some(0x40..=0x5f)) {
+            break;
+        }
+        let mut d = pallas_codec::minicbor::Decoder::new(&bytes);
+        let inner = d
+            .bytes()
+            .map_err(|e| {
+                refusal(
+                    "cbor",
+                    format!("the CBOR bytestring wrapper is malformed: {e}"),
+                )
+            })?
+            .to_vec();
+        if d.position() != bytes.len() {
+            return Err(refusal(
+                "cbor",
+                format!(
+                    "{} byte(s) follow the CBOR bytestring wrapper",
+                    bytes.len() - d.position()
+                ),
+            ));
+        }
+        bytes = inner;
+    }
+    Ok(bytes)
+}
+
+/// The deepest nesting of `(` and `[` outside string literals.
+fn text_nesting(text: &str) -> usize {
+    let (mut depth, mut max, mut in_string, mut escaped) = (0usize, 0usize, false, false);
+    for ch in text.chars() {
+        if in_string {
+            match (escaped, ch) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '(' | '[' => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
+}
+
+/// Parses textual UPLC and encodes it as flat, on a big stack: the parser,
+/// the conversion and the encoder all recurse once per nested term.
+fn text_to_flat(text: &str) -> Result<Vec<u8>, Out> {
+    let depth = text_nesting(text);
+    if depth > MAX_TEXT_NESTING {
+        let r = refusal(
+            "too-large",
+            format!("the program nests {depth} terms deep; no program under the size cap does"),
+        );
+        return Err(refused(&r, None));
+    }
+    let text = text.to_string();
+    let parse = move || -> Result<Vec<u8>, String> {
+        let p = uplc::parser::program(&text).map_err(|e| format!("not textual UPLC: {e}"))?;
+        let p = p
+            .to_debruijn()
+            .map_err(|e| format!("the program has an unbound variable: {e}"))?;
+        p.to_flat()
+            .map_err(|e| format!("flat encoding failed: {e}"))
+    };
+    let joined = std::thread::Builder::new()
+        .name("uplc-import".into())
+        .stack_size(TEXT_STACK_BYTES)
+        .spawn(move || panic::catch_unwind(AssertUnwindSafe(parse)))
+        .map_err(|e| error(format!("could not start the parser thread: {e}")))?
+        .join();
+    match joined {
+        Ok(Ok(Ok(flat))) => Ok(flat),
+        Ok(Ok(Err(e))) => Err(refused(&refusal("parse", e), None)),
+        _ => Err(refused(
+            &refusal("parse", "the UPLC parser panicked on this text"),
+            None,
+        )),
     }
 }
