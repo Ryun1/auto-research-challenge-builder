@@ -45,7 +45,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/cb
+      - run: rustup toolchain install
+      - run: cargo build --locked --release # decides on main: never a cached binary
       - id: d
         run: |
           if [ "$EVENT" = workflow_dispatch ]; then
@@ -117,7 +118,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install # cb measure builds the submission
-      - uses: ./.github/actions/cb
+      - run: cargo build --locked --release # decides on main: never a cached binary
       # An infra_failed run is measured once more from scratch: the
       # infrastructure failing once shouldn't reject a submission (as Promote).
       # Only infra_failed is retried; a rejection or a second infra_failed stands.

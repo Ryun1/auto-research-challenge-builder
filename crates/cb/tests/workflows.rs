@@ -178,41 +178,49 @@ fn job_text(yml: &str, id: &str) -> String {
     yml[start..next.unwrap_or(yml.len())].to_string()
 }
 
-/// Jobs without secrets get cb from the cb action. A job with an `environment:` (a deploy
-/// key) never runs a cached binary: it builds cb from source, as Release does. The one
-/// saver, Site, always builds fresh (the action skips its restore when saving).
+/// A cached cb runs only where its output is a claim: Submission's gate and score (Comment
+/// treats their artifacts as untrusted data) and the manual Preflight. Every job that decides
+/// something on main (Accept and Promote: detect routes, run measures what record writes),
+/// and every job holding a deploy key, builds cb from source. Site, the one saver, uses the
+/// action only to save a fresh build (the action skips its restore when saving).
 #[test]
-fn only_jobs_without_secrets_run_a_cached_cb() {
-    for (f, job) in [
-        ("submission.yml", "gate"),
-        ("submission.yml", "score"),
-        ("accept.yml", "detect"),
-        ("accept.yml", "run"),
-        ("promote.yml", "detect"),
-        ("promote.yml", "run"),
-        ("preflight.yml", "preflight"),
-    ] {
-        let t = job_text(&read(f), job);
-        assert!(!t.contains("cargo build --locked --release"), "{f}/{job} still builds cb itself");
-        assert!(t.contains("uses: ./.github/actions/cb"), "{f}/{job} does not use the cb action");
-        assert!(!t.contains("save: 'true'"), "{f}/{job} must not save");
+fn a_cached_cb_runs_only_where_its_output_is_a_claim() {
+    let cached = [("submission.yml", "gate"), ("submission.yml", "score"), ("preflight.yml", "preflight")];
+    let saver = ("site.yml", "publish");
+    let entries = std::fs::read_dir(workflows()).unwrap();
+    let mut seen = 0;
+    for e in entries {
+        let f = e.unwrap().file_name().into_string().unwrap();
+        if !f.ends_with(".yml") {
+            continue;
+        }
+        let y = read(&f);
+        for job in job_ids(&y) {
+            let t = job_text(&y, &job);
+            let uses = t.contains("uses: ./.github/actions/cb");
+            let key = (f.as_str(), job.as_str());
+            if cached.contains(&key) {
+                seen += 1;
+                assert!(uses && !t.contains("save:"), "{f}/{job}: should restore the cached cb");
+                assert!(!t.contains("cargo build --locked --release"), "{f}/{job} still builds cb itself");
+            } else if key == saver {
+                seen += 1;
+                assert!(uses && t.contains("save: 'true'"), "{f}/{job}: saves a fresh build");
+            } else {
+                assert!(!uses, "{f}/{job} must build cb from source, not run a cached one");
+            }
+        }
     }
-    for (f, job) in [
-        ("comment.yml", "comment"),
-        ("accept.yml", "record"),
-        ("promote.yml", "record"),
-    ] {
-        let t = job_text(&read(f), job);
-        assert!(t.contains("environment: results"), "{f}/{job}");
-        assert!(!t.contains("./.github/actions/cb"), "{f}/{job} holds the deploy key: build cb from source");
-        assert!(t.contains("cargo build --locked --release"), "{f}/{job}");
+    assert_eq!(seen, cached.len() + 1, "a listed job is missing");
+    for (f, job) in [("accept.yml", "detect"), ("accept.yml", "run"), ("accept.yml", "record"),
+        ("promote.yml", "detect"), ("promote.yml", "run"), ("promote.yml", "record"), ("comment.yml", "comment")] {
+        assert!(job_text(&read(f), job).contains("cargo build --locked --release"), "{f}/{job}");
     }
-    let site = job_text(&read("site.yml"), "publish");
-    assert!(site.contains("uses: ./.github/actions/cb") && site.contains("save: 'true'"));
-    assert!(!read("release.yml").contains("./.github/actions/cb"), "releases build from source");
     let action = std::fs::read_to_string(workflows().join("../actions/cb/action.yml")).unwrap();
     assert!(action.contains("if: inputs.save != 'true'\n      uses: actions/cache/restore@"),
         "a saving run must not restore: it builds fresh");
+    // The runner image is in the key: a binary built on one image never runs on another.
+    assert!(action.contains("key=cb-bin-$ImageOS-$RUNNER_ARCH-$HASH"));
 }
 
 /// CI restores its cargo caches everywhere but saves them only from pushes to main, and

@@ -44,7 +44,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/cb
+      - run: rustup toolchain install
+      - run: cargo build --locked --release # decides on main: never a cached binary
       - id: d
         run: |
           if [ "$EVENT" = workflow_dispatch ]; then
@@ -98,7 +99,7 @@ jobs:
       - uses: ./.github/actions/haskell
         with:
           slug: ${{ needs.detect.outputs.slug }}
-      - uses: ./.github/actions/cb
+      - run: cargo build --locked --release # decides on main: never a cached binary
       # Promotion scores the record's tree too, on the same fresh pool and
       # seed, and record decides on candidate/record (#57): pool-to-pool
       # variance cancels. Each of the two runs still fetches its own pool.
