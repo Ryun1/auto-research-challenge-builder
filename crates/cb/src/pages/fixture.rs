@@ -410,6 +410,11 @@ fn entry(i: usize, row: &Row) -> Value {
         }
         e["summary"] = h.summary.into();
     }
+    // Entries from 2 December on carry the step they were decided with, as `pipeline::record`
+    // now writes it; the first day's are older and have none.
+    if i > 3 {
+        e["min_improvement_bips"] = 100.into();
+    }
     match i {
         3 => e["record_before"] = 1.0.into(),
         4 => {
@@ -663,6 +668,13 @@ mod tests {
                 .count(),
             1
         );
+        // The first day's entries predate the stored step; the rest carry the spec's 100.
+        let steps: Vec<Option<u64>> = r
+            .iter()
+            .map(|e| e["min_improvement_bips"].as_u64())
+            .collect();
+        assert_eq!(steps[..3], [None, None, None]);
+        assert!(steps[3..].iter().all(|s| *s == Some(100)));
     }
 
     #[test]

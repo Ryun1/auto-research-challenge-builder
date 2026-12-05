@@ -134,24 +134,32 @@ fn rule_of(e: &Value) -> Option<Rule> {
     finite(&e["record_before"]).map(|record| Rule::Unpaired { record })
 }
 
-/// The minimum step `m` (`min_improvement_bips` / 10 000).
-fn step(c: &Value) -> f64 {
-    c["min_improvement_bips"].as_u64().unwrap_or(0) as f64 / 10_000.0
+/// The step the entry was decided with (`min_improvement_bips`, which `pipeline::record`
+/// stores in each entry since it began to). None for an older entry: today's spec may differ,
+/// so it is never used in its place.
+fn entry_bips(e: &Value) -> Option<u64> {
+    e["min_improvement_bips"].as_u64()
 }
 
-/// The minimum step in percent: `1%`, `2.5%`; None when there is none.
-fn step_pct(c: &Value) -> Option<String> {
-    let b = c["min_improvement_bips"].as_u64().filter(|b| *b > 0)?;
-    let pct = format!("{:.2}", b as f64 / 100.0);
+/// The step as a fraction: bips / 10 000.
+fn frac(bips: u64) -> f64 {
+    bips as f64 / 10_000.0
+}
+
+/// The step in percent: `1%`, `2.5%`; None when it is 0.
+fn step_pct(bips: u64) -> Option<String> {
+    if bips == 0 {
+        return None;
+    }
+    let pct = format!("{:.2}", bips as f64 / 100.0);
     Some(format!(
         "{}%",
         pct.trim_end_matches('0').trim_end_matches('.')
     ))
 }
 
-/// Whether a candidate/record ratio clears the bar, as `pipeline::record`'s `clears`.
-fn ratio_clears(c: &Value, x: f64) -> bool {
-    let m = step(c);
+/// Whether a candidate/record ratio clears a step `m`, as `pipeline::record`'s `clears`.
+fn ratio_clears(c: &Value, m: f64, x: f64) -> bool {
     if c["direction"] == "maximise" {
         x > 1.0 && x >= 1.0 + m
     } else {
@@ -160,22 +168,24 @@ fn ratio_clears(c: &Value, x: f64) -> bool {
 }
 
 /// A mean ratio as `1.0209×`: at least 4 decimals, more when 4 would put it on the other
-/// side of the bar than it is.
-fn ratio_text(c: &Value, x: f64) -> String {
-    let side = ratio_clears(c, x);
+/// side of the bar (of step `m`; with no step known, of 1) than it is.
+fn ratio_text(c: &Value, m: f64, x: f64) -> String {
+    let side = ratio_clears(c, m, x);
     for d in 4..=15 {
         let s = format!("{x:.d$}");
-        if s.parse::<f64>().is_ok_and(|p| ratio_clears(c, p) == side) {
+        if s.parse::<f64>()
+            .is_ok_and(|p| ratio_clears(c, m, p) == side)
+        {
             return format!("{s}×");
         }
     }
     format!("{x}×")
 }
 
-/// The ratio a paired promotion had to reach.
-fn ratio_needed(c: &Value) -> String {
-    let m = step(c);
-    match (c["direction"] == "maximise", m > 0.0) {
+/// The ratio a paired promotion had to reach with step `bips`.
+fn ratio_needed(c: &Value, bips: u64) -> String {
+    let m = frac(bips);
+    match (c["direction"] == "maximise", bips > 0) {
         (true, true) => format!("at least {:.4}×", 1.0 + m),
         (true, false) => "more than 1×".into(),
         (false, true) => format!("at most {:.4}×", 1.0 - m),
@@ -183,47 +193,79 @@ fn ratio_needed(c: &Value) -> String {
     }
 }
 
-/// `, <record>, by at least <step>` for an unpaired decision (the step only when it applies:
-/// with a record at or below zero the bar is the record itself).
-fn record_and_step(c: &Value, record: f64, by: &str) -> String {
+/// `<record>, by <by><step>` for an unpaired decision; just `<record>` when the step is 0 or
+/// the record is at or below zero (the bar `record × (1 ± m)` then lies on the near side of
+/// the record, so the record itself is what had to be beaten).
+fn record_and_step(c: &Value, record: f64, bips: u64, by: &str) -> String {
     let rec = vt(c, Some(record));
-    match step_pct(c).filter(|_| record > 0.0) {
+    match step_pct(bips).filter(|_| record > 0.0) {
         Some(pct) => format!("{rec}, by {by}{pct}"),
         None => rec,
     }
 }
 
-/// The record sentence for the promotion `e`, by the rule that decided it.
+/// The record sentence for the promotion `e`, by the rule that decided it and the step the
+/// entry recorded. With no recorded step it names none and makes no claim about each run.
 fn record_sentence(c: &Value, e: Option<&Value>) -> Html {
-    match e.and_then(rule_of) {
-        Some(Rule::Paired { mean }) => text(&format!(
+    let bips = e.and_then(entry_bips);
+    let sentence = match (e.and_then(rule_of), bips) {
+        (Some(Rule::Paired { mean }), Some(b)) => format!(
             "Record: on main its runs averaged {} the record on the same samples; it needed {}.",
-            ratio_text(c, mean),
-            ratio_needed(c)
-        )),
-        Some(Rule::Unpaired { record }) => text(&format!(
+            ratio_text(c, frac(b), mean),
+            ratio_needed(c, b)
+        ),
+        (Some(Rule::Paired { mean }), None) => format!(
+            "Record: on main its runs averaged {} the record on the same samples.",
+            ratio_text(c, 0.0, mean)
+        ),
+        (Some(Rule::Unpaired { record }), Some(b)) => format!(
             "Record: both runs on main beat the record before it, {}.",
-            record_and_step(c, record, "at least ")
-        )),
-        None => text("Record: promoted on main."),
-    }
+            record_and_step(c, record, b, "at least ")
+        ),
+        (Some(Rule::Unpaired { record }), None) => format!(
+            "Record: promoted on main over the record before it, {}.",
+            vt(c, Some(record))
+        ),
+        (None, _) => "Record: promoted on main.".into(),
+    };
+    text(&sentence)
 }
 
-/// The sentence for a promotion `e` that was valid but did not become the record.
+/// The sentence for a promotion `e` that was valid but did not become the record, by the
+/// same rules as [`record_sentence`].
 fn valid_sentence(c: &Value, e: Option<&Value>) -> Html {
-    match e.and_then(rule_of) {
-        Some(Rule::Paired { mean }) => text(&format!(
+    const NOT: &str = "Valid on main; it did not become the record.";
+    let bips = e.and_then(entry_bips);
+    let sentence = match (e.and_then(rule_of), bips) {
+        (Some(Rule::Paired { mean }), Some(0)) => format!(
+            "Valid on main, but it did not beat the record on the same samples: its runs \
+             averaged {}; it needed {}.",
+            ratio_text(c, 0.0, mean),
+            ratio_needed(c, 0)
+        ),
+        (Some(Rule::Paired { mean }), Some(b)) => format!(
             "Valid on main, but not past the record by the minimum step: its runs averaged {} \
              the record on the same samples; it needed {}.",
-            ratio_text(c, mean),
-            ratio_needed(c)
-        )),
-        Some(Rule::Unpaired { record }) => text(&format!(
+            ratio_text(c, frac(b), mean),
+            ratio_needed(c, b)
+        ),
+        (Some(Rule::Paired { mean }), None) => format!(
+            "{NOT} Its runs averaged {} the record on the same samples.",
+            ratio_text(c, 0.0, mean)
+        ),
+        (Some(Rule::Unpaired { record }), Some(b)) => format!(
             "Valid on main, but its runs did not beat the record before it, {}.",
-            record_and_step(c, record, "")
-        )),
-        None => text("Valid on main, but not past the record by the minimum step."),
-    }
+            record_and_step(c, record, b, "")
+        ),
+        (Some(Rule::Unpaired { record }), None) => {
+            format!("{NOT} The record before it was {}.", vt(c, Some(record)))
+        }
+        (None, Some(b)) if b > 0 => {
+            "Valid on main, but not past the record by the minimum step.".into()
+        }
+        (None, _) => NOT.into(),
+    };
+    text(&sentence)
 }
 
 /// The promotion that took the record from the one at `attempts[i]`: the next newer one.
@@ -752,7 +794,7 @@ mod tests {
         assert!(h.contains("&lt;b&gt;k&lt;/b&gt;") && h.contains("&lt;script&gt;x&lt;/script&gt;"));
         assert!(!h.contains("<script") && !h.contains("<b>"));
         assert!(h.contains(">no<"));
-        // The bar before, as the pipeline computes it (the baseline × 1.01), with U+2212.
+        // A ratio on one run only and no record_before: no rule the page can state.
         assert!(h.contains("Record: promoted on main."), "{h}");
         // A value or seed of the wrong type is a dash; a string metric value is text.
         assert!(h.contains("data-label=\"cpu\"><bdi>Infinity</bdi>"));
@@ -774,7 +816,7 @@ mod tests {
                 "valid",
                 true,
                 "valid_not_promoted",
-                "Valid on main, but not past the record by the minimum step.",
+                "Valid on main; it did not become the record.",
             ),
             (
                 "rejected",
@@ -879,7 +921,7 @@ mod tests {
         "min_improvement_bips": 100, "baseline": {"value": 1.0}, "record": {"value": 1.6, "at": "2026-11-01T00:00:00Z", "status": "promoted"},
         "attempts": [
             {"stage": "promotion", "status": "promoted", "commit": commit, "by": "ptrdsh", "at": "2026-11-01T00:00:00Z",
-             "value": 1.6, "record_before": 1.5, "page": format!("t/s/{commit}.html"), "diff": format!("diffs/t/{commit}.patch"),
+             "value": 1.6, "record_before": 1.5, "min_improvement_bips": 100, "page": format!("t/s/{commit}.html"), "diff": format!("diffs/t/{commit}.patch"),
              "runs": [{"seed": "1", "value": 1.6, "sandboxed": true, "metrics": {"instructions": 75784854}}]},
             {"stage": "promotion", "status": "infra_failed", "commit": commit, "by": "ptrdsh", "at": "2026-10-31T00:00:00Z",
              "page": format!("t/s/{commit}.html"), "runs": []},
@@ -887,7 +929,7 @@ mod tests {
         ]});
         let h = render(&c, commit);
         assert!(h.contains("<h1>Decision on main c365181</h1>"), "{h}");
-        // 1.5 × 1.01, rounded away from the record at the speedup's 3 decimals.
+        // Unpaired, with the step the entry recorded.
         assert!(
             h.contains(
                 "Record: both runs on main beat the record before it, 1.500×, by at least 1%."
@@ -915,19 +957,33 @@ mod tests {
         );
     }
 
-    /// One promotion-stage entry of `status` with `runs`, in a patch challenge, as its page reads.
+    /// One promotion-stage entry of `status` with `runs` and the step `bips` it recorded, in a
+    /// patch challenge whose spec today says 500 (never what the page uses), as its page reads.
     fn decided(direction: &str, bips: u64, status: &str, runs: serde_json::Value) -> String {
+        decided_with(direction, json!(bips), 1.2003, status, runs)
+    }
+
+    fn decided_with(
+        direction: &str,
+        bips: serde_json::Value,
+        record_before: f64,
+        status: &str,
+        runs: serde_json::Value,
+    ) -> String {
         let verdict = if status == "promoted" {
             "record"
         } else {
             "valid"
         };
-        let entries = json!([{"stage": "promotion", "status": status, "submission": "a-x",
-                              "value": 1.2, "record_before": 1.2003, "runs": runs}]);
+        let mut entry = json!({"stage": "promotion", "status": status, "submission": "a-x",
+                               "value": 1.2, "record_before": record_before, "runs": runs});
+        if !bips.is_null() {
+            entry["min_improvement_bips"] = bips;
+        }
         let item = json!({"id": "a-x", "landed": true, "verdict": verdict, "attempts": [0]});
-        let mut c = patch_challenge(item, entries);
+        let mut c = patch_challenge(item, json!([entry]));
         c["direction"] = json!(direction);
-        c["min_improvement_bips"] = json!(bips);
+        c["min_improvement_bips"] = json!(500);
         render(&c, "a-x")
     }
 
@@ -994,5 +1050,83 @@ mod tests {
         let item = json!({"id": "a-x", "landed": true, "verdict": "record", "attempts": [0]});
         let h = render(&patch_challenge(item, entries), "a-x");
         assert!(h.contains("Record: promoted on main."), "{h}");
+    }
+
+    /// The step a sentence names is the entry's own, never today's spec; an entry recorded
+    /// before entries carried one names no step and claims nothing about each run.
+    #[test]
+    fn a_sentence_names_only_the_step_its_entry_recorded() {
+        let paired = |a: f64, b: f64| json!([{"value": 1.19, "paired_ratio": a}, {"value": 1.2, "paired_ratio": b}]);
+        let unpaired = json!([{"value": 1.22}, {"value": 1.23}]);
+        // Stored 100, spec 500: the stored one.
+        let h = decided("maximise", 100, "promoted", paired(1.02, 1.03));
+        assert!(
+            h.contains("it needed at least 1.0100×.") && !h.contains("1.0500"),
+            "{h}"
+        );
+        let h = decided("maximise", 100, "promoted", unpaired.clone());
+        assert!(h.contains("by at least 1%.") && !h.contains("5%"), "{h}");
+        // No stored step: every kind of sentence names none.
+        let none = serde_json::Value::Null;
+        for (status, runs, before, want) in [
+            ("promoted", paired(1.02, 1.03), 1.2003,
+             "Record: on main its runs averaged 1.0250× the record on the same samples."),
+            ("promoted", unpaired.clone(), 1.2003,
+             "Record: promoted on main over the record before it, 1.2003."),
+            ("promoted", json!([]), f64::NAN, "Record: promoted on main."),
+            ("valid_not_promoted", paired(1.005, 1.004), 1.2003,
+             "Valid on main; it did not become the record. Its runs averaged 1.0045× the record on the same samples."),
+            ("valid_not_promoted", unpaired.clone(), 1.2003,
+             "Valid on main; it did not become the record. The record before it was 1.2003."),
+            ("valid_not_promoted", json!([]), f64::NAN,
+             "Valid on main; it did not become the record.</p>"),
+        ] {
+            let h = decided_with("maximise", none.clone(), before, status, runs);
+            assert!(h.contains(want), "{want}\n{h}");
+            let verdict = &h[h.find("id=\"verdict\"").unwrap()..];
+            let verdict = &verdict[..verdict.find("</section>").unwrap()];
+            for named in ["%", "needed", "minimum step", "both runs", "1.0500", "1.0100"] {
+                assert!(!verdict.contains(named), "{named}\n{verdict}");
+            }
+        }
+        // Stored 0: the paired valid sentence names no minimum step.
+        let h = decided("maximise", 0, "valid_not_promoted", paired(0.999, 0.999));
+        assert!(h.contains("Valid on main, but it did not beat the record on the same samples: its runs averaged 0.9990×; it needed more than 1×."), "{h}");
+        assert!(!h.contains("minimum step"), "{h}");
+        // Stored, but no rule to state: the step is still the entry's.
+        let h = decided_with(
+            "maximise",
+            json!(100),
+            f64::NAN,
+            "valid_not_promoted",
+            json!([]),
+        );
+        assert!(
+            h.contains("Valid on main, but not past the record by the minimum step."),
+            "{h}"
+        );
+        // A record at or below zero: the record itself is the bar, printed with U+2212.
+        let h = decided_with(
+            "maximise",
+            json!(100),
+            -2.0,
+            "promoted",
+            json!([{"value": -1.5}, {"value": -1.4}]),
+        );
+        assert!(
+            h.contains("Record: both runs on main beat the record before it, \u{2212}2.0000."),
+            "{h}"
+        );
+        let h = decided_with(
+            "minimise",
+            json!(100),
+            -2.0,
+            "promoted",
+            json!([{"value": -2.5}, {"value": -2.6}]),
+        );
+        assert!(
+            h.contains("Record: both runs on main beat the record before it, \u{2212}2.0000."),
+            "{h}"
+        );
     }
 }

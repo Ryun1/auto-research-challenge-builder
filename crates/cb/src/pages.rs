@@ -492,6 +492,7 @@ pub fn challenge(
             let mut a = with_fields(
                 json!({"diff": diff,"at": str_of(&r["at"]), "stage": str_of(&r["stage"]), "status": str_of(&r["status"]),
                        "value": r["value"].as_f64(), "record_before": r["record_before"].as_f64(),
+                       "min_improvement_bips": r["min_improvement_bips"].as_u64(),
                        "by": str_of(&r["by"]), "model": text_of(&r["model"]), "commit": str_of(&r["commit"]),
                        "reason": public_reason(str_of(&r["reason"]))}),
                 &submission_fields(r),
