@@ -105,8 +105,8 @@ pub(crate) fn esc(s: &str) -> String {
         .collect()
 }
 
-/// `gate_as` with no PR author.
-#[allow(dead_code)] // the CLI passes --actor through gate_as; tests call this
+/// `gate_as` with no PR author. The CLI passes --actor through `gate_as`; tests call this.
+#[cfg(test)]
 pub fn gate(repo: &Path, root: &str, base: &str, head: &str, out: &Path) -> Gate {
     gate_as(repo, root, base, head, out, None)
 }
@@ -632,6 +632,11 @@ pub fn score(
         return Ok(out);
     }
     let s = run_in(sandbox, &env, &ws, &spec.commands.score, seed);
+    if let Some(e) = preflight::bench_error(&s) {
+        out["status"] = "rejected".into();
+        out["reason"] = format!("bench: {e}").into();
+        return Ok(out);
+    }
     let Some(m) = metrics(&s) else {
         out["status"] = "infra_failed".into();
         out["reason"] = format!("score produced no metrics: {}", s.detail).into();
@@ -1049,13 +1054,23 @@ pub(crate) fn md(s: &str) -> String {
         .collect()
 }
 
+/// How many gate errors a PR comment lists.
+const MAX_COMMENT_ERRORS: usize = 20;
+
 /// A PR comment for a gate result and (if the gate passed) a score claim.
 pub fn comment(gate: &Value, claim: Option<&Value>, entry: Option<&Value>) -> String {
     let mut out = String::from("<!-- cb:score -->\n### Challenge builder\n\n");
     if gate["ok"] != true {
         out += "**Refused by the gate.** Nothing was built or run.\n\n";
-        for e in gate["errors"].as_array().into_iter().flatten() {
+        let errors = gate["errors"].as_array().map_or(&[][..], Vec::as_slice);
+        for e in errors.iter().take(MAX_COMMENT_ERRORS) {
             out += &format!("- {}\n", md(e.as_str().unwrap_or("?")));
+        }
+        if errors.len() > MAX_COMMENT_ERRORS {
+            out += &format!(
+                "\n…and {} more; the full list is in the workflow log.\n",
+                errors.len() - MAX_COMMENT_ERRORS
+            );
         }
         return out;
     }
@@ -1399,6 +1414,67 @@ pub(crate) mod tests {
         assert_eq!(e["runs"][0]["paired"]["ratio"], json!(1.2));
     }
 
+    /// A bench that prints `{"error": …}` without `"infra": true` blames the
+    /// candidate: `rejected`, a verdict the drain does not retry. Only the
+    /// judge's infra flag, or no JSON at all, is the infrastructure's.
+    #[test]
+    fn a_failed_bench_is_a_rejection() {
+        let dir = repo();
+        let root = dir.join("challenges");
+        record_baseline(&root);
+        let bench = |body: &str| {
+            std::fs::write(
+                root.join("toy/bench/run"),
+                format!("#!/usr/bin/env bash\n{body}\n"),
+            )
+            .unwrap()
+        };
+        let run = || score(&root, "toy", Source::AsIs, false, None).unwrap();
+
+        bench(r#"printf '%s\n' '{"error": "time limit\nexceeded at workload[3]"}'; exit 1"#);
+        let r = [run(), run()];
+        assert_eq!(r[0]["status"], "rejected", "{}", r[0]);
+        assert_eq!(
+            r[0]["reason"], "bench: time limit exceeded at workload[3]",
+            "one line"
+        );
+        let at = Attempt {
+            stage: "promotion",
+            commit: "c1",
+            by: "alice",
+            model: "",
+            at: "t1",
+            submission: None,
+            meta: None,
+        };
+        assert_eq!(record(&root, "toy", &r, &at).unwrap()["status"], "rejected");
+
+        // Bounded like verify's detail.
+        bench(&format!(
+            "printf '%s\\n' '{{\"error\": \"{}\"}}'; exit 1",
+            "x".repeat(5000)
+        ));
+        let r = run();
+        assert_eq!(r["status"], "rejected", "{r}");
+        assert_eq!(
+            r["reason"].as_str().unwrap().chars().count(),
+            "bench: ".len() + 2000
+        );
+
+        // The judge's own infrastructure flag, and no JSON object at all, stay
+        // infrastructure failures.
+        bench(r#"printf '%s\n' '{"error": "reference failed", "infra": true}'; exit 2"#);
+        assert_eq!(run()["status"], "infra_failed");
+        bench("echo boom; exit 1");
+        assert_eq!(run()["status"], "infra_failed");
+        bench("exit 137");
+        assert_eq!(run()["status"], "infra_failed");
+
+        // A bench that prints metrics scores as before.
+        bench(r#"echo '{"metrics": {"value": 50}}'"#);
+        assert_eq!(run()["status"], "valid");
+    }
+
     #[test]
     fn disagreeing_runs_are_infra_failures() {
         let dir = repo();
@@ -1563,6 +1639,15 @@ pub(crate) mod tests {
         );
         let refused = comment(&json!({"ok": false, "errors": ["x: outside"]}), None, None);
         assert!(refused.contains("Refused"));
+    }
+
+    #[test]
+    fn a_comment_lists_at_most_twenty_gate_errors() {
+        let errors: Vec<String> = (0..25).map(|i| format!("problem {i:02}")).collect();
+        let gate = json!({"ok": false, "type": "simple", "mode": "patch", "slug": "toy", "errors": errors});
+        let c = comment(&gate, None, None);
+        assert!(c.contains("problem 19") && !c.contains("problem 20"), "{c}");
+        assert!(c.contains("and 5 more"));
     }
 
     #[test]

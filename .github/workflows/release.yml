@@ -1,6 +1,6 @@
-# Publishes cb release binaries. Pushing the tag cb-v<version> builds cb on
-# each target, tests it, and creates a GitHub Release holding the binaries and
-# SHA256SUMS. Consumers (the public challenges repo) pin a binary's sha256,
+# Publishes cb release binaries. Pushing the tag cb-v<version> checks that CI
+# passed on the tagged commit, builds cb on each target, tests it, and creates
+# a GitHub Release holding the binaries and SHA256SUMS. Consumers (the public challenges repo) pin a binary's sha256,
 # not the tag. The tag checks below stop mistakes only: a tag runs the workflow
 # in its own commit, so who may push cb-v* tags is set by a tag ruleset.
 name: Release
@@ -22,7 +22,35 @@ defaults:
     shell: bash # -eo pipefail on both runners
 
 jobs:
+  ci-passed:
+    # main has no required status checks, so a commit can reach main with CI
+    # failing; and CI is the only place the UPLC kit's own tests and its
+    # differential run. Release only a commit on which every job of the CI
+    # workflow (.github/workflows/ci.yml) passed. A commit CI skipped (paths-ignore)
+    # cannot be released: tag a commit CI ran on.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      checks: read
+    steps:
+      - name: CI passed on the tagged commit
+        run: |
+          # One query per job name (job names are URL-safe): however many other check
+          # runs the commit has, each CI job's runs fit in the one page read.
+          # Only GitHub Actions' runs count: another app could name a run "check".
+          # Exactly one such run per job, completed and successful.
+          for job in check uplc-kit; do
+            gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$job&filter=latest&per_page=100" > runs.json
+            total=$(jq '.total_count' runs.json)
+            [ "$total" -le 100 ] || { echo "$total check runs named $job on $GITHUB_SHA; this check reads one page of 100"; exit 1; }
+            got=$(jq -r --arg j "$job" '[.check_runs[] | select(.app.slug == "github-actions" and .name == $j) | "\(.status)/\(.conclusion)"] | join(" ")' runs.json)
+            [ "$got" = "completed/success" ] || { echo "CI job $job on $GITHUB_SHA: ${got:-no check run}; a release needs it to have passed"; exit 1; }
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   build:
+    needs: ci-passed
     strategy:
       fail-fast: true
       matrix:
@@ -44,6 +72,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # origin/main's history, for the ancestor check
+      - name: Nothing untracked or ignored under kits/
+        # build.rs embeds kits/ into the binary; in a fresh checkout nothing but
+        # tracked files may be there before the build.
+        run: |
+          extra=$(git status --porcelain --ignored -- kits)
+          [ -z "$extra" ] || { echo "untracked or ignored files under kits/:"; echo "$extra"; exit 1; }
       - name: Tagged commit is on main
         # A tag on an unmerged branch publishes nothing.
         run: git merge-base --is-ancestor HEAD origin/main || { echo "$(git rev-parse HEAD) is not on main"; exit 1; }
@@ -93,11 +127,19 @@ jobs:
           sha256sum cb-* > SHA256SUMS
           [ "$(wc -l < SHA256SUMS)" -eq 2 ] || { echo "SHA256SUMS should have 2 lines"; cat SHA256SUMS; exit 1; }
           cat SHA256SUMS
+      - name: Tag still points at the commit that was built
+        # A tag moved (deleted and re-pushed) while the build ran would otherwise publish
+        # binaries under a tag naming another commit.
+        run: |
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          [ "$tag_sha" = "$GITHUB_SHA" ] || { echo "tag $GITHUB_REF_NAME now points at $tag_sha; this run built $GITHUB_SHA"; exit 1; }
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Create the release
         working-directory: dist
         # No --clobber: fails if the release already exists, so nothing is overwritten.
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$GITHUB_REF_NAME" --notes "cb $GITHUB_REF_NAME" cb-* SHA256SUMS
+            --title "$GITHUB_REF_NAME" --notes "cb $GITHUB_REF_NAME, built from $GITHUB_SHA" cb-* SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}

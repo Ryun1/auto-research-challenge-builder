@@ -22,8 +22,8 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,3 +51,24 @@ jobs:
             fi
             ./target/release/cb preflight "$(basename "$d")"
           done
+  uplc-kit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        working-directory: kits/uplc/judge
+        run: rustup toolchain install # reads kits/uplc/judge/rust-toolchain.toml
+      - name: fmt, clippy, tests
+        working-directory: kits/uplc/judge
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --release
+          cargo build --locked --release
+      - name: fetch Haskell uplc 1.65.0.0 (sha256 pinned in the kit)
+        run: kits/uplc/judge/differential/fetch-uplc.sh "$RUNNER_TEMP/uplc"
+      - name: differential on the toy programs and the PV11 probes
+        run: kits/uplc/judge/differential/run-ci.sh "$RUNNER_TEMP/uplc/uplc-x86_64-linux-ghc96" kits/uplc/judge/target/release/uplc-judge

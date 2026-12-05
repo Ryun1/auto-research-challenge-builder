@@ -122,9 +122,10 @@ pub struct PatchArgs<'a> {
 
 /// `cb patch`: writes `challenges/<slug>/submissions/<id>.patch` from the work tree
 /// (default `<repo top>/work/<slug>`), never over an existing file. The written file is
-/// checked with `materialise`, and deleted again if that refuses it.
-/// The CLI calls [`write_patch_listed`]; this is the brief's interface, used by tests.
-#[allow(dead_code)]
+/// checked with `materialise` and the gate's rules 7 and 8 against the patches in
+/// `submissions/`, and deleted again if any refuses it.
+/// The CLI calls [`write_patch_listed`]; tests call this.
+#[cfg(test)]
 pub fn write_patch(root: &Path, slug: &str, a: &PatchArgs) -> Result<PathBuf, String> {
     write_patch_listed(root, slug, a).map(|(out, _)| out)
 }
@@ -230,7 +231,13 @@ pub fn write_patch_listed(
             .map_err(|e| format!("{}: {e}", out.display()))?;
     }
     let check = paths::scratch(&format!("patch-check-{slug}"));
-    let result = patch::materialise(&c.dir, &c.spec, text.as_bytes(), &check);
+    let result =
+        patch::materialise(&c.dir, &c.spec, text.as_bytes(), &check).and_then(
+            |p| match landed_rules(&c, slug, a.id, &p.header.builds_on, &check) {
+                errors if errors.is_empty() => Ok(p),
+                errors => Err(errors),
+            },
+        );
     let _ = std::fs::remove_dir_all(&check);
     let p = match result {
         Ok(p) => p,
@@ -256,6 +263,57 @@ pub fn write_patch_listed(
         })
         .collect();
     Ok((out, listed))
+}
+
+/// The gate's rules 7 and 8, run locally: `builds_on` is `baseline` or one of the
+/// `<id>.patch` files in the working tree's `submissions/` (other than `own`, the file being
+/// written), and the patched `tree` equals none of theirs. A file there that `materialise`
+/// refuses (a half-written patch, say) is skipped with a note on stderr, as the gate skips one.
+fn landed_rules(c: &Located, slug: &str, own: &str, builds_on: &str, tree: &Path) -> Vec<String> {
+    let subs = c.dir.join("submissions");
+    let mut landed: Vec<(String, PathBuf)> = std::fs::read_dir(&subs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name();
+            let id = name.to_str()?.strip_suffix(".patch")?;
+            let is_file = std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_file());
+            (patch::is_id(id) && id != own && is_file).then(|| (id.to_string(), e.path()))
+        })
+        .collect();
+    landed.sort();
+    let shown = format!(
+        "{}/{slug}/submissions/",
+        c.root.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let mut errors: Vec<String> =
+        crate::patchgate::builds_on_refusal(builds_on, landed.iter().map(|(id, _)| id), &shown)
+            .into_iter()
+            .collect();
+    let mine = match patch::tree_id(tree) {
+        Ok(t) => t,
+        Err(e) => return vec![e],
+    };
+    for (id, file) in &landed {
+        let other = paths::scratch(&format!("patch-landed-{slug}"));
+        let theirs = std::fs::read(file)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                patch::materialise(&c.dir, &c.spec, &bytes, &other).map_err(|e| e.join("; "))
+            })
+            .and_then(|_| patch::tree_id(&other));
+        let _ = std::fs::remove_dir_all(&other);
+        match theirs {
+            Ok(t) if t == mine => errors.push(crate::patchgate::duplicate_refusal(id)),
+            Ok(_) => {}
+            Err(e) => eprintln!(
+                "note: {shown}{id}.patch skipped (not compared): {}",
+                esc(&e)
+            ),
+        }
+    }
+    errors
 }
 
 #[cfg(test)]
@@ -326,6 +384,72 @@ mod tests {
             }
         )
         .is_err()); // no overwrite
+    }
+
+    #[test]
+    fn patch_runs_the_gates_builds_on_and_duplicate_tree_rules() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let w = work(&root, "toy", None, false).unwrap();
+        std::fs::write(w.join("answer"), "45\n").unwrap();
+        let e = write_patch(
+            &root,
+            "toy",
+            &PatchArgs {
+                id: "bob-copy",
+                summary: "s",
+                ..none()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("identical to landed submission \"alice-first\""),
+            "{e}"
+        );
+        assert!(!root.join("toy/submissions/bob-copy.patch").exists());
+        std::fs::write(w.join("answer"), "44\n").unwrap();
+        let e = write_patch(
+            &root,
+            "toy",
+            &PatchArgs {
+                id: "bob-x",
+                summary: "s",
+                builds_on: Some("nobody-x"),
+                ..none()
+            },
+        )
+        .unwrap_err();
+        assert!(e.contains("Builds-on"), "{e}");
+        assert!(write_patch(
+            &root,
+            "toy",
+            &PatchArgs {
+                id: "bob-y",
+                summary: "s",
+                builds_on: Some("alice-first"),
+                ..none()
+            }
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn patch_skips_files_in_submissions_it_cannot_read_as_patches() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let subs = root.join("toy/submissions");
+        std::fs::write(subs.join("bob-draft.patch"), "half written\n").unwrap();
+        std::fs::write(subs.join("alice-first.patch~"), "backup\n").unwrap();
+        std::fs::write(subs.join("Not-An-Id.patch"), "x\n").unwrap();
+        let w = work(&root, "toy", None, false).unwrap();
+        std::fs::write(w.join("answer"), "44\n").unwrap();
+        let a = PatchArgs {
+            id: "bob-ok",
+            summary: "s",
+            builds_on: Some("alice-first"),
+            ..none()
+        };
+        assert!(write_patch(&root, "toy", &a).is_ok());
     }
 
     #[test]

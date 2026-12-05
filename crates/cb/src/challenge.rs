@@ -158,7 +158,22 @@ impl Default for Inputs {
 }
 
 pub const FAMILIES: [&str; 4] = ["perf", "resource", "math", "proof"];
-pub const KITS: [&str; 1] = ["rust"];
+pub const KITS: [&str; 2] = ["rust", "uplc"];
+
+/// One file of a kit, compiled into `cb` by `build.rs`.
+pub struct KitFile {
+    /// Relative to the kit (and to the scaffolded challenge), `/`-separated.
+    pub path: &'static str,
+    pub bytes: &'static [u8],
+    pub executable: bool,
+}
+
+include!(concat!(env!("OUT_DIR"), "/kits.rs"));
+
+/// Every file of kits/<kit>/ as compiled into this binary, sorted by path; empty for an unknown kit.
+pub fn kit_files(kit: &str) -> &'static [KitFile] {
+    embedded_kit(kit)
+}
 
 impl Spec {
     pub fn parse(text: &str) -> Result<Spec, String> {
@@ -246,6 +261,18 @@ impl Spec {
         if let Some(kit) = &c.kit {
             if !KITS.contains(&kit.as_str()) {
                 return Err(format!("kit {kit:?}: one of {KITS:?}"));
+            }
+        }
+        // The UPLC kit judges a program file: patch mode only, nothing to build.
+        if c.kit.as_deref() == Some("uplc") {
+            if self.submissions.is_none() {
+                return Err("kit uplc needs [submissions] (patch mode): a submission is a patch to baseline/program.flat.hex".into());
+            }
+            if c.family != "resource" {
+                return Err("kit uplc is for the resource family".into());
+            }
+            if self.commands.build.is_some() {
+                return Err("kit uplc has no build step: a submission is data".into());
             }
         }
         if c.runner.trim().is_empty() || c.runner.ends_with("-latest") {
@@ -504,48 +531,127 @@ fn submitting(slug: &str) -> String {
 
 const TODO_SCRIPT: &str = "#!/usr/bin/env bash\n# TODO: implement. Fails closed until then.\nset -euo pipefail\necho '{\"ok\": false, \"detail\": \"not implemented\"}'\nexit 1\n";
 
-/// Kit templates, e.g. kits/rust. Resolved at build time: `cb` runs from this repo.
-const KITS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../kits");
-
-/// Recursive copy, skipping build output. Keeps the executable bit.
-fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let (from, to) = (entry.path(), dst.join(entry.file_name()));
-        if entry.file_name() == "target" {
-            continue;
-        }
-        if entry.file_type()?.is_dir() {
-            copy_tree(&from, &to)?;
-        } else {
-            std::fs::copy(&from, &to)?; // copies permissions
-        }
-    }
-    Ok(())
-}
-
 /// Creates `<root>/<slug>/`. Refuses to touch an existing directory.
+///
+/// With a kit, writes the kit's embedded files (`kit_files`), `@SLUG@` replaced by the
+/// slug in every UTF-8 file; the kit's `challenge.toml`, if it ships one, is the spec.
+/// The generic threat model, submitting guide and context are written where the kit
+/// ships none, and `KIT_VERSION` records which `cb` scaffolded it.
 pub fn scaffold(
     root: &Path,
     slug: &str,
     family: &str,
     kit: Option<&str>,
 ) -> Result<std::path::PathBuf, String> {
+    // The slug is checked here, before it is substituted into any file.
     if !is_slug(slug) {
         return Err(format!("slug {slug:?}: use lowercase a-z, 0-9 and -"));
     }
-    let spec = spec_toml(slug, family, kit);
-    Spec::parse(&spec).map_err(|e| format!("internal: generated spec invalid: {e}"))?;
+    let files: Vec<(&str, std::borrow::Cow<[u8]>, bool)> = match kit {
+        None => Vec::new(),
+        Some(kit) => {
+            let files = kit_files(kit);
+            if files.is_empty() {
+                return Err(format!("kit {kit:?}: one of {KITS:?}"));
+            }
+            files
+                .iter()
+                .map(|f| {
+                    if !paths::is_canonical(f.path) {
+                        return Err(format!("internal: kit {kit}: bad path {:?}", f.path));
+                    }
+                    let bytes = match std::str::from_utf8(f.bytes) {
+                        Ok(text) if text.contains("@SLUG@") => {
+                            std::borrow::Cow::Owned(text.replace("@SLUG@", slug).into_bytes())
+                        }
+                        _ => std::borrow::Cow::Borrowed(f.bytes),
+                    };
+                    Ok((f.path, bytes, f.executable))
+                })
+                .collect::<Result<_, String>>()?
+        }
+    };
+    let spec = match files.iter().find(|(p, _, _)| *p == "challenge.toml") {
+        Some((_, bytes, _)) => {
+            let kit = kit.unwrap_or_default();
+            let parsed = std::str::from_utf8(bytes)
+                .map_err(|e| e.to_string())
+                .and_then(Spec::parse)
+                .map_err(|e| format!("internal: kit {kit}: challenge.toml invalid: {e}"))?;
+            if parsed.challenge.slug != slug {
+                return Err(format!(
+                    "internal: kit {kit}: challenge.toml needs slug = \"@SLUG@\""
+                ));
+            }
+            if parsed.challenge.family != family {
+                return Err(format!(
+                    "kit {kit} is for the {} family",
+                    parsed.challenge.family
+                ));
+            }
+            None
+        }
+        None => {
+            let spec = spec_toml(slug, family, kit);
+            Spec::parse(&spec).map_err(|e| format!("internal: generated spec invalid: {e}"))?;
+            Some(spec)
+        }
+    };
+    write_scaffold(root, slug, family, kit, &files, spec.as_deref())
+}
+
+/// A kit's (or the generic) files as `scaffold` writes them.
+type ScaffoldFiles<'a> = [(&'a str, std::borrow::Cow<'a, [u8]>, bool)];
+
+/// Creates `root/slug` and writes the scaffold into it. If any write fails, the directory
+/// this call created is removed, so a retry does not meet a half-written challenge.
+fn write_scaffold(
+    root: &Path,
+    slug: &str,
+    family: &str,
+    kit: Option<&str>,
+    files: &ScaffoldFiles,
+    spec: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let dir = root.join(slug);
-    if dir.exists() {
-        return Err(format!("{} already exists", dir.display()));
+    // create_dir, not create_dir_all: it fails if anything (even a symlink) is there.
+    match std::fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(format!("{} already exists", dir.display()))
+        }
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
     }
-    let write = |rel: &str, body: &str, exec: bool| -> Result<(), String> {
+    match fill_scaffold(&dir, slug, family, kit, files, spec) {
+        Ok(()) => Ok(dir),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err(e)
+        }
+    }
+}
+
+fn fill_scaffold(
+    dir: &Path,
+    slug: &str,
+    family: &str,
+    kit: Option<&str>,
+    files: &ScaffoldFiles,
+    spec: Option<&str>,
+) -> Result<(), String> {
+    let shipped = |rel: &str| files.iter().any(|(p, _, _)| *p == rel);
+    let write = |rel: &str, body: &[u8], exec: bool| -> Result<(), String> {
+        use std::io::Write;
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap())
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        std::fs::write(&path, body).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(body))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         if exec {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
@@ -553,35 +659,46 @@ pub fn scaffold(
         }
         Ok(())
     };
-    if let Some(kit) = kit {
-        let src = Path::new(KITS_DIR).join(kit);
-        copy_tree(&src, &dir).map_err(|e| format!("copying kit {}: {e}", src.display()))?;
+    for (rel, bytes, exec) in files {
+        write(rel, bytes, *exec)?;
     }
-    write("challenge.toml", &spec, false)?;
-    write("THREAT_MODEL.md", THREAT_MODEL, false)?;
-    write("SUBMITTING.md", &submitting(slug), false)?;
-    write(crate::context::FILE, crate::context::STUB, false)?;
+    if let Some(spec) = spec {
+        write("challenge.toml", spec.as_bytes(), false)?;
+    }
+    for (rel, body) in [
+        ("THREAT_MODEL.md", THREAT_MODEL.to_string()),
+        ("SUBMITTING.md", submitting(slug)),
+        (crate::context::FILE, crate::context::STUB.to_string()),
+    ] {
+        if !shipped(rel) {
+            write(rel, body.as_bytes(), false)?;
+        }
+    }
+    if let Some(kit) = kit {
+        let version = format!("{kit} kit from cb {}\n", env!("CARGO_PKG_VERSION"));
+        write("KIT_VERSION", version.as_bytes(), false)?;
+    }
     if kit.is_some() {
-        return Ok(dir); // the kit ships setup, build, verifier, bench, baseline, broken
+        return Ok(()); // the kit ships setup, build, verifier, bench, baseline, broken
     }
     write(
         "setup.sh",
-        "#!/usr/bin/env bash\nset -euo pipefail\n# Install toolchains. Idempotent.\n",
+        b"#!/usr/bin/env bash\nset -euo pipefail\n# Install toolchains. Idempotent.\n",
         true,
     )?;
     if family != "math" {
-        write("build.sh", TODO_SCRIPT, true)?;
+        write("build.sh", TODO_SCRIPT.as_bytes(), true)?;
     }
-    write("verifier/run", TODO_SCRIPT, true)?;
-    write("bench/run", TODO_SCRIPT, true)?;
+    write("verifier/run", TODO_SCRIPT.as_bytes(), true)?;
+    write("bench/run", TODO_SCRIPT.as_bytes(), true)?;
     write(
         "baseline/README.md",
-        "Reference solution. Must pass the verifier (preflight checks).\n",
+        b"Reference solution. Must pass the verifier (preflight checks).\n",
         false,
     )?;
     write(
         "candidate/README.md",
-        "The editable surface. Starts as a copy of the baseline.\n",
+        b"The editable surface. Starts as a copy of the baseline.\n",
         false,
     )?;
     for (name, what) in [
@@ -598,9 +715,13 @@ pub fn scaffold(
         let body = format!(
             "Put the files that turn the baseline into {what} here: preflight copies them\nover baseline/. The result must build and then FAIL the verifier.\n"
         );
-        write(&format!("preflight/broken/{name}/README.md"), &body, false)?;
+        write(
+            &format!("preflight/broken/{name}/README.md"),
+            body.as_bytes(),
+            false,
+        )?;
     }
-    Ok(dir)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -649,6 +770,24 @@ mod tests {
             Spec::load(&kit).unwrap().challenge.kit.as_deref(),
             Some("rust")
         );
+    }
+
+    /// A write that fails part-way leaves no half-written challenge behind.
+    #[test]
+    fn a_failed_scaffold_removes_its_directory() {
+        let root = tmp("half");
+        let twice: Vec<(&str, std::borrow::Cow<[u8]>, bool)> = vec![
+            ("challenge.toml", b"x".as_slice().into(), false),
+            ("README.md", b"a".as_slice().into(), false),
+            ("README.md", b"b".as_slice().into(), false),
+        ];
+        let e = write_scaffold(&root, "half", "perf", Some("rust"), &twice, None).unwrap_err();
+        assert!(e.contains("README.md"), "{e}");
+        assert!(!root.join("half").exists());
+        // A directory that was already there is not this call's to remove.
+        std::fs::create_dir_all(root.join("kept/inside")).unwrap();
+        assert!(write_scaffold(&root, "kept", "perf", None, &[], None).is_err());
+        assert!(root.join("kept/inside").exists());
     }
 
     #[test]
@@ -757,6 +896,176 @@ min_improvement_bips = 100
         assert!(Spec::parse(&neither)
             .unwrap_err()
             .contains("[paths] or [submissions]"));
+    }
+
+    #[test]
+    fn kit_uplc_needs_patch_mode_the_resource_family_and_no_build() {
+        let uplc = PATCH_SPEC.replace("runner = ", "kit = \"uplc\"\nrunner = ");
+        assert!(Spec::parse(&uplc).is_ok());
+        let inplace = "[challenge]\nslug = \"toy\"\nfamily = \"resource\"\ndirection = \"maximise\"\nstatus = \"open\"\nkit = \"uplc\"\nrunner = \"ubuntu-24.04\"\n[paths]\neditable = [\"candidate/\"]\nmax_bytes = 9\n[commands]\nsetup = \"s\"\nverify = \"v\"\nscore = \"b\"\n[objective]\nexpr = \"fee_ratio\"\nmin_improvement_bips = 100\n";
+        let e = Spec::parse(inplace).unwrap_err();
+        assert_eq!(e, "kit uplc needs [submissions] (patch mode): a submission is a patch to baseline/program.flat.hex");
+        let e =
+            Spec::parse(&uplc.replace("family = \"resource\"", "family = \"math\"")).unwrap_err();
+        assert_eq!(e, "kit uplc is for the resource family");
+        let e =
+            Spec::parse(&uplc.replace("[commands]", "[commands]\nbuild = \"./b\"")).unwrap_err();
+        assert_eq!(e, "kit uplc has no build step: a submission is data");
+    }
+
+    #[test]
+    fn kit_files_are_embedded() {
+        let f = kit_files("uplc");
+        let get = |p: &str| {
+            f.iter()
+                .find(|k| k.path == p)
+                .unwrap_or_else(|| panic!("{p} missing"))
+        };
+        assert_eq!(
+            get("baseline/program.flat.hex").bytes,
+            b"01010022337006eb4008cdc01bad00148001\n"
+        );
+        assert!(
+            get("setup.sh").executable
+                && get("verifier/run").executable
+                && !get("challenge.toml").executable
+        );
+        assert!(f.iter().any(|k| k.path == "judge/Cargo.lock"));
+        assert!(f.iter().all(|k| !k.path.contains("/target/")
+            && !k.path.starts_with("target/")
+            && !k.path.starts_with("judge/bin/")
+            && !k.path.ends_with(".DS_Store")));
+        assert!(kit_files("rust")
+            .iter()
+            .any(|k| k.path == "harness/src/iface.rs"));
+        assert!(kit_files("nope").is_empty());
+        // Every kit cb accepts is embedded, and nothing else; each list is sorted and relative.
+        assert_eq!(EMBEDDED_KITS, KITS);
+        for kit in KITS {
+            let f = kit_files(kit);
+            assert!(!f.is_empty(), "{kit}");
+            assert!(f.windows(2).all(|w| w[0].path < w[1].path), "{kit}: sorted");
+            assert!(f.iter().all(|k| paths::is_canonical(k.path)), "{kit}");
+        }
+    }
+
+    /// Every file under `dir`, relative, sorted.
+    fn walk(dir: &Path) -> Vec<String> {
+        fn go(base: &Path, dir: &Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    go(base, &p, out);
+                } else {
+                    out.push(p.strip_prefix(base).unwrap().to_str().unwrap().to_string());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        go(dir, dir, &mut out);
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn scaffold_uplc() {
+        let root = tmp("uplc");
+        let dir = scaffold(&root, "toy-uplc", "resource", Some("uplc")).unwrap();
+        let s = Spec::load(&dir).unwrap();
+        assert!(s.patch_mode().is_some());
+        assert_eq!(
+            (
+                s.challenge.kit.as_deref(),
+                s.objective.expr.as_str(),
+                s.challenge.direction.as_str()
+            ),
+            (Some("uplc"), "fee_ratio", "maximise")
+        );
+        assert!(
+            std::fs::read_to_string(dir.join("preflight/broken/off-by-one.patch"))
+                .unwrap()
+                .starts_with("Challenge: toy-uplc\n")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("KIT_VERSION")).unwrap(),
+            format!("uplc kit from cb {}\n", env!("CARGO_PKG_VERSION"))
+        );
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(dir.join("setup.sh"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o111,
+            0o111
+        );
+        for rel in walk(&dir) {
+            let bytes = std::fs::read(dir.join(&rel)).unwrap();
+            assert!(
+                !bytes.windows(6).any(|w| w == b"@SLUG@"),
+                "{rel} still has @SLUG@"
+            );
+        }
+        let e = scaffold(&root, "toy-math", "math", Some("uplc")).unwrap_err();
+        assert_eq!(e, "kit uplc is for the resource family");
+        assert!(!root.join("toy-math").exists());
+    }
+
+    /// A scaffold is the embedded files (slug substituted, executable bits from the
+    /// embedded flag), the generic files the kit does not ship, and KIT_VERSION: nothing else.
+    #[test]
+    fn scaffold_writes_exactly_the_embedded_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp("embedded");
+        for (kit, family) in [("uplc", "resource"), ("rust", "perf")] {
+            let slug = format!("emb-{kit}");
+            let dir = scaffold(&root, &slug, family, Some(kit)).unwrap();
+            let mut expected: Vec<String> = Vec::new();
+            for f in kit_files(kit) {
+                let got = std::fs::read(dir.join(f.path)).unwrap();
+                let want = match std::str::from_utf8(f.bytes) {
+                    Ok(t) => t.replace("@SLUG@", &slug).into_bytes(),
+                    Err(_) => f.bytes.to_vec(),
+                };
+                assert!(got == want, "{kit}: {} differs", f.path);
+                let mode = std::fs::metadata(dir.join(f.path))
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o111 != 0, f.executable, "{kit}: {}", f.path);
+                expected.push(f.path.to_string());
+            }
+            let shipped = |p: &str| kit_files(kit).iter().any(|f| f.path == p);
+            let generic = [
+                ("challenge.toml", spec_toml(&slug, family, Some(kit))),
+                ("THREAT_MODEL.md", THREAT_MODEL.to_string()),
+                ("SUBMITTING.md", submitting(&slug)),
+                (crate::context::FILE, crate::context::STUB.to_string()),
+            ];
+            for (rel, body) in generic {
+                if !shipped(rel) {
+                    assert_eq!(
+                        std::fs::read_to_string(dir.join(rel)).unwrap(),
+                        body,
+                        "{kit}: {rel}"
+                    );
+                    expected.push(rel.to_string());
+                }
+            }
+            expected.push("KIT_VERSION".into());
+            expected.sort();
+            assert_eq!(walk(&dir), expected, "{kit}");
+            Spec::load(&dir).unwrap();
+        }
+        // The rust kit ships none of the generic files: it scaffolds as before.
+        for rel in [
+            "challenge.toml",
+            "THREAT_MODEL.md",
+            "SUBMITTING.md",
+            "context.toml",
+        ] {
+            assert!(!kit_files("rust").iter().any(|f| f.path == rel), "{rel}");
+        }
     }
 
     /// The patch gate runs no source policy, so patch mode refuses the sections that need one.

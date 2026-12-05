@@ -47,6 +47,7 @@ enum ChallengeType {
 #[derive(Clone, Copy, ValueEnum)]
 enum Kit {
     Rust,
+    Uplc,
 }
 
 #[derive(Subcommand)]
@@ -60,6 +61,9 @@ enum Command {
         /// Required for simple challenges
         #[arg(long)]
         family: Option<Family>,
+        /// Start from a kit instead of TODO stubs: rust (--family perf; a Rust
+        /// crate scored by instruction count) or uplc (--family resource; a UPLC
+        /// program scored by its Plutus fee). The kit's README says what to replace
         #[arg(long)]
         kit: Option<Kit>,
         #[arg(long, default_value = "challenges")]
@@ -681,6 +685,7 @@ fn record_research(
 }
 
 /// The patch-mode flags of `cb record`.
+#[derive(Default)]
 struct PatchFlags<'a> {
     gate: Option<&'a Path>,
     id: Option<&'a str>,
@@ -713,7 +718,7 @@ fn patch_attempt(
     match (stage, f.gate, f.id) {
         ("baseline", None, None) if f.pr.is_none() && f.by_id.is_none() => Ok(PatchAttempt {
             id: None,
-            by: f.by.unwrap_or("baseline").into(),
+            by: f.by.ok_or("--by is required")?.into(),
             model: None,
             meta: None,
         }),
@@ -1362,6 +1367,22 @@ mod tests {
             let e = patch_attempt(&root, "toy", "baseline", &f).unwrap_err();
             assert!(e.contains("--pr") && e.contains("--by-id"), "{e}");
         }
+    }
+
+    #[test]
+    fn a_baseline_record_needs_by() {
+        let (_dir, root) = with_baseline();
+        let e = patch_attempt(
+            &root,
+            "toy",
+            "baseline",
+            &PatchFlags {
+                by: None,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(e.contains("--by"), "{e}");
     }
 
     #[test]
