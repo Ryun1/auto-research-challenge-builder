@@ -370,3 +370,16 @@ fn patch_flow_from_work_to_record() {
     let err = f.refused(&["site", "--out", &f.p("internal")]);
     assert!(err.contains("candidates"), "{err}");
 }
+
+#[test]
+fn version_flag_prints_the_crate_version() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_cb"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        concat!("cb ", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.0");
+}
