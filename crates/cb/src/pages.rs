@@ -25,6 +25,8 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 mod config;
+#[cfg(test)]
+pub(crate) mod fixture;
 
 pub const SITE_SCHEMA_VERSION: u32 = 1;
 const STYLE: &str = include_str!("../assets/site/style.css");
