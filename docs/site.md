@@ -253,9 +253,10 @@ What each key does:
 
 `theme = "aero"` (cb 0.6.0) gives the site a Windows 7 Aero look. Every page's
 URL and data are the same as under `plain`, and every page but the hub has the
-same content. The hub shows only the Welcome window, the record gadget and the
-Challenges window: no five-step strip, no activity table, no "New here?" and
-no hero art or terminal. The activity stays on People. A plain site's pages and
+same content. The hub shows only the Welcome window, the record gadget (only
+when an open challenge has a cost in ada) and the Challenges window: no
+five-step strip, no activity table, no "New here?" and no hero art or terminal.
+The Aero site has no activity feed: no page shows it. A plain site's pages and
 style sheets are unchanged; the shared
 scripts (`lib.js`, `enhance.js`) gain the window code, which does nothing
 without Aero windows. The site writes two more files, `assets/aero.css` (at most

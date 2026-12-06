@@ -495,7 +495,8 @@ fn open_of(challenges: &[Value]) -> Vec<&Value> {
 
 /// The Aero hub's `<main>`: the Welcome window (the headline, the intro and both buttons),
 /// the record gadget (when an open challenge has a cost in ada), and the Challenges window
-/// around the challenges table. No strip, activity or "New here?" (People has the activity).
+/// around the challenges table. No strip, activity or "New here?": the Aero site has no
+/// activity feed.
 fn hub_aero(data: &Value, cfg: &SiteConfig) -> Html {
     let challenges: &[Value] = data["challenges"].as_array().map_or(&[], Vec::as_slice);
     let upcoming: &[Value] = data["upcoming"].as_array().map_or(&[], Vec::as_slice);
