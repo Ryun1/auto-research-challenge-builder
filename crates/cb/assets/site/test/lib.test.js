@@ -76,3 +76,38 @@ test("a pull request links only into the page's own repository", () => {
     assert.equal(CB.prUrl(1, r), null, String(r));
   }
 });
+test("winNext gives a window's whole class after an action", () => {
+  assert.equal(CB.winNext("win", "min"), "win min");
+  assert.equal(CB.winNext("win", "close"), "win min");
+  assert.equal(CB.winNext("win", "max"), "win max");
+  assert.equal(CB.winNext("win max", "max"), "win");
+  assert.equal(CB.winNext("win max", "min"), "win min");
+  assert.equal(CB.winNext("win min", "restore"), "win");
+  assert.equal(CB.winNext("win max", "unmax"), "win");
+  // Esc un-maximises: a minimised or plain window stays as it is
+  assert.equal(CB.winNext("win min", "unmax"), "win min");
+  assert.equal(CB.winNext("win", "unmax"), "win");
+  for (const c of ["win", "win min", "win max"]) {
+    for (const a of ["", "front", "Min", "toString", null, undefined, 1]) assert.equal(CB.winNext(c, a), c, c + " " + a);
+  }
+  // a class it does not know reads as a plain window's
+  for (const c of ["", "win front", "x", null, 3]) assert.equal(CB.winNext(c, "unmax"), "win", String(c));
+});
+
+test("winClamp keeps a drag offset whole and in bounds, always admitting 0 (home)", () => {
+  assert.equal(CB.winClamp(12.6, -50, 300), 13);
+  assert.equal(CB.winClamp(-80, -50, 300), -50);
+  assert.equal(CB.winClamp(400, -50, 300), 300);
+  // bounds that leave out 0 widen to take it in: a window at home never moves
+  assert.equal(CB.winClamp(0, 40, 300), 0);
+  assert.equal(CB.winClamp(-9, 40, 300), 0);
+  assert.equal(CB.winClamp(90, 40, 300), 90);
+  assert.equal(CB.winClamp(0, -300, -40), 0);
+  assert.equal(CB.winClamp(9, -300, -40), 0);
+  assert.equal(CB.winClamp(-90, -300, -40), -90);
+  assert.equal(CB.winClamp(5, 40, 10), 5);
+  assert.equal(CB.winClamp(50, 40, 10), 10);
+  for (const v of [NaN, undefined, "x", {}]) assert.equal(CB.winClamp(v, -5, 5), 0, String(v));
+  assert.equal(CB.winClamp(1, NaN, 5), 0);
+  assert.ok(Object.is(CB.winClamp(-0.2, -5, 5), 0));
+});

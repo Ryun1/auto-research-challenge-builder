@@ -186,6 +186,7 @@ Lengths are counted in characters.
 | `headline` | Not blank; at most 120 characters; no control, bidi or zero-width character. | the hub's default headline |
 | `wordmark` | Not blank; at most 4 lines of at most 60 columns, of printable ASCII, `·` (U+00B7), `×` (U+00D7), arrows (U+2190–U+21FF), box drawing (U+2500–U+257F), blocks (U+2580–U+259F) and geometric shapes (U+25A0–U+25FF, such as `●`). | the site title, as plain text |
 | `join` | A relative path `scripts/<name>.sh`, the name of `a-z 0-9 _ -`. | none: the setup lines and `cb work` |
+| `theme` | `"plain"` or `"aero"`. Under `aero` the accents are also held to 4.5:1 on the aero backgrounds (see "Aero theme"). | `plain` |
 | `[[upcoming]]` | At most 8 entries. | none |
 | `[[upcoming]]` `slug` | Required: lower-case letters, digits and `-`, 3 to 63 characters, starting with a letter or digit. | |
 | `[[upcoming]]` `title` | Required; not blank; at most 120 characters. | |
@@ -234,6 +235,8 @@ What each key does:
   place of the site title (in the header from cb 0.5.0). It is shown as text,
   hidden from screen readers; the header's link keeps the site title as its
   `aria-label`.
+- `theme`: the look of the site, `"plain"` or `"aero"`; anything else is
+  refused, naming both.
 - `join`: the repository's join script. With it, a patch-mode challenge's
   generated agent prompt and "By hand" commands run `<join> <slug>`, then
   `source .cb/env` (the script runs as a child process, so the pinned `cb` it
@@ -245,6 +248,71 @@ What each key does:
   has one; and the menu's greyed items. An entry whose slug
   is already a listed challenge is dropped, with
   `site.toml: upcoming <slug> is already listed` on stderr.
+
+### Aero theme
+
+`theme = "aero"` (cb 0.6.0) gives the site a Windows 7 Aero look. Every page's
+URL and data are the same as under `plain`, and every page but the hub has the
+same content. The hub shows only the Welcome window, the record gadget (only
+when an open challenge has a cost in ada) and the Challenges window: no
+five-step strip, no activity table, no "New here?" and no hero art or terminal.
+The Aero site has no activity feed: no page shows it. A plain site's pages and
+style sheets are unchanged; the shared
+scripts (`lib.js`, `enhance.js`) gain the window code, which does nothing
+without Aero windows. The site writes two more files, `assets/aero.css` (at most
+20,480 bytes) and the wallpaper `assets/aero-wall.svg`, and links the sheet
+after `accent.css`.
+
+- **The hub is a desktop.** A glass taskbar runs along the top. On it sit the
+  orb and the site title, the Challenges menu and the theme button. Below it
+  are two windows, Welcome and Challenges, and a glass gadget for the best
+  result so far (its cost per check in ₳, how much cheaper that is than the
+  start, and the holder's crown). Each window has minimise,
+  maximise and close buttons, added by the script. A minimised or closed
+  window becomes a button on the taskbar, and clicking it restores the window.
+  A double-click on a title bar maximises the window or puts it back, and Esc
+  puts a maximised window back. A window can be resized by its corner, and on
+  a wide screen (720 px and up) dragged by its title bar; it stays on screen,
+  below the taskbar. A window that was never dragged never moves. A window
+  wholly under another can be reached by keyboard (Tab raises it), or by
+  reloading the page.
+- **Inner pages are calm cards.** Challenge, submission, research and the
+  other pages keep their layout, set as white cards on a pale sky. They have
+  no windows and no controls.
+- **The orb is the brand.** The taskbar carries the orb with the site title.
+  The footer carries the block wordmark.
+- **Without script** the hub still shows both windows and the gadget in order,
+  with no buttons and nothing hidden. The buttons, the taskbar restore buttons
+  and dragging all need script.
+- **On a phone** (under 720 px) the windows stack in one column and stay put:
+  no title-bar buttons, no dragging and no resizing.
+- **Printed**, a page is plain: the controls are hidden, the footer loses its
+  glass, and the cards print without the sky.
+- **Motion and colour scheme.** Nothing animates under Aero.
+  `prefers-color-scheme: dark`, or the theme button, switches to the dark
+  palette.
+- **Accent contrast.** Because the aero backgrounds differ from the plain
+  ones, `accent` must also reach at least 4.5:1 on the aero light paper
+  `#EEF4FA` and light surface `#FFFFFF`, and `accent_dark` on the aero dark
+  paper `#08121F` and dark surface `#0E1D33`, in addition to the plain
+  backgrounds above. A colour that passes the plain backgrounds can still be
+  refused, with a message naming the aero background.
+
+To preview it on the test fixture:
+
+```sh
+cargo test -p cb write_aero_fixture_site -- --ignored --nocapture
+```
+
+This writes the site to `target/site-aero`, or to `$CB_SITE_OUT` (a relative
+`CB_SITE_OUT` resolves under `crates/cb/`, where the test runs). The plain
+fixture is `write_fixture_site`, which writes `target/site-fixture`. Serve it
+over HTTP, as under [Previewing](#previewing), then open
+`http://127.0.0.1:8000/`:
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1 -d target/site-aero
+```
 
 ### Two examples
 
@@ -1220,9 +1288,15 @@ then a missing `node` fails it. CI sets `CB_REQUIRE_NODE=1` on its `cargo test`
 step.
 
 The script scan (`pages::script_check`) and the byte budgets run with
-`cargo test` too. The budgets: `style.css` at most 32 KiB, `lib.js` and
-`enhance.js` together at most 16 KiB, `research.js` at most 34 KiB, the font at
-most 60 KiB and `accent.css` at most 256 bytes.
+`cargo test` too. The budgets:
+
+- `style.css`: at most 36 KiB;
+- `lib.js` and `enhance.js` together: at most 19 KiB;
+- `research.js`: at most 34 KiB;
+- the font: at most 60 KiB;
+- `accent.css`: at most 256 bytes;
+- `aero.css`: at most 20 KiB (20,480 bytes);
+- `aero-wall.svg`: at most 6 KiB.
 
 ## Known limits and what is not verified
 

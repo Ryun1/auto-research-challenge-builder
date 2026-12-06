@@ -636,6 +636,21 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+/// The fixture site under `theme = "aero"`, with accents that pass on its backgrounds.
+pub(crate) fn fixture_site_toml_aero() -> String {
+    FIXTURE_SITE_TOML
+        .replace("[site]\n", "[site]\ntheme = \"aero\"\n")
+        .replace("#5b3fd1", "#1d5fd6")
+        .replace("#b4a6ff", "#7fb0ff")
+}
+
+/// `pq_repo` under the Aero theme.
+pub(crate) fn aero_repo() -> PathBuf {
+    let dir = pq_repo();
+    write(&dir.join(super::config::FILE), &fixture_site_toml_aero());
+    dir
+}
+
 /// A scratch repo: site.toml, challenges/aiken-lms (open, patch mode, results, landed patches, docs). No git.
 pub(crate) fn pq_repo() -> PathBuf {
     let dir = crate::paths::scratch("pq-repo");
@@ -1051,5 +1066,26 @@ mod tests {
         )
         .unwrap();
         println!("fixture site: {}", out.join("index.html").display());
+    }
+
+    /// `write_fixture_site` under `theme = "aero"`, into `$CB_SITE_OUT` (default
+    /// `<workspace>/target/site-aero`).
+    #[test]
+    #[ignore]
+    fn write_aero_fixture_site() {
+        let out = std::env::var_os("CB_SITE_OUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/site-aero")
+            });
+        let root = aero_repo().join("challenges");
+        crate::feed::build(
+            &root,
+            &out,
+            "https://ryun1.github.io/cardano-pq-challenges",
+            "2026-12-05T00:00:00Z",
+        )
+        .unwrap();
+        println!("aero fixture site: {}", out.join("index.html").display());
     }
 }

@@ -5,11 +5,11 @@
 //! The scan is a tripwire for edits, not a proof. What stops injected or hidden code at run
 //! time is the Content-Security-Policy every page carries (`html::CSP`): only the site's own
 //! script files run, nothing is evaluated from a string, no inline script, style or handler
-//! applies, and nothing is loaded from or sent to another origin. The policy does NOT stop
-//! navigation: a script that runs can still send the visitor elsewhere (`location`, a link it
-//! clicks), and it does not limit what a script does to the page it is on (rewrite it,
-//! `alert`, set `window.name`). Those are what this scan, the scripts' own run-time checks
-//! and review are for.
+//! in the markup applies (a script's own CSSOM edits do: see `WIN_MOVE`), and nothing is
+//! loaded from or sent to another origin. The policy does NOT stop navigation: a script that
+//! runs can still send the visitor elsewhere (`location`, a link it clicks), and it does not
+//! limit what a script does to the page it is on (rewrite it, `alert`, set `window.name`).
+//! Those are what this scan, the scripts' own run-time checks and review are for.
 //!
 //! The principle is allow-by-construction.
 //! - **Globals are an allow-list.** Every identifier that is not a keyword, a member (after a
@@ -31,7 +31,9 @@
 //!   texts a row pins, each the number of times it says: this is also how the few navigation
 //!   and storage calls a script needs are allowed (`location.replace(legacy)` right after
 //!   `CB.legacyTarget`, `localStorage` under one key, `document.execCommand("copy")`,
-//!   `removeAttribute` of one named attribute).
+//!   `removeAttribute` of one named attribute). The one inline style is pinned the same way:
+//!   `style` and `setProperty` appear only in enhance.js's `WIN_MOVE`, which sets a dragged
+//!   hub window's `--wx`/`--wy` to whole pixels (the CSP does not cover the CSSOM).
 //! - **Every `/` in code is on a pinned line.** Outside strings and comments a `/` may appear
 //!   only on a line whose whole text (leading whitespace trimmed) is one of the row's
 //!   [`Expect::lines`], each the number of times it says: every regular expression and
@@ -189,11 +191,11 @@ pub(crate) const FORBIDDEN: &[(&str, &str)] = &[
         "an attribute node's value can be set outside attr()",
     ),
     (
-        "style",
+        "cssText",
         "an inline style (the stylesheet is the only style)",
     ),
     (
-        "cssText",
+        "attributeStyleMap",
         "an inline style (the stylesheet is the only style)",
     ),
     ("classList", "a class outside el()"),
@@ -280,6 +282,8 @@ const PIN_WORDS: &[&str] = &[
     "localStorage",
     "sessionStorage",
     "removeAttribute",
+    "style",
+    "setProperty",
 ];
 
 /// Element names a script's `TAGS` table may list.
@@ -681,6 +685,11 @@ const COPY_FALLBACK: &str = "document.execCommand(\"copy\")";
 const THEME_SYSTEM: &str = "html.removeAttribute(\"data-theme\")";
 /// A click outside or Escape closes the header's menu: only its `open` goes.
 const MENU_CLOSE: &str = "m.removeAttribute(\"open\")";
+/// The one inline style: a hub window dragged by its title bar takes its offset as two
+/// custom properties (`--wx`, `--wy`, read only by aero.css's `translate`), each a whole
+/// number of pixels from `CB.winClamp`.
+const WIN_MOVE: &str = "w.style.setProperty(\"--wx\", (wx = CB.winClamp(x, lx, hx)) + \"px\"); \
+                        w.style.setProperty(\"--wy\", (wy = CB.winClamp(y, ly, hy)) + \"px\");";
 
 pub(crate) const ENHANCE_JS: Expect = Expect {
     name: "enhance.js",
@@ -694,6 +703,8 @@ pub(crate) const ENHANCE_JS: Expect = Expect {
                 "safeGithubUrl",
                 "prUrl",
                 "prsFor",
+                "winNext",
+                "winClamp",
             ],
         ),
         (
@@ -712,6 +723,7 @@ pub(crate) const ENHANCE_JS: Expect = Expect {
             ],
         ),
         ("window", &["addEventListener", "getSelection"]),
+        ("matchMedia", &[""]),
         ("location", &["hash", "replace"]),
         ("localStorage", &["getItem", "setItem"]),
         ("navigator", &["clipboard", "clipboard.writeText"]),
@@ -732,6 +744,8 @@ pub(crate) const ENHANCE_JS: Expect = Expect {
         ("execCommand", COPY_FALLBACK, Some(1)),
         ("removeAttribute", THEME_SYSTEM, Some(1)),
         ("removeAttribute", MENU_CLOSE, Some(1)),
+        ("style", WIN_MOVE, Some(1)),
+        ("setProperty", WIN_MOVE, Some(1)),
     ],
     guards: HELPER_GUARDS,
     lines: &[
@@ -820,6 +834,12 @@ struct Lexed {
 
 fn is_ident(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+/// Whether a pinned text found at `at` starts there: not inside a longer name (`nw.style` for
+/// `w.style`) nor as a member of something else (`o.w.style`).
+fn pin_starts_at(plain: &str, at: usize) -> bool {
+    at == 0 || !matches!(plain.as_bytes()[at - 1], c if is_ident(c) || c == b'.')
 }
 
 /// Lexes `src` line by line under the assumptions in the module doc. A line whose text
@@ -1372,7 +1392,9 @@ pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
                 .any(|(_, pin, _)| {
                     pin.match_indices(word).any(|(i, _)| {
                         let k = i + word.len();
-                        plain[..b].ends_with(&pin[..k]) && plain[b..].starts_with(&pin[k..])
+                        plain[..b].ends_with(&pin[..k])
+                            && plain[b..].starts_with(&pin[k..])
+                            && pin_starts_at(&plain, b - k)
                     })
                 });
             let is_definition =
@@ -1422,7 +1444,10 @@ pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
         }
     }
     for (word, pin, n) in x.pins {
-        let found = plain.matches(pin).count();
+        let found = plain
+            .match_indices(pin)
+            .filter(|(i, _)| pin_starts_at(&plain, *i))
+            .count();
         if let Some(n) = n {
             if found != *n {
                 bad(
@@ -1638,8 +1663,8 @@ mod tests {
             ("a[\"inner\" + \"HTML\"] = s;", R_BRACKET),
             ("a.onclick = f;", R_MEMBER),
             ("a.onmouseover=f;", R_MEMBER),
-            ("a.style.color = s;", R_WORD),
-            ("a.style = s;", R_WORD),
+            ("a.style.color = s;", R_PIN),
+            ("a.style = s;", R_PIN),
             ("a.classList.add(s);", R_WORD),
             ("e.className = s;", R_PIN),
             ("a.setAttribute(\"onclick\", s);", R_PIN),
@@ -1832,6 +1857,56 @@ mod tests {
         }
     }
 
+    /// The one inline style is WIN_MOVE, once, in enhance.js: a second copy, another
+    /// property, another value or element, `style` or `setProperty` used any other way, or
+    /// the same line in another script is refused.
+    #[test]
+    fn win_move_pin_admits_only_its_line() {
+        let src = super::super::ENHANCE;
+        assert_eq!(src.matches(WIN_MOVE).count(), 1);
+        for snippet in [
+            WIN_MOVE,
+            "w.style.setProperty(\"--wz\", (wx = CB.winClamp(x, lx, hx)) + \"px\");",
+            "w.style.setProperty(\"color\", s);",
+            "w.style.setProperty(\"--wx\", s);",
+            "w.style.setProperty(\"--wx\", (wx = CB.winClamp(x, lx, hx)) + \"px\");",
+            "e.style.setProperty(\"--wx\", (wx = CB.winClamp(x, lx, hx)) + \"px\"); \
+             e.style.setProperty(\"--wy\", (wy = CB.winClamp(y, ly, hy)) + \"px\");",
+            "w.style.removeProperty(\"--wx\");",
+            "w.style.color = s;",
+            "w.style = s;",
+            "var st = w.style;",
+            "r.setProperty(\"--wx\", \"1px\");",
+            "setProperty(\"--wx\", \"1px\");",
+        ] {
+            refused(&ENHANCE_JS, src, snippet, R_PIN);
+        }
+        refused(&ENHANCE_JS, src, "w.style.cssText = s;", R_WORD);
+        refused(
+            &ENHANCE_JS,
+            src,
+            "w.attributeStyleMap.set(\"color\", s);",
+            R_WORD,
+        );
+        refused(&RESEARCH_JS, super::super::RESEARCH, WIN_MOVE, R_PIN);
+        refused(&LIB_JS, super::super::LIB, WIN_MOVE, R_PIN);
+        // A pinned text matches only where it starts: not inside a longer name or as a member
+        // of another object (the shipped copy replaced, so the count alone would pass).
+        for (pin, moved) in [
+            (WIN_MOVE, format!("n{WIN_MOVE}")),
+            (WIN_MOVE, format!("o.{WIN_MOVE}")),
+            (MENU_CLOSE, format!("o.{MENU_CLOSE}")),
+            (THEME_SYSTEM, format!("x{THEME_SYSTEM}")),
+        ] {
+            let p = script_problems(&ENHANCE_JS, &src.replacen(pin, &moved, 1));
+            assert!(
+                p.iter().any(|m| m.contains(&format!("[{R_PIN}]"))),
+                "{moved:?}: {p:?}"
+            );
+        }
+        refused(&ENHANCE_JS, src, "o.location.hash;", R_PIN);
+    }
+
     /// lib.js is pure: no DOM, no requests, no storage, no navigation.
     #[test]
     fn lib_js_stays_pure() {
@@ -1894,6 +1969,27 @@ mod tests {
                 );
             }
         }
+        // enhance.js's tables are exactly these: `button` came with the hub's window controls.
+        let tables = |table| table_names(super::super::ENHANCE, table).unwrap();
+        assert_eq!(
+            tables("TAGS"),
+            ["a", "bdi", "button", "label", "li", "option", "p", "select", "span", "ul"]
+        );
+        assert_eq!(
+            tables("ATTRS"),
+            [
+                "class",
+                "href",
+                "rel",
+                "title",
+                "id",
+                "for",
+                "value",
+                "aria-label",
+                "aria-live",
+                "data-theme"
+            ]
+        );
         // enhance.js: the redirect only right after its check.
         let src = super::super::ENHANCE.replacen(
             "if (legacy !== null) location.replace(legacy);",

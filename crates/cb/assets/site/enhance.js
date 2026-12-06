@@ -18,7 +18,7 @@
     "aria-live": 1, "data-theme": 1
   });
   var TAGS = Object.freeze({
-    a: 1, bdi: 1, label: 1, li: 1, option: 1, p: 1, select: 1, span: 1, ul: 1
+    a: 1, bdi: 1, button: 1, label: 1, li: 1, option: 1, p: 1, select: 1, span: 1, ul: 1
   });
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   // The one way this file sets an attribute: a name from ATTRS, an href through safeUrl.
@@ -258,6 +258,82 @@
     show(named(location.hash) || cards[0].getAttribute("id").slice(5));
   }
 
+  // the hub's windows: minimise or close one to a button on the taskbar that restores it,
+  // maximise one (its button, or a double-click on its title bar); Escape restores the size.
+  // CB.winNext gives each window's whole class; the server's is exactly "win".
+  function windows() {
+    var wins = document.querySelectorAll("section.win");
+    var bar = document.querySelector(".site-header");
+    if (!wins.length || !bar) return;
+    var mins = el("span", "mins");
+    bar.insertBefore(mins, bar.querySelector(".site-header > .button.small"));
+    var gos = [], fits = [], wide = matchMedia("(min-width: 720px)");
+    each(wins, function (w) {
+      var caps = w.querySelector(".caps"), tb = w.querySelector(".tb"), wt = w.querySelector(".wt");
+      if (!caps || !tb || caps.firstChild) return;
+      var title = wt && wt.textContent ? wt.textContent : "Window", r = null;
+      // Every change of state comes through here, so the taskbar always matches: a minimised
+      // or closed window has exactly one button there (which takes the focus when it is made),
+      // any other none.
+      function go(action) {
+        attr(w, "class", CB.winNext(w.getAttribute("class"), action));
+        var min = w.getAttribute("class") === "win min";
+        if (!min && r) {
+          mins.removeChild(r);
+          r = null;
+        }
+        if (min && !r) {
+          r = attr(el("button", null, title), "aria-label", title);
+          r.addEventListener("click", function () {
+            go("restore");
+            first.focus();
+          });
+          add(mins, r);
+          r.focus();
+        }
+        fits.forEach(function (f) { f(); });
+      }
+      function cap(b, label, action) {
+        attr(b, "aria-label", label);
+        b.addEventListener("click", function () { go(action); });
+        add(caps, b);
+        return b;
+      }
+      var first = cap(el("button", "cap", "–"), "Minimise", "min");
+      cap(el("button", "cap", "□"), "Maximise", "max");
+      cap(el("button", "cap cap-close", "✕"), "Close", "close");
+      // not on the buttons, and not while they are hidden (a phone: the windows stay still)
+      tb.addEventListener("dblclick", function (ev) {
+        if (caps.offsetWidth && !caps.contains(ev.target)) go("max");
+      });
+      // dragged by the title bar (wide screens, a plain window, a primary pointer, not the
+      // buttons), kept on screen, its title bar below the 52px taskbar (or at home, offset 0);
+      // only a dragged window is refit, on a resize or any window's change of state
+      var wx = 0, wy = 0, d = null;
+      function move(x, y) {
+        var b = w.getBoundingClientRect(), h = document.documentElement, lx = wx - b.x, ly = wy - b.y;
+        var hx = lx + h.clientWidth - b.width, hy = ly + h.clientHeight - tb.getBoundingClientRect().bottom + b.y;
+        ly += 52;
+        w.style.setProperty("--wx", (wx = CB.winClamp(x, lx, hx)) + "px"); w.style.setProperty("--wy", (wy = CB.winClamp(y, ly, hy)) + "px");
+      }
+      function plain() { return wide.matches && w.getAttribute("class") === "win"; }
+      function fit() { if (plain() && (wx || wy)) move(wx, wy); }
+      window.addEventListener("resize", fit);
+      tb.addEventListener("pointerdown", function (ev) {
+        if (ev.button || !ev.isPrimary || caps.contains(ev.target) || !plain()) return;
+        d = [ev.clientX - wx, ev.clientY - wy];
+        tb.setPointerCapture(ev.pointerId);
+      });
+      tb.addEventListener("pointermove", function (ev) { if (d) move(ev.clientX - d[0], ev.clientY - d[1]); });
+      tb.addEventListener("lostpointercapture", function () { d = null; });
+      gos.push(go);
+      fits.push(fit);
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") gos.forEach(function (go) { go("unmax"); });
+    });
+  }
+
   function guarded(f) {
     try { f(); } catch (e) { /* this feature stays as the server rendered it */ }
   }
@@ -270,5 +346,6 @@
     guarded(openPrs);
     guarded(menus);
     guarded(joinPicker);
+    guarded(windows);
   });
 })();
