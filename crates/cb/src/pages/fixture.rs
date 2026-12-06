@@ -636,6 +636,21 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+/// The fixture site under `theme = "aero"`, with accents that pass on its backgrounds.
+pub(crate) fn fixture_site_toml_aero() -> String {
+    FIXTURE_SITE_TOML
+        .replace("[site]\n", "[site]\ntheme = \"aero\"\n")
+        .replace("#5b3fd1", "#1d5fd6")
+        .replace("#b4a6ff", "#7fb0ff")
+}
+
+/// `pq_repo` under the Aero theme.
+pub(crate) fn aero_repo() -> PathBuf {
+    let dir = pq_repo();
+    write(&dir.join(super::config::FILE), &fixture_site_toml_aero());
+    dir
+}
+
 /// A scratch repo: site.toml, challenges/aiken-lms (open, patch mode, results, landed patches, docs). No git.
 pub(crate) fn pq_repo() -> PathBuf {
     let dir = crate::paths::scratch("pq-repo");

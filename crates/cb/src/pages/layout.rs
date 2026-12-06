@@ -9,7 +9,7 @@
 //! `Html` into text at the very end. The test-only `check_links` parses the output again and
 //! is what every page test leans on.
 
-use super::config::SiteConfig;
+use super::config::{SiteConfig, Theme};
 use super::html::{
     a, a_attrs, blank_icon, csp_meta, el, json_script, link, lit, script, text, untrusted_plain,
     Href, Html, LinkRel, Mime, Repo,
@@ -24,6 +24,9 @@ use std::path::{Path, PathBuf};
 const STYLESHEET: &str = "assets/style.css";
 /// The site's accent colours, written by `pages::write` from `site.toml`; after `style.css`.
 pub(crate) const ACCENT: &str = "assets/accent.css";
+/// The Aero theme's sheet and wallpaper, written only for `theme = "aero"`; after `accent.css`.
+pub(crate) const AERO: &str = "assets/aero.css";
+pub(crate) const AERO_WALL: &str = "assets/aero-wall.svg";
 const FONT: &str = "assets/instrument-sans.woff2";
 /// The site's icon, written by `pages::write` in the site's accent (`html::favicon_svg`).
 pub(crate) const FAVICON: &str = "assets/favicon.svg";
@@ -52,6 +55,8 @@ pub(crate) struct Shell<'a> {
     /// rel="alternate">` each. The footer links `challenges.json` on every page.
     pub alternates: Vec<(Mime, Href)>,
     pub generated_at: String,
+    /// The hub (`index.html`): the Aero theme gives its body `aero-home`.
+    pub home: bool,
 }
 
 /// The `<head>`: metadata, the title, then `extra` (assets, the accent, alternates, scripts).
@@ -412,6 +417,10 @@ pub(crate) fn page(shell: &Shell, main: Html) -> String {
         link(LinkRel::Stylesheet, &Href::asset(STYLESHEET, d)),
         link(LinkRel::Stylesheet, &Href::asset(ACCENT, d)),
     ]);
+    let aero = shell.cfg.theme == Theme::Aero;
+    if aero {
+        extra.push(link(LinkRel::Stylesheet, &Href::asset(AERO, d)));
+    }
     for (mime, h) in &shell.alternates {
         extra.push(link(LinkRel::Alternate(*mime), h));
     }
@@ -434,9 +443,13 @@ pub(crate) fn page(shell: &Shell, main: Html) -> String {
     }
     // Where the site root is, for scripts that fetch files (`state.json`, `diffs/`).
     let root = "../".repeat(d);
+    let mut attrs = vec![("data-root", root.as_str())];
+    if aero {
+        attrs.push(("class", if shell.home { "aero aero-home" } else { "aero" }));
+    }
     document(
         head(shell.cfg, &shell.title, description, extra),
-        &[("data-root", &root)],
+        &attrs,
         body,
     )
 }
@@ -451,7 +464,13 @@ pub(crate) fn not_found(cfg: &SiteConfig, base_url: &str, generated_at: &str) ->
         None => blank_icon(),
     };
     // Served at any depth: the style sheet is linked absolutely (its font is relative to it).
-    for sheet in [STYLESHEET, ACCENT] {
+    let aero = cfg.theme == Theme::Aero;
+    let sheets: &[&str] = if aero {
+        &[STYLESHEET, ACCENT, AERO]
+    } else {
+        &[STYLESHEET, ACCENT]
+    };
+    for &sheet in sheets {
         if let Some(css) = Href::absolute_asset(base_url, sheet) {
             extra.push(link(LinkRel::Stylesheet, &css));
         }
@@ -474,7 +493,7 @@ pub(crate) fn not_found(cfg: &SiteConfig, base_url: &str, generated_at: &str) ->
     ]);
     document(
         head(cfg, title, &cfg.intro, extra),
-        &[],
+        if aero { &[("class", "aero")] } else { &[] },
         body_parts(
             header(cfg, &nav, None),
             main,
@@ -848,6 +867,21 @@ pub(crate) fn fixture_site(name: &str) -> (PathBuf, Value) {
     let d = serde_json::from_str(&std::fs::read_to_string(out.join("challenges.json")).unwrap())
         .unwrap();
     (out, d)
+}
+
+/// The Aero fixture site, built into a scratch directory.
+#[cfg(test)]
+pub(crate) fn aero_site(name: &str) -> PathBuf {
+    let repo = super::fixture::aero_repo();
+    let out = crate::paths::scratch(name);
+    crate::feed::build(
+        &repo.join("challenges"),
+        &out,
+        "https://ryun1.github.io/cardano-pq-challenges",
+        "2026-12-05T00:00:00Z",
+    )
+    .unwrap();
+    out
 }
 
 /// Every `.html` file under `dir`, sorted.
@@ -1503,6 +1537,7 @@ mod tests {
             scripts: &[],
             data: Some(json!({"t": "</script><img src=x onerror=alert(1)>&"})),
             alternates: vec![],
+            home: false,
             generated_at: "2026-12-05T00:00:00Z".into(),
         };
         let html = page(&shell, Html::default());
@@ -1642,6 +1677,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn plain_theme_writes_nothing_aero() {
+        let (out, _) = fixture_site("plain-no-aero");
+        for f in std::fs::read_dir(out.join("assets")).unwrap().flatten() {
+            assert!(!f.file_name().to_string_lossy().starts_with("aero"));
+        }
+        for f in walk_html(&out) {
+            let t = std::fs::read_to_string(&f).unwrap();
+            assert!(!t.contains("aero"), "{}", f.display());
+        }
+    }
+
+    #[test]
+    fn aero_theme_links_its_sheet_last() {
+        let out = aero_site("aero-links");
+        let pages = walk_html(&out);
+        assert!(pages.len() > 3);
+        for f in &pages {
+            let t = std::fs::read_to_string(f).unwrap();
+            let acc = t.find("assets/accent.css\"").expect("accent");
+            let aero = t
+                .find("assets/aero.css\"")
+                .unwrap_or_else(|| panic!("{}", f.display()));
+            assert!(aero > acc, "{}", f.display());
+        }
+        let body = |rel: &str| {
+            let t = std::fs::read_to_string(out.join(rel)).unwrap();
+            let i = t.find("<body").unwrap();
+            t[i..i + t[i..].find('>').unwrap()].to_string()
+        };
+        assert!(body("index.html").contains("class=\"aero aero-home\""));
+        assert!(body("aiken-lms/index.html").contains("class=\"aero\""));
+        assert!(body("404.html").contains("class=\"aero\""));
+        assert!(out.join("assets/aero-wall.svg").exists());
     }
 
     #[test]
@@ -1867,6 +1938,7 @@ mod tests {
                 scripts: &[],
                 data: None,
                 alternates: vec![],
+                home: false,
                 generated_at: "2026-12-05T00:00:00Z".into(),
             };
             page(&shell, el("h1", &[], text("t")))

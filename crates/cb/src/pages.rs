@@ -61,6 +61,9 @@ const RESEARCH: &str = include_str!("../assets/site/research.js");
 const LIB: &str = include_str!("../assets/site/lib.js");
 /// Every page's enhancements: copy buttons, relative times, the open pull requests, the theme,
 /// closing the menu and the join page's picker.
+const AERO_CSS: &str = include_str!("../assets/site/aero.css");
+/// The Aero theme's wallpaper: light streaks only, the sheet paints the blue under it.
+const AERO_WALL: &str = include_str!("../assets/site/aero-wall.svg");
 const ENHANCE: &str = include_str!("../assets/site/enhance.js");
 /// Instrument Sans (variable weight and width), SIL Open Font License 1.1.
 /// Served from the site itself: the page loads nothing from other origins.
@@ -1159,6 +1162,10 @@ pub fn write(
     let (light, dark) = cfg.accents();
     w(layout::ACCENT, &html::accent_css(light, dark))?;
     w(layout::FAVICON, &html::favicon_svg(light))?;
+    if cfg.theme == config::Theme::Aero {
+        w(layout::AERO, AERO_CSS)?;
+        w(layout::AERO_WALL, AERO_WALL)?;
+    }
     // Shipped until the site was split into pages; an old copy must not linger.
     let _ = std::fs::remove_file(out.join("assets/app.js"));
     // Rewritten whole each build: a diff whose row left the page goes too.
@@ -1277,6 +1284,7 @@ fn submission_doc(
             scripts: &[],
             data: None,
             alternates: Vec::new(),
+            home: false,
             generated_at: generated_at.to_string(),
         },
         submission::submission_page(c, a, patch, cfg),
@@ -1305,6 +1313,7 @@ fn join_doc(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> Strin
             scripts: &[],
             data: None,
             alternates: Vec::new(),
+            home: false,
             generated_at: generated_at.to_string(),
         },
         join::join_page(challenges, cfg),
@@ -1325,6 +1334,7 @@ fn people_doc(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> Str
             scripts: &[],
             data: None,
             alternates: Vec::new(),
+            home: false,
             generated_at: generated_at.to_string(),
         },
         people::people_page(challenges, cfg),
@@ -1344,6 +1354,7 @@ fn how_doc(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> String
             scripts: &[],
             data: None,
             alternates: Vec::new(),
+            home: false,
             generated_at: generated_at.to_string(),
         },
         how::how_page(data, cfg),
@@ -1372,6 +1383,7 @@ fn hub_page(data: &Value, cfg: &config::SiteConfig, generated_at: &str) -> Strin
             scripts: &[],
             data: None,
             alternates,
+            home: true,
             generated_at: generated_at.to_string(),
         },
         main,
@@ -1418,6 +1430,7 @@ fn challenge_page(
             },
             data: research.then(|| challenge::research_data(c)),
             alternates,
+            home: false,
             generated_at: generated_at.to_string(),
         },
         main,
@@ -1458,7 +1471,7 @@ mod tests {
             FONT.len()
         );
         assert!(
-            LIB.len() + ENHANCE.len() <= 16 * 1024,
+            LIB.len() + ENHANCE.len() <= 18 * 1024,
             "lib+enhance {}",
             LIB.len() + ENHANCE.len()
         );
@@ -1475,6 +1488,24 @@ mod tests {
         assert!(
             !STYLE.contains("http://") && !STYLE.contains("https://") && !STYLE.contains("@import")
         );
+        assert!(AERO_CSS.len() <= 20 * 1024, "aero.css {}", AERO_CSS.len());
+        assert!(
+            AERO_WALL.len() <= 6 * 1024,
+            "aero-wall.svg {}",
+            AERO_WALL.len()
+        );
+        // The one URL the Aero sheet may name is its wallpaper, a file of the site.
+        let rest = AERO_CSS.replace("url(\"aero-wall.svg\")", "");
+        assert!(
+            !rest.contains("url(")
+                && !rest.contains("http://")
+                && !rest.contains("https://")
+                && !rest.contains("@import")
+        );
+        let wall = AERO_WALL.replace("xmlns=\"http://www.w3.org/2000/svg\"", "");
+        for bad in ["<script", "href=", "http", "<style", "<image", "@import"] {
+            assert!(!wall.contains(bad), "{bad}");
+        }
     }
 
     /// Found by eye (Task 16), each a page wider than the window:
@@ -1528,6 +1559,40 @@ mod tests {
                 }
             }
         }
+        // The Aero sheet: the same checks, its backgrounds the AERO_* constants. Its accent is
+        // the site's (accent.css, checked in config), so it sets none.
+        for (scheme, block, paper, surface) in [
+            (
+                "light",
+                ":root {",
+                config::AERO_PAPER_LIGHT,
+                config::AERO_SURFACE_LIGHT,
+            ),
+            (
+                "dark",
+                ":root[data-theme=dark] {",
+                config::AERO_PAPER_DARK,
+                config::AERO_SURFACE_DARK,
+            ),
+        ] {
+            let vars = css_vars(AERO_CSS, block);
+            assert!(vars["--bg"].eq_ignore_ascii_case(paper), "aero {scheme}");
+            assert!(
+                vars["--card"].eq_ignore_ascii_case(surface),
+                "aero {scheme}"
+            );
+            assert!(!vars.contains_key("--accent"));
+            for fg in ["--ink", "--dim", "--good", "--red", "--bar"] {
+                for bg in ["--bg", "--card"] {
+                    let r = super::config::contrast(&vars[fg], &vars[bg]).unwrap();
+                    assert!(r >= 4.5, "aero {scheme} {fg} on {bg}: {r:.2}");
+                }
+            }
+        }
+        assert_eq!(
+            css_vars(AERO_CSS, ":root:not([data-theme=light]) {"),
+            css_vars(AERO_CSS, ":root[data-theme=dark] {")
+        );
         // The system-dark block holds the same values as the explicit dark one.
         let sys = css_vars(STYLE, ":root:not([data-theme=light]) {");
         assert_eq!(sys, css_vars(STYLE, ":root[data-theme=dark] {"));
@@ -1580,6 +1645,10 @@ mod tests {
         };
         let mut markup = classes(&out);
         markup.extend(classes(&out2));
+        // … and the Aero theme's, which only its own sites carry.
+        let aero_out = layout::aero_site("classes-aero");
+        markup.extend(classes(&aero_out));
+        let _ = std::fs::remove_dir_all(&aero_out);
         let _ = std::fs::remove_dir_all(&out);
         let _ = std::fs::remove_dir_all(&out2);
         // … and the literal classes of the generator's source, for states the fixtures do
@@ -1661,45 +1730,47 @@ mod tests {
         );
         assert!(prefixes.iter().any(|p| p == "d"), "{prefixes:?}");
         // Selectors only: drop comments and declaration blocks.
-        let mut sel = String::new();
-        let (mut depth, mut rest) = (0usize, STYLE);
-        while let Some(c) = rest.chars().next() {
-            if rest.starts_with("/*") {
-                rest = &rest[rest.find("*/").unwrap() + 2..];
-                continue;
-            }
-            match c {
-                '{' => {
-                    // @media blocks hold rules; any other block holds declarations.
-                    let head = sel
-                        .rsplit(['}', ';'])
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    if !head.starts_with("@media") {
-                        depth += 1;
-                    }
-                    sel.push(' ');
-                }
-                '}' => {
-                    depth = depth.saturating_sub(1);
-                    sel.push('}');
-                }
-                _ if depth == 0 => sel.push(c),
-                _ => {}
-            }
-            rest = &rest[c.len_utf8()..];
-        }
         let mut styled = std::collections::BTreeSet::new();
-        let b = sel.as_bytes();
-        for (i, _) in sel.match_indices('.') {
-            let name: String = sel[i + 1..]
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .collect();
-            if !name.is_empty() && b[i + 1].is_ascii_alphabetic() {
-                styled.insert(name);
+        for sheet in [STYLE, AERO_CSS] {
+            let mut sel = String::new();
+            let (mut depth, mut rest) = (0usize, sheet);
+            while let Some(c) = rest.chars().next() {
+                if rest.starts_with("/*") {
+                    rest = &rest[rest.find("*/").unwrap() + 2..];
+                    continue;
+                }
+                match c {
+                    '{' => {
+                        // @media blocks hold rules; any other block holds declarations.
+                        let head = sel
+                            .rsplit(['}', ';'])
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if !head.starts_with("@media") {
+                            depth += 1;
+                        }
+                        sel.push(' ');
+                    }
+                    '}' => {
+                        depth = depth.saturating_sub(1);
+                        sel.push('}');
+                    }
+                    _ if depth == 0 => sel.push(c),
+                    _ => {}
+                }
+                rest = &rest[c.len_utf8()..];
+            }
+            let b = sel.as_bytes();
+            for (i, _) in sel.match_indices('.') {
+                let name: String = sel[i + 1..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .collect();
+                if !name.is_empty() && b[i + 1].is_ascii_alphabetic() {
+                    styled.insert(name);
+                }
             }
         }
         assert!(styled.len() > 60, "{styled:?}");

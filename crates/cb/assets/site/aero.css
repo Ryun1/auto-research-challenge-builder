@@ -1,0 +1,25 @@
+/* The Aero theme's sheet, written by `cb feed` only for `theme = "aero"`; linked after
+   accent.css (so the accent stays the site's own). The shell and page rules follow the tokens. Dark is for screens. */
+:root {
+  --bg: #EEF4FA; --card: #FFFFFF; --ink: #10233A; --dim: #4A5D74; --faint: #8FA3B8;
+  --line: #C5D5E6; --soft: #E1ECF7;
+  --good: #1D7A0D; --red: #C2362B; --bar: #946300;
+  --sans: "Segoe UI", "Instrument Sans", system-ui, -apple-system, Roboto, sans-serif;
+}
+@media screen and (prefers-color-scheme: dark) {
+  :root:not([data-theme=light]) {
+    --bg: #08121F; --card: #0E1D33; --ink: #E6EEF8; --dim: #9FB3CC; --faint: #5E7491;
+    --line: #213652; --soft: #12243D;
+    --good: #7AD957; --red: #FF8A7E; --bar: #FFCD4D;
+  }
+}
+@media screen {
+:root[data-theme=dark] {
+    --bg: #08121F; --card: #0E1D33; --ink: #E6EEF8; --dim: #9FB3CC; --faint: #5E7491;
+    --line: #213652; --soft: #12243D;
+    --good: #7AD957; --red: #FF8A7E; --bar: #FFCD4D;
+}
+}
+
+/* Shell: placeholders the next rules replace (the wallpaper and the windows) */
+body.aero, body.aero-home { background-color: var(--bg); }
