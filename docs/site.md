@@ -237,17 +237,6 @@ What each key does:
   `aria-label`.
 - `theme`: the look of the site, `"plain"` or `"aero"`; anything else is
   refused, naming both.
-
-### Aero theme
-
-`theme = "aero"` selects the Aero look. This key only sets the theme and its
-accent rules; the markup and style sheet for it come in later changes. Because
-the aero backgrounds differ from the plain ones, `accent` must also reach at
-least 4.5:1 on the aero light paper `#EEF4FA` and light surface `#FFFFFF`, and
-`accent_dark` on the aero dark paper `#08121F` and dark surface `#0E1D33`, in
-addition to the plain backgrounds above. A colour that passes the plain
-backgrounds can still be refused, with a message naming the aero background.
-
 - `join`: the repository's join script. With it, a patch-mode challenge's
   generated agent prompt and "By hand" commands run `<join> <slug>`, then
   `source .cb/env` (the script runs as a child process, so the pinned `cb` it
@@ -259,6 +248,16 @@ backgrounds can still be refused, with a message naming the aero background.
   has one; and the menu's greyed items. An entry whose slug
   is already a listed challenge is dropped, with
   `site.toml: upcoming <slug> is already listed` on stderr.
+
+### Aero theme
+
+`theme = "aero"` selects the Aero look. This key only sets the theme and its
+accent rules; the markup and style sheet for it come in later changes. Because
+the aero backgrounds differ from the plain ones, `accent` must also reach at
+least 4.5:1 on the aero light paper `#EEF4FA` and light surface `#FFFFFF`, and
+`accent_dark` on the aero dark paper `#08121F` and dark surface `#0E1D33`, in
+addition to the plain backgrounds above. A colour that passes the plain
+backgrounds can still be refused, with a message naming the aero background.
 
 ### Two examples
 
