@@ -273,7 +273,8 @@
       if (!caps || !tb || caps.firstChild) return;
       var title = wt && wt.textContent ? wt.textContent : "Window", r = null;
       // Every change of state comes through here, so the taskbar always matches: a minimised
-      // or closed window has exactly one button there (which takes the focus), any other none.
+      // or closed window has exactly one button there (which takes the focus when it is made),
+      // any other none.
       function go(action) {
         attr(w, "class", CB.winNext(w.getAttribute("class"), action));
         var min = w.getAttribute("class") === "win min";
@@ -288,8 +289,8 @@
             first.focus();
           });
           add(mins, r);
+          r.focus();
         }
-        if (min) r.focus();
       }
       function cap(b, label, action) {
         attr(b, "aria-label", label);
