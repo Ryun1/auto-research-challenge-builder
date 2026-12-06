@@ -267,7 +267,7 @@
     if (!wins.length || !bar) return;
     var mins = el("span", "mins");
     bar.insertBefore(mins, bar.querySelector(".site-header > .button.small"));
-    var gos = [];
+    var gos = [], wide = matchMedia("(min-width: 720px)");
     each(wins, function (w) {
       var caps = w.querySelector(".caps"), tb = w.querySelector(".tb"), wt = w.querySelector(".wt");
       if (!caps || !tb || caps.firstChild) return;
@@ -291,6 +291,7 @@
           add(mins, r);
           r.focus();
         }
+        fit();
       }
       function cap(b, label, action) {
         attr(b, "aria-label", label);
@@ -305,6 +306,25 @@
       tb.addEventListener("dblclick", function (ev) {
         if (caps.offsetWidth && !caps.contains(ev.target)) go("max");
       });
+      // dragged by the title bar (wide screens, a plain window, a primary pointer, not the
+      // buttons), kept on screen, its title bar below the 52px taskbar; refit on restore, resize
+      var wx = 0, wy = 0, d = null;
+      function move(x, y) {
+        var b = w.getBoundingClientRect(), h = document.documentElement, lx = wx - b.x, ly = wy - b.y;
+        var hx = lx + h.clientWidth - b.width, hy = ly + h.clientHeight - tb.getBoundingClientRect().bottom + b.y;
+        ly += 52;
+        w.style.setProperty("--wx", (wx = CB.winClamp(x, lx, hx)) + "px"); w.style.setProperty("--wy", (wy = CB.winClamp(y, ly, hy)) + "px");
+      }
+      function plain() { return wide.matches && w.getAttribute("class") === "win"; }
+      function fit() { if (plain()) move(wx, wy); }
+      window.addEventListener("resize", fit);
+      tb.addEventListener("pointerdown", function (ev) {
+        if (ev.button || !ev.isPrimary || caps.contains(ev.target) || !plain()) return;
+        d = [ev.clientX - wx, ev.clientY - wy];
+        tb.setPointerCapture(ev.pointerId);
+      });
+      tb.addEventListener("pointermove", function (ev) { if (d) move(ev.clientX - d[0], ev.clientY - d[1]); });
+      tb.addEventListener("lostpointercapture", function () { d = null; });
       gos.push(go);
     });
     document.addEventListener("keydown", function (ev) {

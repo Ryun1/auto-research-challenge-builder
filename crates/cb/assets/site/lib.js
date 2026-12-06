@@ -69,13 +69,17 @@
     return c;
   }
 
+  // A drag offset: v whole, in [lo, hi] (lo wins if hi < lo), 0 for a non-number.
+  function winClamp(v, lo, hi) { return Math.round(Math.max(lo, Math.min(v, hi))) || 0; }
+
   var CB = Object.freeze({
     relTime: relTime,
     legacyTarget: legacyTarget,
     safeGithubUrl: safeGithubUrl,
     prUrl: prUrl,
     prsFor: prsFor,
-    winNext: winNext
+    winNext: winNext,
+    winClamp: winClamp
   });
   if (typeof module === "object" && module && module.exports) module.exports = CB;
   else window.CB = CB;

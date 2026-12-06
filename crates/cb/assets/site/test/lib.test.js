@@ -93,3 +93,13 @@ test("winNext gives a window's whole class after an action", () => {
   // a class it does not know reads as a plain window's
   for (const c of ["", "win front", "x", null, 3]) assert.equal(CB.winNext(c, "unmax"), "win", String(c));
 });
+
+test("winClamp keeps a drag offset whole and in bounds, lo first", () => {
+  assert.equal(CB.winClamp(12.6, -50, 300), 13);
+  assert.equal(CB.winClamp(-80, -50, 300), -50);
+  assert.equal(CB.winClamp(400, -50, 300), 300);
+  assert.equal(CB.winClamp(5, 40, 10), 40);
+  for (const v of [NaN, undefined, "x", {}]) assert.equal(CB.winClamp(v, -5, 5), 0, String(v));
+  assert.equal(CB.winClamp(1, NaN, 5), 0);
+  assert.ok(Object.is(CB.winClamp(-0.2, -5, 5), 0));
+});

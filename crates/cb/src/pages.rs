@@ -1473,7 +1473,7 @@ mod tests {
             FONT.len()
         );
         assert!(
-            LIB.len() + ENHANCE.len() <= 18 * 1024,
+            LIB.len() + ENHANCE.len() <= 19 * 1024,
             "lib+enhance {}",
             LIB.len() + ENHANCE.len()
         );
@@ -2940,12 +2940,13 @@ mod tests {
         }
     }
 
-    /// Every page loads lib.js then enhance.js; together they stay small (18 KiB, the same
-    /// budget as `assets_stay_within_their_byte_budget`, raised for the hub's windows).
+    /// Every page loads lib.js then enhance.js; together they stay small (19 KiB, the same
+    /// budget as `assets_stay_within_their_byte_budget`, raised for the hub's windows and
+    /// their dragging).
     #[test]
     fn every_page_loads_the_enhancements() {
         assert!(
-            LIB.len() + ENHANCE.len() <= 18 * 1024,
+            LIB.len() + ENHANCE.len() <= 19 * 1024,
             "lib.js + enhance.js {}",
             LIB.len() + ENHANCE.len()
         );

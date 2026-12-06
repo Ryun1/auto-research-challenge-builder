@@ -284,12 +284,15 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
 }
 
 /* Window controls (enhance.js), wide screens only: on a phone, or printed, every window
-   shows in the flow. A minimised window waits on the taskbar; a maximised one fills the page */
+   shows in the flow. A minimised window waits on the taskbar; a maximised one fills the page;
+   a dragged one is offset by --wx/--wy */
 @media screen and (min-width: 720px) {
   body.aero-home .win.min { display: none; }
   body.aero-home .gadget { grid-column: 2; }
   /* !important: over the size a drag of the resize handle leaves on the window */
-  body.aero-home .win.max { position: fixed; inset: 52px 0 0 0; z-index: 90; resize: none; border-radius: 0; width: auto !important; height: auto !important; }
+  body.aero-home .win { translate: var(--wx, 0) var(--wy, 0); }
+  body.aero-home .tb { touch-action: none; user-select: none; }
+  body.aero-home .win.max { position: fixed; inset: 52px 0 0 0; z-index: 90; translate: none; resize: none; border-radius: 0; width: auto !important; height: auto !important; }
   body.aero-home .cap {
     width: 27px; height: 19px; padding: 0; border: 0; border-left: 1px solid rgba(0, 0, 0, .45); border-radius: 0;
     color: #fff; font: 13px/1 var(--sans); text-shadow: 0 0 3px #000;
