@@ -1800,6 +1800,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
     }
 
+    /// The taskbar's focus ring is white; the Start menu's light list keeps the accent, ruled
+    /// after (and as specific as) the bar's, so it wins.
+    #[test]
+    fn aero_menu_focus_is_visible() {
+        let css = super::super::AERO_CSS;
+        let bar = css
+            .find("body.aero .site-header :focus-visible { outline-color: #fff; }")
+            .expect("bar ring");
+        let menu = css
+            .find("body.aero .site-header .menupanel :focus-visible { outline-color: var(--accent); }")
+            .expect("menu ring");
+        assert!(bar < menu);
+        assert!(!css.contains(".menupanel :focus-visible { outline-color: #fff"));
+    }
+
     #[test]
     fn aero_phone_rules_present() {
         let css = super::super::AERO_CSS;
