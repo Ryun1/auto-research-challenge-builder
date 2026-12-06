@@ -1572,6 +1572,16 @@ mod tests {
                 "no body.aero rule for {name}"
             );
         }
+        // Nothing animates: a terminal's lines show at once and its cursor stands still.
+        let still = "body.aero:not(.aero-home) .term .ln, body.aero:not(.aero-home) .cursor \
+                     { animation: none; opacity: 1; }";
+        assert!(AERO_CSS.contains(still), "{still}");
+        // Aero prints plain: the page's sky is for screens (inside `@media screen {`).
+        let sky = "body.aero:not(.aero-home) { background: var(--bg); }";
+        let at = AERO_CSS.find(sky).expect("the sky rule");
+        let open = AERO_CSS[..at].rfind("@media screen {").expect("a screen block") + 15;
+        let between = &AERO_CSS[open..at];
+        assert_eq!(between.matches('{').count(), between.matches('}').count());
     }
 
     #[test]

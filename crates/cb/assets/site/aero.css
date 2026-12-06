@@ -155,8 +155,8 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
 
 /* Inner pages: calm white cards on the pale sky, for screens only (a page prints plain).
    The hero stays open; its board and its chart are cards */
-body.aero:not(.aero-home) { background: var(--bg); }
 @media screen {
+  body.aero:not(.aero-home) { background: var(--bg); }
   body.aero:not(.aero-home) main > section:not(.hero), body.aero:not(.aero-home) .board,
   body.aero:not(.aero-home) .hero-chart, body.aero:not(.aero-home) .joincard, body.aero:not(.aero-home) .doc > .prose {
     margin-top: var(--s4); padding: var(--s3) var(--s4); background: var(--card);
@@ -204,6 +204,7 @@ body.aero:not(.aero-home) { background: var(--bg); }
     width: 45px; border-radius: 0 0 5px 0;
     background: linear-gradient(rgba(255, 255, 255, .4), rgba(255, 255, 255, .08) 50%, transparent 50%), linear-gradient(#E8806A, #C13A22);
   }
+  body.aero:not(.aero-home) .term .ln, body.aero:not(.aero-home) .cursor { animation: none; opacity: 1; }
   body.aero:not(.aero-home) .term pre { border: 1px solid rgba(0, 0, 0, .6); border-radius: 2px; background: #0C0C0C; color: #C0C0C0; }
 }
 /* style.css's narrow .about rule comes before its wide one, so it never applies */
