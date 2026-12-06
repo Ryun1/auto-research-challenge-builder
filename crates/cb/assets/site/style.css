@@ -169,6 +169,8 @@ main > section { border-top: 1px solid var(--line); margin-top: var(--s5); paddi
 .hero h1 + p { margin-top: var(--s2); }
 main > h1 + p, .summary, .intro { font-size: 19px; color: var(--dim); margin-top: var(--s2); }
 main > section#verdict { border-top: 0; padding-top: 0; margin-top: var(--s4); }
+/* A challenge page's records sit right under its chart, as part of it. */
+main > .hero + section:where(#records) { border-top: 0; padding-top: 0; margin-top: var(--s3); }
 
 /* Art: a mesh's facets fade from the top; the shield; a terminal that types */
 .f0 { fill: var(--accent); fill-opacity: .3; }
@@ -299,9 +301,11 @@ main > .hero:has(.crumb) { padding-top: 0; }
 .stat .v-take { color: var(--bar); }
 .stat .s { font: 400 var(--t-1)/1.4 var(--sans); color: var(--dim); }
 .note, .was { color: var(--dim); }
-.budget { list-style: none; padding: 0; display: grid; gap: var(--s2); }
-.budget li { margin: 0; }
-.budget p { margin: 0 0 6px; }
+.budget { list-style: none; padding: 0; margin: var(--s1) 0 0; display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: var(--s1) var(--s2); align-items: center; }
+.budget li { display: contents; }
+.b-pct { font: 600 var(--t-1)/1 var(--mono); text-align: right; }
+.b-pct .was { font-weight: 400; }
+#budget .legend { margin: 0; }
 .budget-bar { display: block; width: 100%; height: 12px; }
 .b-lim { fill: var(--soft); }
 .b-was, .key-was { fill: color-mix(in srgb, var(--good) 30%, var(--soft)); background: color-mix(in srgb, var(--good) 30%, var(--soft)); }

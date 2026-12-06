@@ -565,18 +565,7 @@ order:
    the board holds the lead sentence only ("The bar is set by the first run on
    main.", "Closed without a result."). Under both, full width,
    **`#progress`**: the chart (below), with the same facts as a sentence.
-2. **`#about`, "About <name>"**, when `context.toml` has `links` or a
-   `diagram`: the links under "Learn more" (each label linked, its note under
-   it), and beside them the diagram in a terminal window titled
-   `diagram_title` over a faded, faceted low-poly mesh (seeded from the slug),
-   with `diagram_caption` under it.
-3. **`#budget`, "Room left in a transaction"**, only when `[[budget]]` gives an
-   entry with a limit and a value now: per entry, its share of the limit in
-   words ("**Compute** 38% of a transaction (was 39%)"; "under 1%" below a
-   half; no "was" when it reads the same) and a bar of three SVG `rect`s whose
-   widths are attributes out of 1000 (the limit, where it started, now), then
-   a legend.
-4. **`#records`**: every promoted entry, newest first: who (avatar, `♛` on the
+2. **`#records`**, right under the chart: every promoted entry, newest first: who (avatar, `♛` on the
    holder) and "with <model>", what they changed (the summary), the result
    (with a `[cost]`, the cost per check, then how many times cheaper and the score;
    else the score), when, and links to the submission's page ("See the
@@ -586,12 +575,23 @@ order:
    entry that beats it by 1% takes the crown." Under the records, the open pull
    requests: a link to them on GitHub, and `enhance.js`'s list from
    `state.json` (public repository only).
-5. **`#enter`**: for an open or pending patch-mode challenge, the generated
+3. **`#budget`, "Room left in a transaction"**, only when `[[budget]]` gives an
+   entry with a limit and a value now, kept compact: a one-line note, the legend
+   (Now, Start, Limit) beside the heading, then one row per entry: its label, a
+   bar of three SVG `rect`s whose widths are attributes out of 1000 (the limit,
+   where it started, now), and its share of the limit ("38% (was 39%)"; "under
+   1%" below a half; no "was" when it reads the same).
+4. **`#enter`**: for an open or pending patch-mode challenge, the generated
    agent prompt, "By hand", "The rules, briefly" and links (below, "The Enter
    section"). In place and research, the Enter box as before: the lead, the
    `SUBMITTING.md` steps, the `PROMPT.md` text with its Copy button, the agent
    line and the limits. A closed challenge says "This challenge is closed to new
    submissions." and nothing else.
+5. **`#about`, "About <name>"**, when `context.toml` has `links` or a
+   `diagram`: the links under "Learn more" (each label linked, its note under
+   it), and beside them the diagram in a terminal window titled
+   `diagram_title` over a faded, faceted low-poly mesh (seeded from the slug),
+   with `diagram_caption` under it.
 
 ### A submission's page
 
