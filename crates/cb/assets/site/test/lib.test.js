@@ -76,3 +76,20 @@ test("a pull request links only into the page's own repository", () => {
     assert.equal(CB.prUrl(1, r), null, String(r));
   }
 });
+test("winNext gives a window's whole class after an action", () => {
+  assert.equal(CB.winNext("win", "min"), "win min");
+  assert.equal(CB.winNext("win", "close"), "win min");
+  assert.equal(CB.winNext("win", "max"), "win max");
+  assert.equal(CB.winNext("win max", "max"), "win");
+  assert.equal(CB.winNext("win max", "min"), "win min");
+  assert.equal(CB.winNext("win min", "restore"), "win");
+  assert.equal(CB.winNext("win max", "unmax"), "win");
+  // Esc un-maximises: a minimised or plain window stays as it is
+  assert.equal(CB.winNext("win min", "unmax"), "win min");
+  assert.equal(CB.winNext("win", "unmax"), "win");
+  for (const c of ["win", "win min", "win max"]) {
+    for (const a of ["", "front", "Min", "toString", null, undefined, 1]) assert.equal(CB.winNext(c, a), c, c + " " + a);
+  }
+  // a class it does not know reads as a plain window's
+  for (const c of ["", "win front", "x", null, 3]) assert.equal(CB.winNext(c, "unmax"), "win", String(c));
+});

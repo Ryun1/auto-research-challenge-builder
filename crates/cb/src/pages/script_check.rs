@@ -694,6 +694,7 @@ pub(crate) const ENHANCE_JS: Expect = Expect {
                 "safeGithubUrl",
                 "prUrl",
                 "prsFor",
+                "winNext",
             ],
         ),
         (
@@ -1894,6 +1895,27 @@ mod tests {
                 );
             }
         }
+        // enhance.js's tables are exactly these: `button` came with the hub's window controls.
+        let tables = |table| table_names(super::super::ENHANCE, table).unwrap();
+        assert_eq!(
+            tables("TAGS"),
+            ["a", "bdi", "button", "label", "li", "option", "p", "select", "span", "ul"]
+        );
+        assert_eq!(
+            tables("ATTRS"),
+            [
+                "class",
+                "href",
+                "rel",
+                "title",
+                "id",
+                "for",
+                "value",
+                "aria-label",
+                "aria-live",
+                "data-theme"
+            ]
+        );
         // enhance.js: the redirect only right after its check.
         let src = super::super::ENHANCE.replacen(
             "if (legacy !== null) location.replace(legacy);",

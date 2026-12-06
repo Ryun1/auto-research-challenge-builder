@@ -57,12 +57,25 @@
     });
   }
 
+  // A hub window's whole class after `action` (min, max, close, restore, unmax): "win",
+  // "win min" (minimised or closed) or "win max". A class it does not know reads as "win";
+  // an action it does not know leaves the class as it was.
+  function winNext(cls, action) {
+    var c = cls === "win min" || cls === "win max" ? cls : "win";
+    if (action === "min" || action === "close") return "win min";
+    if (action === "max" && c !== "win max") return "win max";
+    if (action === "max") return "win";
+    if (action === "restore" || (action === "unmax" && c === "win max")) return "win";
+    return c;
+  }
+
   var CB = Object.freeze({
     relTime: relTime,
     legacyTarget: legacyTarget,
     safeGithubUrl: safeGithubUrl,
     prUrl: prUrl,
-    prsFor: prsFor
+    prsFor: prsFor,
+    winNext: winNext
   });
   if (typeof module === "object" && module && module.exports) module.exports = CB;
   else window.CB = CB;

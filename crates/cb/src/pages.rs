@@ -1588,6 +1588,29 @@ mod tests {
         assert_eq!(between.matches('{').count(), between.matches('}').count());
     }
 
+    /// A maximised hub window fills the page under the 52 px taskbar, which stays above it.
+    #[test]
+    fn aero_max_window_sits_under_the_taskbar() {
+        let rule = |sel: &str| {
+            let r = &AERO_CSS[AERO_CSS.find(sel).unwrap_or_else(|| panic!("{sel}"))..];
+            r[..r.find('}').unwrap()].to_string()
+        };
+        let max = rule(".win.max {");
+        assert!(
+            max.contains("position: fixed;") && max.contains("inset: 52px 0 0 0;"),
+            "{max}"
+        );
+        assert!(
+            max.contains("z-index: 90;") && max.contains("resize: none"),
+            "{max}"
+        );
+        let bar = rule("body.aero .site-header {");
+        assert!(
+            bar.contains("min-height: 52px;") && bar.contains("z-index: 100;"),
+            "{bar}"
+        );
+    }
+
     #[test]
     fn every_text_colour_pair_meets_contrast() {
         for (scheme, vars) in [
@@ -1767,6 +1790,15 @@ mod tests {
             );
             scripted.insert(w.to_string());
         }
+        // A hub window's state is the whole class lib.js's `winNext` returns ("win", "win min"
+        // or "win max"), each a literal there, which enhance.js sets through attr().
+        let win_next = &LIB[LIB.find("function winNext(").expect("winNext")..];
+        let win_next = &win_next[..win_next.find("\n  }\n").unwrap()];
+        for c in ["win min", "win max"] {
+            assert!(win_next.contains(&format!("return \"{c}\";")), "{c}");
+            scripted.extend(c.split_whitespace().map(String::from));
+        }
+        assert!(ENHANCE.contains("attr(w, \"class\", CB.winNext("));
         assert!(
             markup.len() > 60 && scripted.len() > 20,
             "{markup:?} {scripted:?}"
@@ -2905,11 +2937,12 @@ mod tests {
         }
     }
 
-    /// Every page loads lib.js then enhance.js; together they stay small.
+    /// Every page loads lib.js then enhance.js; together they stay small (18 KiB, the same
+    /// budget as `assets_stay_within_their_byte_budget`, raised for the hub's windows).
     #[test]
     fn every_page_loads_the_enhancements() {
         assert!(
-            LIB.len() + ENHANCE.len() <= 16 * 1024,
+            LIB.len() + ENHANCE.len() <= 18 * 1024,
             "lib.js + enhance.js {}",
             LIB.len() + ENHANCE.len()
         );

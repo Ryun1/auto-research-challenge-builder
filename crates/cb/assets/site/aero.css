@@ -45,7 +45,7 @@
 
 /* The taskbar: a glass bar, its gloss a two-tone gradient over the bar's blue */
 body.aero .site-header {
-  min-height: 52px; padding-block: 0; gap: 6px 8px; color: #fff;
+  min-height: 52px; z-index: 100; padding-block: 0; gap: 6px 8px; color: #fff;
   background: linear-gradient(rgba(255, 255, 255, .22), rgba(255, 255, 255, .06) 50%, rgba(0, 0, 0, .12) 50%, rgba(0, 0, 0, .05)) var(--task);
   -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3);
   border-bottom: 1px solid rgba(0, 0, 0, .35); box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .25);
@@ -278,8 +278,34 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
   body.aero-home { background-attachment: scroll; }
   body.aero-home main { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
   body.aero-home .win { min-width: 0; resize: none; }
+  body.aero-home .caps, body.aero .mins { display: none; }
   body.aero-home .client, body.aero-home #challenges .client { padding: var(--s2); }
   body.aero-home .gadget dl { grid-template-columns: repeat(auto-fit, minmax(8em, 1fr)); }
+}
+
+/* Window controls (enhance.js), wide screens only: on a phone, or printed, every window
+   shows in the flow. A minimised window waits on the taskbar; a maximised one fills the page */
+@media screen and (min-width: 720px) {
+  body.aero-home .win.min { display: none; }
+  body.aero-home .gadget { grid-column: 2; }
+  /* !important: over the size a drag of the resize handle leaves on the window */
+  body.aero-home .win.max { position: fixed; inset: 52px 0 0 0; z-index: 90; resize: none; border-radius: 0; width: auto !important; height: auto !important; }
+  body.aero-home .cap {
+    width: 27px; height: 19px; padding: 0; border: 0; border-left: 1px solid rgba(0, 0, 0, .45); border-radius: 0;
+    color: #fff; font: 13px/1 var(--sans); text-shadow: 0 0 3px #000;
+    background: linear-gradient(rgba(255, 255, 255, .5), rgba(255, 255, 255, .15) 50%, transparent 50%) #6F8FBA;
+  }
+  body.aero-home .cap:first-child { border: 0; }
+  body.aero-home .cap:hover { background-color: #3C8DE0; }
+  body.aero-home .cap-close { width: 45px; background-color: #C0402F; }
+  body.aero-home .cap-close:hover { background-color: #E8513A; }
+  body.aero .mins { display: flex; gap: 4px; min-width: 0; }
+  body.aero .mins button {
+    max-width: 160px; height: 38px; overflow: hidden; color: #fff; white-space: nowrap; text-overflow: ellipsis;
+    border: 1px solid rgba(255, 255, 255, .35); border-radius: 4px;
+    background: linear-gradient(rgba(255, 255, 255, .25), rgba(255, 255, 255, .08) 50%, rgba(0, 0, 0, .12) 50%);
+  }
+  body.aero .mins button:hover { background-color: rgba(255, 255, 255, .15); }
 }
 
 /* Print: the plain look, no glass or gloss */

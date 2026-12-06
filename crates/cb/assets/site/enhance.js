@@ -18,7 +18,7 @@
     "aria-live": 1, "data-theme": 1
   });
   var TAGS = Object.freeze({
-    a: 1, bdi: 1, label: 1, li: 1, option: 1, p: 1, select: 1, span: 1, ul: 1
+    a: 1, bdi: 1, button: 1, label: 1, li: 1, option: 1, p: 1, select: 1, span: 1, ul: 1
   });
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   // The one way this file sets an attribute: a name from ATTRS, an href through safeUrl.
@@ -258,6 +258,50 @@
     show(named(location.hash) || cards[0].getAttribute("id").slice(5));
   }
 
+  // the hub's windows: minimise or close one to a button on the taskbar that restores it,
+  // maximise one (its button, or a double-click on its title bar); Escape restores the size.
+  // CB.winNext gives each window's whole class; the server's is exactly "win".
+  function windows() {
+    var wins = document.querySelectorAll("section.win");
+    var bar = document.querySelector(".site-header");
+    if (!wins.length || !bar) return;
+    var mins = el("span", "mins");
+    bar.insertBefore(mins, bar.querySelector(".site-header > .button.small"));
+    function set(w, action) { attr(w, "class", CB.winNext(w.getAttribute("class"), action)); }
+    each(wins, function (w) {
+      var caps = w.querySelector(".caps"), tb = w.querySelector(".tb"), wt = w.querySelector(".wt");
+      if (!caps || !tb || caps.firstChild) return;
+      var title = wt && wt.textContent ? wt.textContent : "Window";
+      function cap(b, label, action) {
+        attr(b, "aria-label", label);
+        b.addEventListener("click", function () {
+          set(w, action);
+          if (action !== "max") away();
+        });
+        add(caps, b);
+        return b;
+      }
+      // a minimised or closed window leaves its button on the taskbar, which takes the focus
+      function away() {
+        var r = attr(el("button", null, title), "aria-label", title);
+        r.addEventListener("click", function () {
+          set(w, "restore");
+          mins.removeChild(r);
+          first.focus();
+        });
+        add(mins, r);
+        r.focus();
+      }
+      var first = cap(el("button", "cap", "–"), "Minimise", "min");
+      cap(el("button", "cap", "□"), "Maximise", "max");
+      cap(el("button", "cap cap-close", "✕"), "Close", "close");
+      tb.addEventListener("dblclick", function (ev) { if (!caps.contains(ev.target)) set(w, "max"); });
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") each(wins, function (w) { set(w, "unmax"); });
+    });
+  }
+
   function guarded(f) {
     try { f(); } catch (e) { /* this feature stays as the server rendered it */ }
   }
@@ -270,5 +314,6 @@
     guarded(openPrs);
     guarded(menus);
     guarded(joinPicker);
+    guarded(windows);
   });
 })();
