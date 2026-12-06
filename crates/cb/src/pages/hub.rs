@@ -1,6 +1,8 @@
 //! The hub (`index.html`): a hero (the site's headline and intro, two buttons, the shield
 //! and a terminal typing a sample `cb score`), the five steps of entering, every challenge
-//! with its cost per check, the latest activity, and a "New here?" card.
+//! with its cost per check, the latest activity, and a "New here?" card. Under the Aero theme
+//! (`hub_aero`) it is a desktop instead: the Welcome window (the same headline, intro and
+//! buttons), the record gadget and the Challenges window around the same table.
 //!
 //! Every string from `challenges.json` is data: names, headlines and "when" go in through
 //! `untrusted_plain`, logins and ids through `untrusted`, links only through `Href`. No class
@@ -9,9 +11,10 @@
 
 use serde_json::Value;
 
+use super::aero::{self, WinIcon};
 use super::art;
 use super::brief::login;
-use super::config::SiteConfig;
+use super::config::{SiteConfig, Theme};
 use super::data::{ada, ada_cost, display_name};
 use super::html::{
     a, a_attrs, caption, el, stack_cell, stack_col, stack_row, stack_table, text, untrusted,
@@ -148,9 +151,8 @@ fn hero_term(c: &Value, cfg: &SiteConfig) -> Html {
     art::term(&dir, &lines, true)
 }
 
-/// The hero: the headline, the intro and two buttons; the shield over a wire mesh and the
-/// terminal (when a challenge that is not research is open).
-fn hero(open: &[&Value], cfg: &SiteConfig) -> Html {
+/// The hero's words: the headline (the page's one `<h1>`), the intro and two buttons.
+fn welcome(open: &[&Value], cfg: &SiteConfig) -> Html {
     let headline = cfg
         .headline
         .as_deref()
@@ -188,6 +190,13 @@ fn hero(open: &[&Value], cfg: &SiteConfig) -> Html {
         ));
     }
     copy.push(el("p", &[("class", "buttons")], buttons));
+    copy
+}
+
+/// The hero: the headline, the intro and two buttons; the shield over a wire mesh and the
+/// terminal (when a challenge that is not research is open).
+fn hero(open: &[&Value], cfg: &SiteConfig) -> Html {
+    let copy = welcome(open, cfg);
     let mut art = art::mesh(800, 520, 12, 8, art::seed("hub"), art::Mode::Wire, "bgmesh");
     art.push(art::shield(art::seed("hub shield")));
     // Research is not scored by `cb score`: only research open, no terminal.
@@ -463,19 +472,9 @@ fn new_here() -> Html {
     )
 }
 
-/// The hub's `<main>` content from `challenges.json`'s data.
-pub(crate) fn hub(data: &Value, cfg: &SiteConfig) -> Html {
-    let challenges: &[Value] = data["challenges"].as_array().map_or(&[], Vec::as_slice);
-    let upcoming: &[Value] = data["upcoming"].as_array().map_or(&[], Vec::as_slice);
-    let activity: &[Value] = data["activity"].as_array().map_or(&[], Vec::as_slice);
-    let open: Vec<&Value> = challenges
-        .iter()
-        .filter(|c| c["state"] == "open" || c["state"] == "pending")
-        .collect();
-
-    let mut main = hero(&open, cfg);
-    main.push(strip(&open));
-    let table = if challenges.is_empty() && upcoming.is_empty() {
+/// The challenges table, or a line saying none is open when there is nothing to list.
+fn challenges_or_none(challenges: &[Value], upcoming: &[Value]) -> Html {
+    if challenges.is_empty() && upcoming.is_empty() {
         el(
             "p",
             &[("class", "empty")],
@@ -483,8 +482,55 @@ pub(crate) fn hub(data: &Value, cfg: &SiteConfig) -> Html {
         )
     } else {
         challenges_table(challenges, upcoming)
-    };
-    main.push(section("challenges", "Challenges", None, table));
+    }
+}
+
+/// The open and pending challenges, in `challenges.json` order.
+fn open_of(challenges: &[Value]) -> Vec<&Value> {
+    challenges
+        .iter()
+        .filter(|c| c["state"] == "open" || c["state"] == "pending")
+        .collect()
+}
+
+/// The Aero hub's `<main>`: the Welcome window (the headline, the intro and both buttons),
+/// the record gadget (when an open challenge has a cost in ada), and the Challenges window
+/// around the challenges table. No strip, activity or "New here?" (People has the activity).
+fn hub_aero(data: &Value, cfg: &SiteConfig) -> Html {
+    let challenges: &[Value] = data["challenges"].as_array().map_or(&[], Vec::as_slice);
+    let upcoming: &[Value] = data["upcoming"].as_array().map_or(&[], Vec::as_slice);
+    let open = open_of(challenges);
+    let mut main = aero::window("welcome", "Welcome", WinIcon::Home, welcome(&open, cfg));
+    if let Some(g) = aero::gadget(&open) {
+        main.push(g);
+    }
+    main.push(aero::window(
+        "challenges",
+        "Challenges",
+        WinIcon::Folder,
+        challenges_or_none(challenges, upcoming),
+    ));
+    main
+}
+
+/// The hub's `<main>` content from `challenges.json`'s data.
+pub(crate) fn hub(data: &Value, cfg: &SiteConfig) -> Html {
+    if cfg.theme == Theme::Aero {
+        return hub_aero(data, cfg);
+    }
+    let challenges: &[Value] = data["challenges"].as_array().map_or(&[], Vec::as_slice);
+    let upcoming: &[Value] = data["upcoming"].as_array().map_or(&[], Vec::as_slice);
+    let activity: &[Value] = data["activity"].as_array().map_or(&[], Vec::as_slice);
+    let open = open_of(challenges);
+
+    let mut main = hero(&open, cfg);
+    main.push(strip(&open));
+    main.push(section(
+        "challenges",
+        "Challenges",
+        None,
+        challenges_or_none(challenges, upcoming),
+    ));
     let feed = if activity.is_empty() {
         el(
             "p",
@@ -1084,5 +1130,88 @@ mod tests {
                 assert!(r.contains(NO_ONE_YET), "{r}");
             }
         }
+    }
+
+    /// The Aero hub: the Welcome window (the one `<h1>`, the intro and both buttons), the
+    /// record gadget, then the Challenges window around the challenges table; nothing else.
+    #[test]
+    fn aero_hub_reads_in_order() {
+        let out = crate::pages::layout::aero_site("hub-aero-order");
+        let h = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert_eq!(html::dropped_attrs(), 0);
+        let main = &h[h.find("<main").unwrap()..h.find("</main>").unwrap()];
+        let at = |s: &str| main.find(s).unwrap_or_else(|| panic!("{s} in {main}"));
+        let order = [
+            "<section class=\"win\" id=\"welcome\">",
+            "<span class=\"wt\">Welcome</span>",
+            "<h1>",
+            "class=\"buttons\"",
+            "<aside class=\"gadget\"",
+            "<section class=\"win\" id=\"challenges\">",
+            "<table class=\"challenges stack\"",
+        ];
+        let pos: Vec<usize> = order.iter().map(|s| at(s)).collect();
+        assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+        assert_eq!(main.matches("<h1").count(), 1);
+        // The h1 is inside the Welcome window, before the Challenges one opens.
+        assert!(at("<h1>") < at("<aside class=\"gadget\""));
+        for gone in [
+            "class=\"strip\"",
+            "id=\"activity\"",
+            "id=\"new\"",
+            "class=\"bgmesh\"",
+            "<figure class=\"term\">",
+        ] {
+            assert!(!main.contains(gone), "{gone}");
+        }
+        // The fixture's record: its cost, how many times cheaper, and its holder.
+        let gadget = &main[at("<aside class=\"gadget\"")..at("</aside>")];
+        assert!(gadget.contains("₳") && gadget.contains('♛'), "{gadget}");
+        for bad in BAD {
+            assert!(!main.contains(bad), "{bad}");
+        }
+        assert_eq!(
+            crate::pages::layout::check_links(
+                &out,
+                "https://ryun1.github.io/cardano-pq-challenges"
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    /// With scripts off the Aero hub is whole: no button but the hidden theme button, every
+    /// `.caps` empty, and the structure rules hold.
+    #[test]
+    fn aero_hub_is_complete_without_script() {
+        let out = crate::pages::layout::aero_site("hub-aero-noscript");
+        let h = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let buttons: Vec<&str> = h
+            .split("<button")
+            .skip(1)
+            .map(|b| &b[..b.find('>').unwrap()])
+            .collect();
+        assert_eq!(buttons.len(), 1, "{buttons:?}");
+        assert!(
+            buttons[0].contains("theme") && buttons[0].contains(" hidden"),
+            "{buttons:?}"
+        );
+        let caps = h.matches("<span class=\"caps\">").count();
+        assert_eq!(caps, 2);
+        assert_eq!(h.matches("<span class=\"caps\"></span>").count(), caps);
+        assert_eq!(
+            crate::pages::layout::structure_problems(&h),
+            Vec::<String>::new()
+        );
+    }
+
+    /// The plain hub has no window and no gadget (its order is `the_fixture_hub_reads_in_order`).
+    #[test]
+    fn plain_hub_is_unchanged() {
+        let (out, _) = crate::pages::layout::fixture_site("hub-plain-nowin");
+        let h = std::fs::read_to_string(out.join("index.html")).unwrap();
+        for s in ["class=\"win\"", "class=\"gadget\"", "class=\"tb\"", "aero"] {
+            assert!(!h.contains(s), "{s}");
+        }
+        assert!(h.contains("<ol class=\"strip\"") && h.contains("<section class=\"hero\">"));
     }
 }

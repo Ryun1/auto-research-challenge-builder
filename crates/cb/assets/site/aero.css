@@ -12,6 +12,7 @@
   --gh1: #EAF6FD; --gh2: #D9F0FC; --gh3: #BEE6FD; --gh4: #A7D9F5;
   --th1: #FFFFFF; --th2: #F2F6FA; --pill-ok: #E3F6DC; --pill-bar: #FFF2D6;
   --shadow: 0 1px 2px rgba(10, 40, 80, .06), 0 10px 30px rgba(10, 60, 120, .06);
+  --w1: #0A3F86; --w2: #1576C9; --w3: #5CC2F2; --tb-ink: #0C1D33; --tb-glow: #FFF;
 }
 @media screen and (prefers-color-scheme: dark) {
   :root:not([data-theme=light]) {
@@ -24,6 +25,7 @@
     --gh1: #2D5582; --gh2: #224A75; --gh3: #1A3F68; --gh4: #1F4775;
     --th1: #18304F; --th2: #132843; --pill-ok: #16351A; --pill-bar: #3A2E10;
     --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 30px rgba(0, 0, 0, .25);
+    --w1: #030B18; --w2: #0A2547; --w3: #14507E; --tb-ink: #FFF; --tb-glow: #000;
   }
 }
 @media screen {
@@ -37,6 +39,7 @@
     --gh1: #2D5582; --gh2: #224A75; --gh3: #1A3F68; --gh4: #1F4775;
     --th1: #18304F; --th2: #132843; --pill-ok: #16351A; --pill-bar: #3A2E10;
     --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 30px rgba(0, 0, 0, .25);
+    --w1: #030B18; --w2: #0A2547; --w3: #14507E; --tb-ink: #FFF; --tb-glow: #000;
   }
 }
 
@@ -165,7 +168,7 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
   body.aero:not(.aero-home) .board { margin-top: 0; }
   body.aero:not(.aero-home) .hero-chart { margin-top: var(--s2); padding: var(--s2) var(--s3); }
   body.aero:not(.aero-home) .joincards > .joincard, body.aero:not(.aero-home) .doc > .prose { margin-top: 0; }
-  body.aero:not(.aero-home) thead th { background: linear-gradient(var(--th1), var(--th2)); }
+  body.aero thead th { background: linear-gradient(var(--th1), var(--th2)); }
   body.aero:not(.aero-home) .pill {
     padding: 2px 10px; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
   }
@@ -218,6 +221,65 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
 }
 @media screen and (min-width: 720px) {
   body.aero:not(.aero-home) th, body.aero:not(.aero-home) td { padding-inline: 10px; }
+}
+
+/* The hub: the desktop. Light streaks over the wallpaper's blue; the Welcome and Challenges
+   windows (a glass frame, a title bar, a white client) and the glass record gadget. A window
+   sits in the flow, so it reads as a panel with scripts off; its empty .caps takes no room */
+@media screen {
+  body.aero-home { background: url("aero-wall.svg") center / cover fixed no-repeat, linear-gradient(160deg, var(--w1), var(--w2) 55%, var(--w3)) fixed var(--w1); }
+  body.aero-home main { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 28px; align-items: start; }
+  body.aero-home main:not(:has(> .gadget)) { grid-template-columns: minmax(0, 1fr); }
+  body.aero-home main > #challenges { grid-column: 1 / -1; }
+  body.aero-home .win {
+    position: relative; display: flex; flex-direction: column; min-width: 300px; min-height: 140px; margin: 0;
+    padding: 0 7px 7px; overflow: hidden; resize: both; border: 1px solid var(--frame-edge); border-radius: 9px;
+    background: var(--frame); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .45), 0 14px 40px rgba(0, 20, 60, .35);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4);
+  }
+  body.aero-home .win::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, .2) 31%, rgba(255, 255, 255, .07) 40%, transparent 41%, transparent 62%, rgba(255, 255, 255, .12) 63%, transparent 70%);
+  }
+  body.aero-home .tb {
+    position: relative; display: flex; align-items: center; gap: 8px; flex: none; height: 34px; padding-left: 4px;
+    font-size: 14px; color: var(--tb-ink); text-shadow: 0 0 10px var(--tb-glow), 0 0 4px var(--tb-glow);
+  }
+  body.aero-home .wi { flex: none; width: 18px; height: 18px; }
+  body.aero-home .wi-a { fill: #4AA3EA; stroke: #0B4D9A; }
+  body.aero-home .wi-b { fill: #fff; }
+  body.aero-home .wi-c { fill: #F5C84C; stroke: #A8790C; }
+  body.aero-home .wi-d { fill: none; stroke: rgba(255, 255, 255, .6); }
+  body.aero-home .wt { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  body.aero-home .caps {
+    display: flex; align-self: flex-start; margin-left: auto; overflow: hidden;
+    border: 1px solid rgba(0, 0, 0, .45); border-top: 0; border-radius: 0 0 5px 5px; box-shadow: 0 1px 0 rgba(255, 255, 255, .4);
+  }
+  body.aero-home .caps:empty { display: none; }
+  body.aero-home .client {
+    position: relative; flex: 1; overflow: auto; padding: clamp(20px, 2.8vw, 34px);
+    background: var(--card); border: 1px solid var(--frame-edge); border-radius: 2px;
+  }
+  body.aero-home #welcome h1 { font-weight: 400; font-size: clamp(30px, 4vw, 44px); }
+  body.aero-home #challenges .client { padding: var(--s2) var(--s3) var(--s1); }
+  body.aero-home .gadget {
+    padding: 20px 22px; border: 1px solid rgba(255, 255, 255, .45); border-radius: 12px; color: #fff;
+    background: linear-gradient(rgba(255, 255, 255, .14), rgba(255, 255, 255, .04) 48%, transparent 48%) rgba(6, 36, 84, .76);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6), 0 10px 30px rgba(0, 20, 60, .3); text-shadow: 0 1px 2px rgba(0, 20, 60, .6);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  }
+  body.aero-home .gadget dl { display: grid; gap: 14px; margin: 0; }
+  body.aero-home .gadget dt { color: inherit; font-size: 13px; }
+  body.aero-home .gadget dd { margin: 0; font: 600 28px/1.15 var(--mono); }
+  body.aero-home .gadget dd.gold { color: #FFD659; font-size: 22px; overflow-wrap: anywhere; }
+  body.aero-home .gadget small { display: block; margin-top: 2px; font: 400 13px var(--sans); }
+}
+@media screen and (max-width: 719.98px) {
+  body.aero-home { background-attachment: scroll; }
+  body.aero-home main { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+  body.aero-home .win { min-width: 0; resize: none; }
+  body.aero-home .client, body.aero-home #challenges .client { padding: var(--s2); }
+  body.aero-home .gadget dl { grid-template-columns: repeat(auto-fit, minmax(8em, 1fr)); }
 }
 
 /* Print: the plain look, no glass or gloss */

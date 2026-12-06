@@ -32,6 +32,7 @@ use crate::pipeline::{current_record, read_results};
 use serde_json::{json, Value};
 use std::path::Path;
 
+mod aero;
 mod art;
 mod brief;
 mod challenge;
@@ -1579,7 +1580,10 @@ mod tests {
         // Aero prints plain: the page's sky is for screens (inside `@media screen {`).
         let sky = "body.aero:not(.aero-home) { background: var(--bg); }";
         let at = AERO_CSS.find(sky).expect("the sky rule");
-        let open = AERO_CSS[..at].rfind("@media screen {").expect("a screen block") + 15;
+        let open = AERO_CSS[..at]
+            .rfind("@media screen {")
+            .expect("a screen block")
+            + 15;
         let between = &AERO_CSS[open..at];
         assert_eq!(between.matches('{').count(), between.matches('}').count());
     }
@@ -1787,10 +1791,14 @@ mod tests {
                             .unwrap_or("")
                             .trim()
                             .to_string();
-                        if !head.starts_with("@media") {
+                        // An `@media` head ends with `;`, so the first rule inside it has a
+                        // head of its own (not "@media … selector").
+                        if head.starts_with("@media") {
+                            sel.push(';');
+                        } else {
                             depth += 1;
+                            sel.push(' ');
                         }
-                        sel.push(' ');
                     }
                     '}' => {
                         depth = depth.saturating_sub(1);
@@ -1829,7 +1837,7 @@ mod tests {
         // Classes a page carries without a rule of their own: script hooks (a script finds
         // the element by them) and names that say what an element is where the look comes
         // from its other class or its element. Each must still be written and still unstyled.
-        const NAMES: [&str; 17] = [
+        const NAMES: [&str; 19] = [
             // enhance.js: the theme button, <html>, the open-PR list
             "js",
             "pr-list",
@@ -1851,6 +1859,9 @@ mod tests {
             "enter-lead",
             "agent-lead",
             "ctx-p",
+            // an Aero window icon's name: its shapes carry the colours (.wi-a … .wi-d)
+            "wi-home",
+            "wi-folder",
         ];
         for n in NAMES {
             assert!(
