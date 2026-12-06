@@ -267,7 +267,7 @@
     if (!wins.length || !bar) return;
     var mins = el("span", "mins");
     bar.insertBefore(mins, bar.querySelector(".site-header > .button.small"));
-    var gos = [], wide = matchMedia("(min-width: 720px)");
+    var gos = [], fits = [], wide = matchMedia("(min-width: 720px)");
     each(wins, function (w) {
       var caps = w.querySelector(".caps"), tb = w.querySelector(".tb"), wt = w.querySelector(".wt");
       if (!caps || !tb || caps.firstChild) return;
@@ -291,7 +291,7 @@
           add(mins, r);
           r.focus();
         }
-        fit();
+        fits.forEach(function (f) { f(); });
       }
       function cap(b, label, action) {
         attr(b, "aria-label", label);
@@ -307,7 +307,8 @@
         if (caps.offsetWidth && !caps.contains(ev.target)) go("max");
       });
       // dragged by the title bar (wide screens, a plain window, a primary pointer, not the
-      // buttons), kept on screen, its title bar below the 52px taskbar; refit on restore, resize
+      // buttons), kept on screen, its title bar below the 52px taskbar (or at home, offset 0);
+      // only a dragged window is refit, on a resize or any window's change of state
       var wx = 0, wy = 0, d = null;
       function move(x, y) {
         var b = w.getBoundingClientRect(), h = document.documentElement, lx = wx - b.x, ly = wy - b.y;
@@ -316,7 +317,7 @@
         w.style.setProperty("--wx", (wx = CB.winClamp(x, lx, hx)) + "px"); w.style.setProperty("--wy", (wy = CB.winClamp(y, ly, hy)) + "px");
       }
       function plain() { return wide.matches && w.getAttribute("class") === "win"; }
-      function fit() { if (plain()) move(wx, wy); }
+      function fit() { if (plain() && (wx || wy)) move(wx, wy); }
       window.addEventListener("resize", fit);
       tb.addEventListener("pointerdown", function (ev) {
         if (ev.button || !ev.isPrimary || caps.contains(ev.target) || !plain()) return;
@@ -326,6 +327,7 @@
       tb.addEventListener("pointermove", function (ev) { if (d) move(ev.clientX - d[0], ev.clientY - d[1]); });
       tb.addEventListener("lostpointercapture", function () { d = null; });
       gos.push(go);
+      fits.push(fit);
     });
     document.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape") gos.forEach(function (go) { go("unmax"); });

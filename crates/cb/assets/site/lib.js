@@ -69,8 +69,8 @@
     return c;
   }
 
-  // A drag offset: v whole, in [lo, hi] (lo wins if hi < lo), 0 for a non-number.
-  function winClamp(v, lo, hi) { return Math.round(Math.max(lo, Math.min(v, hi))) || 0; }
+  // A drag offset: v whole, in [lo, hi] widened to take in 0 (home), 0 for a non-number.
+  function winClamp(v, lo, hi) { return Math.round(Math.max(Math.min(lo, 0), Math.min(v, Math.max(hi, 0)))) || 0; }
 
   var CB = Object.freeze({
     relTime: relTime,
