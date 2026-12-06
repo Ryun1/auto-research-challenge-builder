@@ -75,16 +75,18 @@ fn icon(kind: WinIcon) -> Html {
 }
 
 /// `<section class="win" id>`: the title bar (icon, title, an empty `.caps` for the script's
-/// caption buttons), then the client area holding `body`.
-pub(crate) fn window(id: &str, title: &str, icon_kind: WinIcon, body: Html) -> Html {
+/// caption buttons), then the client area holding `body`. The title, id `<id>-t`, names the
+/// region. `id` is a literal, never data.
+pub(crate) fn window(id: &'static str, title: &str, icon_kind: WinIcon, body: Html) -> Html {
+    let tid = format!("{id}-t");
     let bar = Html::concat([
         icon(icon_kind),
-        el("span", &[("class", "wt")], text(title)),
+        el("span", &[("class", "wt"), ("id", &tid)], text(title)),
         el("span", &[("class", "caps")], Html::default()),
     ]);
     el(
         "section",
-        &[("class", "win"), ("id", id)],
+        &[("class", "win"), ("id", id), ("aria-labelledby", &tid)],
         Html::concat([
             el("div", &[("class", "tb")], bar),
             el("div", &[("class", "client")], body),
@@ -190,11 +192,16 @@ mod tests {
     #[test]
     fn window_is_a_title_bar_over_a_client() {
         let w = window("welcome", "Welcome", WinIcon::Home, text("hi")).to_string();
-        assert!(w.starts_with("<section class=\"win\" id=\"welcome\"><div class=\"tb\"><svg class=\"wi wi-home\" aria-hidden=\"true\""), "{w}");
-        assert!(w.contains("<span class=\"wt\">Welcome</span><span class=\"caps\"></span></div><div class=\"client\">hi</div></section>"), "{w}");
+        assert!(w.starts_with("<section class=\"win\" id=\"welcome\" aria-labelledby=\"welcome-t\"><div class=\"tb\"><svg class=\"wi wi-home\" aria-hidden=\"true\""), "{w}");
+        assert!(w.contains("<span class=\"wt\" id=\"welcome-t\">Welcome</span><span class=\"caps\"></span></div><div class=\"client\">hi</div></section>"), "{w}");
         let f = window("challenges", "Challenges", WinIcon::Folder, Html::default()).to_string();
         assert!(
             f.contains("<svg class=\"wi wi-folder\" aria-hidden=\"true\""),
+            "{f}"
+        );
+        assert!(
+            f.starts_with("<section class=\"win\" id=\"challenges\" aria-labelledby=\"challenges-t\">")
+                && f.contains("<span class=\"wt\" id=\"challenges-t\">Challenges</span>"),
             "{f}"
         );
     }

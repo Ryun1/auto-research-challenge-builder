@@ -1142,12 +1142,12 @@ mod tests {
         let main = &h[h.find("<main").unwrap()..h.find("</main>").unwrap()];
         let at = |s: &str| main.find(s).unwrap_or_else(|| panic!("{s} in {main}"));
         let order = [
-            "<section class=\"win\" id=\"welcome\">",
-            "<span class=\"wt\">Welcome</span>",
+            "<section class=\"win\" id=\"welcome\" aria-labelledby=\"welcome-t\">",
+            "<span class=\"wt\" id=\"welcome-t\">Welcome</span>",
             "<h1>",
             "class=\"buttons\"",
             "<aside class=\"gadget\"",
-            "<section class=\"win\" id=\"challenges\">",
+            "<section class=\"win\" id=\"challenges\" aria-labelledby=\"challenges-t\">",
             "<table class=\"challenges stack\"",
         ];
         let pos: Vec<usize> = order.iter().map(|s| at(s)).collect();
