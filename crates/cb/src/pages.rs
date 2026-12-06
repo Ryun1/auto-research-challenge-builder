@@ -1604,6 +1604,9 @@ mod tests {
             max.contains("z-index: 90;") && max.contains("resize: none"),
             "{max}"
         );
+        // The script's caption buttons do not print.
+        let print = &AERO_CSS[AERO_CSS.find("@media print {").expect("a print block")..];
+        assert!(print.contains("body.aero .caps { display: none; }"));
         let bar = rule("body.aero .site-header {");
         assert!(
             bar.contains("min-height: 52px;") && bar.contains("z-index: 100;"),

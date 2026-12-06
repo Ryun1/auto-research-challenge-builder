@@ -267,38 +267,47 @@
     if (!wins.length || !bar) return;
     var mins = el("span", "mins");
     bar.insertBefore(mins, bar.querySelector(".site-header > .button.small"));
-    function set(w, action) { attr(w, "class", CB.winNext(w.getAttribute("class"), action)); }
+    var gos = [];
     each(wins, function (w) {
       var caps = w.querySelector(".caps"), tb = w.querySelector(".tb"), wt = w.querySelector(".wt");
       if (!caps || !tb || caps.firstChild) return;
-      var title = wt && wt.textContent ? wt.textContent : "Window";
+      var title = wt && wt.textContent ? wt.textContent : "Window", r = null;
+      // Every change of state comes through here, so the taskbar always matches: a minimised
+      // or closed window has exactly one button there (which takes the focus), any other none.
+      function go(action) {
+        attr(w, "class", CB.winNext(w.getAttribute("class"), action));
+        var min = w.getAttribute("class") === "win min";
+        if (!min && r) {
+          mins.removeChild(r);
+          r = null;
+        }
+        if (min && !r) {
+          r = attr(el("button", null, title), "aria-label", title);
+          r.addEventListener("click", function () {
+            go("restore");
+            first.focus();
+          });
+          add(mins, r);
+        }
+        if (min) r.focus();
+      }
       function cap(b, label, action) {
         attr(b, "aria-label", label);
-        b.addEventListener("click", function () {
-          set(w, action);
-          if (action !== "max") away();
-        });
+        b.addEventListener("click", function () { go(action); });
         add(caps, b);
         return b;
-      }
-      // a minimised or closed window leaves its button on the taskbar, which takes the focus
-      function away() {
-        var r = attr(el("button", null, title), "aria-label", title);
-        r.addEventListener("click", function () {
-          set(w, "restore");
-          mins.removeChild(r);
-          first.focus();
-        });
-        add(mins, r);
-        r.focus();
       }
       var first = cap(el("button", "cap", "–"), "Minimise", "min");
       cap(el("button", "cap", "□"), "Maximise", "max");
       cap(el("button", "cap cap-close", "✕"), "Close", "close");
-      tb.addEventListener("dblclick", function (ev) { if (!caps.contains(ev.target)) set(w, "max"); });
+      // not on the buttons, and not while they are hidden (a phone: the windows stay still)
+      tb.addEventListener("dblclick", function (ev) {
+        if (caps.offsetWidth && !caps.contains(ev.target)) go("max");
+      });
+      gos.push(go);
     });
     document.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape") each(wins, function (w) { set(w, "unmax"); });
+      if (ev.key === "Escape") gos.forEach(function (go) { go("unmax"); });
     });
   }
 

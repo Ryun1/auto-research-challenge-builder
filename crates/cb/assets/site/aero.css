@@ -310,6 +310,7 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
 
 /* Print: the plain look, no glass or gloss */
 @media print {
+  body.aero .caps { display: none; }
   body.aero .site-footer { background: none; color: var(--dim); box-shadow: none; text-shadow: none; border-top: 1px solid var(--line); }
   body.aero .site-footer a { color: var(--accent); }
   body.aero .foottitle { color: var(--ink); }
