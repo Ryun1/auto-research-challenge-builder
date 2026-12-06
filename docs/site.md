@@ -251,13 +251,57 @@ What each key does:
 
 ### Aero theme
 
-`theme = "aero"` selects the Aero look. This key only sets the theme and its
-accent rules; the markup and style sheet for it come in later changes. Because
-the aero backgrounds differ from the plain ones, `accent` must also reach at
-least 4.5:1 on the aero light paper `#EEF4FA` and light surface `#FFFFFF`, and
-`accent_dark` on the aero dark paper `#08121F` and dark surface `#0E1D33`, in
-addition to the plain backgrounds above. A colour that passes the plain
-backgrounds can still be refused, with a message naming the aero background.
+`theme = "aero"` (cb 0.6.0) gives the site a Windows 7 Aero look. It changes
+the markup and style only: every page's content, URL and data are the same as
+under `plain`. A plain site's pages and style sheets are unchanged; the shared
+scripts (`lib.js`, `enhance.js`) gain the window code, which does nothing
+without Aero windows. The site writes two more files, `assets/aero.css` (at most
+20,480 bytes) and the wallpaper `assets/aero-wall.svg`, and links the sheet
+after `accent.css`.
+
+- **The hub is a desktop.** A glass taskbar runs along the top. On it sit the
+  orb and the site title, the Challenges menu and the theme button. Below it
+  are two windows, Welcome and Challenges, and a glass gadget for the best
+  result so far (its cost per check in ₳, how much cheaper that is than the
+  start, and the holder's crown). Each window has minimise,
+  maximise and close buttons, added by the script. A minimised or closed
+  window becomes a button on the taskbar, and clicking it restores the window.
+  A double-click on a title bar maximises the window or puts it back, and Esc
+  puts a maximised window back. A window can be resized by its corner, and on
+  a wide screen (720 px and up) dragged by its title bar; it stays on screen,
+  below the taskbar.
+- **Inner pages are calm cards.** Challenge, submission, research and the
+  other pages keep their layout, set as white cards on a pale sky. They have
+  no windows and no controls.
+- **The orb is the brand.** The taskbar carries the orb with the site title.
+  The footer carries the block wordmark.
+- **Without script** the hub still shows both windows and the gadget in order,
+  with no buttons and nothing hidden. The buttons, the taskbar restore buttons
+  and dragging all need script.
+- **On a phone** (under 720 px) the windows stack in one column and stay put:
+  no title-bar buttons, no dragging and no resizing.
+- **Printed**, a page is plain: the controls are hidden, the footer loses its
+  glass, and the cards print without the sky.
+- **Motion and colour scheme.** The plain site's reduced-motion rules still
+  apply, so the terminal shows at once when motion is reduced.
+  `prefers-color-scheme: dark`, or the theme button, switches to the dark
+  palette.
+- **Accent contrast.** Because the aero backgrounds differ from the plain
+  ones, `accent` must also reach at least 4.5:1 on the aero light paper
+  `#EEF4FA` and light surface `#FFFFFF`, and `accent_dark` on the aero dark
+  paper `#08121F` and dark surface `#0E1D33`, in addition to the plain
+  backgrounds above. A colour that passes the plain backgrounds can still be
+  refused, with a message naming the aero background.
+
+To preview it on the test fixture:
+
+```sh
+cargo test -p cb write_aero_fixture_site -- --ignored --nocapture
+```
+
+This writes the site to `target/site-aero`, or to `$CB_SITE_OUT`. The plain
+fixture is `write_fixture_site`, which writes `target/site-fixture`. Open
+`index.html` in a browser.
 
 ### Two examples
 
@@ -1234,8 +1278,8 @@ step.
 
 The script scan (`pages::script_check`) and the byte budgets run with
 `cargo test` too. The budgets: `style.css` at most 32 KiB, `lib.js` and
-`enhance.js` together at most 16 KiB, `research.js` at most 34 KiB, the font at
-most 60 KiB and `accent.css` at most 256 bytes.
+`enhance.js` together at most 19 KiB, `research.js` at most 34 KiB, the font at
+most 60 KiB and `accent.css` at most 256 bytes and `aero.css` at most 20,480 bytes.
 
 ## Known limits and what is not verified
 
