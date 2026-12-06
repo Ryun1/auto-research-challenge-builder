@@ -16,6 +16,11 @@ pub(crate) const PAPER_LIGHT: &str = "#F7F7F5";
 pub(crate) const PAPER_DARK: &str = "#0E1016";
 pub(crate) const SURFACE_LIGHT: &str = "#FFFFFF";
 pub(crate) const SURFACE_DARK: &str = "#161922";
+/// The same two backgrounds under `theme = "aero"`; its accents are checked against these as well.
+pub(crate) const AERO_PAPER_LIGHT: &str = "#EEF4FA";
+pub(crate) const AERO_PAPER_DARK: &str = "#08121F";
+pub(crate) const AERO_SURFACE_LIGHT: &str = "#FFFFFF";
+pub(crate) const AERO_SURFACE_DARK: &str = "#0E1D33";
 /// (light, dark)
 pub(crate) const DEFAULT_ACCENT: (&str, &str) = ("#0F6B7A", "#5CC3D1");
 /// WCAG AA for normal text.
@@ -46,6 +51,14 @@ fn is_join(s: &str) -> bool {
         })
 }
 
+/// The look of the site: `plain` (the default) or `aero`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize)]
+pub(crate) enum Theme {
+    #[default]
+    Plain,
+    Aero,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SiteConfig {
     pub title: String,
@@ -67,6 +80,7 @@ pub(crate) struct SiteConfig {
     pub wordmark: Option<String>,
     /// The join script, `scripts/[a-z0-9_-]+.sh`, relative to the repo root.
     pub join: Option<String>,
+    pub theme: Theme,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -94,6 +108,7 @@ impl Default for SiteConfig {
             headline: None,
             wordmark: None,
             join: None,
+            theme: Theme::Plain,
         }
     }
 }
@@ -119,6 +134,7 @@ struct RawSite {
     headline: Option<String>,
     wordmark: Option<String>,
     join: Option<String>,
+    theme: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -246,18 +262,27 @@ pub(crate) fn contrast(a: &str, b: &str) -> Option<f64> {
     Some((hi + 0.05) / (lo + 0.05))
 }
 
+/// The backgrounds an accent is held to: the plain pair, and the aero pair too under aero.
+fn backgrounds<'a>(plain: [&'a str; 2], aero_pair: [&'a str; 2], aero: bool) -> Vec<&'a str> {
+    let mut v = plain.to_vec();
+    if aero {
+        v.extend(aero_pair);
+    }
+    v
+}
+
 /// An accent given in `site.toml`, lower-cased, or the default.
 fn accent(
     p: &mut Vec<String>,
     field: &str,
     v: Option<String>,
-    backgrounds: [&str; 2],
+    backgrounds: &[&str],
     default: &str,
 ) -> String {
     let Some(v) = v else {
         return default.to_ascii_lowercase();
     };
-    for bg in backgrounds {
+    for &bg in backgrounds {
         match contrast(&v, bg) {
             None => {
                 p.push(format!("{field}: #rrggbb"));
@@ -304,18 +329,35 @@ pub(crate) fn parse(src: &str) -> Result<SiteConfig, Vec<String>> {
             p.push("repo: owner/name, [A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}".into());
         }
     }
+    let theme = match s.theme.as_deref() {
+        None | Some("plain") => Theme::Plain,
+        Some("aero") => Theme::Aero,
+        Some(_) => {
+            p.push("theme: \"plain\" or \"aero\"".into());
+            Theme::Plain
+        }
+    };
+    let aero = theme == Theme::Aero;
     let accent_light = accent(
         &mut p,
         "accent",
         s.accent,
-        [PAPER_LIGHT, SURFACE_LIGHT],
+        &backgrounds(
+            [PAPER_LIGHT, SURFACE_LIGHT],
+            [AERO_PAPER_LIGHT, AERO_SURFACE_LIGHT],
+            aero,
+        ),
         DEFAULT_ACCENT.0,
     );
     let accent_dark = accent(
         &mut p,
         "accent_dark",
         s.accent_dark,
-        [PAPER_DARK, SURFACE_DARK],
+        &backgrounds(
+            [PAPER_DARK, SURFACE_DARK],
+            [AERO_PAPER_DARK, AERO_SURFACE_DARK],
+            aero,
+        ),
         DEFAULT_ACCENT.1,
     );
     let setup = s.setup.unwrap_or_default();
@@ -399,6 +441,7 @@ pub(crate) fn parse(src: &str) -> Result<SiteConfig, Vec<String>> {
         headline: s.headline,
         wordmark: s.wordmark,
         join: s.join,
+        theme,
     })
 }
 
@@ -649,6 +692,61 @@ mod tests {
             Vec::<String>::new(),
             "docs/site.md does not name these keys"
         );
+    }
+
+    #[test]
+    fn theme_defaults_to_plain() {
+        assert_eq!(
+            parse("[site]\ntitle = \"t\"\n").unwrap().theme,
+            Theme::Plain
+        );
+        assert_eq!(SiteConfig::default().theme, Theme::Plain);
+    }
+
+    #[test]
+    fn theme_aero_parses() {
+        let c = parse("[site]\ntitle = \"t\"\ntheme = \"aero\"\n").unwrap();
+        assert_eq!(c.theme, Theme::Aero);
+        let c = parse("[site]\ntitle = \"t\"\ntheme = \"plain\"\n").unwrap();
+        assert_eq!(c.theme, Theme::Plain);
+    }
+
+    #[test]
+    fn theme_unknown_is_refused() {
+        let e = parse("[site]\ntitle = \"t\"\ntheme = \"vista\"\n").unwrap_err();
+        assert_eq!(e.len(), 1);
+        assert!(
+            e[0].contains("theme") && e[0].contains("plain") && e[0].contains("aero"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn aero_accent_meets_contrast_on_aero_backgrounds() {
+        // Passes the plain light backgrounds, fails the aero paper: the choice proves the aero check.
+        let near = "#127c8c";
+        for bg in [PAPER_LIGHT, SURFACE_LIGHT] {
+            assert!(contrast(near, bg).unwrap() >= MIN_CONTRAST, "{bg}");
+        }
+        assert!(contrast(near, AERO_PAPER_LIGHT).unwrap() < MIN_CONTRAST);
+        let src = |theme: &str| {
+            format!("[site]\ntitle = \"t\"\ntheme = \"{theme}\"\naccent = \"{near}\"\n")
+        };
+        assert!(parse(&src("plain")).is_ok());
+        let e = parse(&src("aero")).unwrap_err();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].starts_with("accent: contrast") && e[0].contains("#EEF4FA"),
+            "{e:?}"
+        );
+        let ok = "[site]\ntitle = \"t\"\ntheme = \"aero\"\naccent = \"#1d5fd6\"\n";
+        assert!(parse(ok).is_ok());
+        // The dark accent is held on the aero dark backgrounds too.
+        let dark = "[site]\ntitle = \"t\"\ntheme = \"aero\"\naccent_dark = \"#5cc3d1\"\n";
+        assert!(parse(dark).is_ok());
+        for bg in [AERO_PAPER_DARK, AERO_SURFACE_DARK] {
+            assert!(contrast("#5cc3d1", bg).unwrap() >= MIN_CONTRAST, "{bg}");
+        }
     }
 
     #[test]

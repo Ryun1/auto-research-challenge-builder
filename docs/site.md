@@ -186,6 +186,7 @@ Lengths are counted in characters.
 | `headline` | Not blank; at most 120 characters; no control, bidi or zero-width character. | the hub's default headline |
 | `wordmark` | Not blank; at most 4 lines of at most 60 columns, of printable ASCII, `·` (U+00B7), `×` (U+00D7), arrows (U+2190–U+21FF), box drawing (U+2500–U+257F), blocks (U+2580–U+259F) and geometric shapes (U+25A0–U+25FF, such as `●`). | the site title, as plain text |
 | `join` | A relative path `scripts/<name>.sh`, the name of `a-z 0-9 _ -`. | none: the setup lines and `cb work` |
+| `theme` | `"plain"` or `"aero"`. Under `aero` the accents are also held to 4.5:1 on the aero backgrounds (see "Aero theme"). | `plain` |
 | `[[upcoming]]` | At most 8 entries. | none |
 | `[[upcoming]]` `slug` | Required: lower-case letters, digits and `-`, 3 to 63 characters, starting with a letter or digit. | |
 | `[[upcoming]]` `title` | Required; not blank; at most 120 characters. | |
@@ -234,6 +235,19 @@ What each key does:
   place of the site title (in the header from cb 0.5.0). It is shown as text,
   hidden from screen readers; the header's link keeps the site title as its
   `aria-label`.
+- `theme`: the look of the site, `"plain"` or `"aero"`; anything else is
+  refused, naming both.
+
+### Aero theme
+
+`theme = "aero"` selects the Aero look. This key only sets the theme and its
+accent rules; the markup and style sheet for it come in later changes. Because
+the aero backgrounds differ from the plain ones, `accent` must also reach at
+least 4.5:1 on the aero light paper `#EEF4FA` and light surface `#FFFFFF`, and
+`accent_dark` on the aero dark paper `#08121F` and dark surface `#0E1D33`, in
+addition to the plain backgrounds above. A colour that passes the plain
+backgrounds can still be refused, with a message naming the aero background.
+
 - `join`: the repository's join script. With it, a patch-mode challenge's
   generated agent prompt and "By hand" commands run `<join> <slug>`, then
   `source .cb/env` (the script runs as a child process, so the pinned `cb` it
