@@ -1815,6 +1815,21 @@ mod tests {
         assert!(!css.contains(".menupanel :focus-visible { outline-color: #fff"));
     }
 
+    /// A caption button's focus ring is drawn inside it, in the window-controls block: `.caps`
+    /// clips anything outside, so the default outer ring would not show.
+    #[test]
+    fn aero_caption_focus_is_visible() {
+        let css = super::super::AERO_CSS;
+        let wide = css
+            .find("@media screen and (min-width: 720px) {\n  body.aero-home .win.min")
+            .expect("window controls block");
+        let ring = css
+            .find("body.aero-home .cap:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }")
+            .expect("caption ring");
+        assert!(wide < ring && !css[wide..ring].contains("\n}"));
+        assert!(!css.contains(".cap:focus-visible { outline: none"));
+    }
+
     #[test]
     fn aero_phone_rules_present() {
         let css = super::super::AERO_CSS;

@@ -1,6 +1,6 @@
 /* The Aero theme's sheet, written by `cb feed` only for `theme = "aero"`; linked after
-   accent.css (so the accent stays the site's own). The shell and page rules follow the tokens.
-   Every rule is scoped under body.aero; nothing moves. Dark is for screens. */
+   accent.css (so the accent stays the site's own).
+   Every rule is scoped under body.aero. Dark is for screens. */
 :root {
   --bg: #EEF4FA; --card: #FFFFFF; --ink: #10233A; --dim: #4A5D74; --faint: #8FA3B8;
   --line: #C5D5E6; --soft: #E1ECF7;
@@ -43,7 +43,7 @@
   }
 }
 
-/* The taskbar: a glass bar, its gloss a two-tone gradient over the bar's blue */
+/* The taskbar: glass, a two-tone gloss over the bar's blue */
 body.aero .site-header {
   min-height: 52px; z-index: 100; padding-block: 0; gap: 6px 8px; color: #fff;
   background: linear-gradient(rgba(255, 255, 255, .22), rgba(255, 255, 255, .06) 50%, rgba(0, 0, 0, .12) 50%, rgba(0, 0, 0, .05)) var(--task);
@@ -58,7 +58,7 @@ body.aero .brand-orb {
   color: #fff; font-weight: 600; font-size: 17px; text-shadow: 0 0 8px rgba(0, 0, 0, .4);
 }
 body.aero .brandtitle { overflow: hidden; text-overflow: ellipsis; }
-/* The orb: the ball's gradient and gloss are its background; the rim, shield and tick are drawn */
+/* The orb: gradient and gloss in the background; rim, shield and tick drawn */
 body.aero .orb {
   flex: none; width: 34px; height: 34px; border-radius: 50%;
   background: radial-gradient(ellipse 64% 40% at 50% 27%, rgba(255, 255, 255, .85), rgba(255, 255, 255, .05) 97%, transparent),
@@ -156,8 +156,8 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
   body.aero .site-footer { padding-inline: var(--s2); }
 }
 
-/* Inner pages: calm white cards on the pale sky, for screens only (a page prints plain).
-   The hero stays open; its board and its chart are cards */
+/* Inner pages, screens only: white cards on the pale sky. The hero stays open; its board
+   and its chart are cards */
 @media screen {
   body.aero:not(.aero-home) { background: var(--bg); }
   body.aero:not(.aero-home) main > section:not(.hero), body.aero:not(.aero-home) .board,
@@ -223,9 +223,9 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
   body.aero:not(.aero-home) th, body.aero:not(.aero-home) td { padding-inline: 10px; }
 }
 
-/* The hub: the desktop. Light streaks over the wallpaper's blue; the Welcome and Challenges
-   windows (a glass frame, a title bar, a white client) and the glass record gadget. A window
-   sits in the flow, so it reads as a panel with scripts off; its empty .caps takes no room */
+/* The hub: the desktop. The wallpaper; the Welcome and Challenges windows (a glass frame, a
+   title bar, a white client) and the glass record gadget. A window sits in the flow, so it
+   reads as a panel with scripts off; its empty .caps takes no room */
 @media screen {
   body.aero-home { background: url("aero-wall.svg") center / cover fixed no-repeat, linear-gradient(160deg, var(--w1), var(--w2) 55%, var(--w3)) fixed var(--w1); }
   body.aero-home main { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 28px; align-items: start; }
@@ -283,16 +283,19 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
   body.aero-home .gadget dl { grid-template-columns: repeat(auto-fit, minmax(8em, 1fr)); }
 }
 
-/* Window controls (enhance.js), wide screens only: on a phone, or printed, every window
-   shows in the flow. A minimised window waits on the taskbar; a maximised one fills the page;
-   a dragged one is offset by --wx/--wy */
+/* Window controls (enhance.js), wide screens only (a phone or a print shows every window in
+   the flow). Minimised: on the taskbar; maximised: fills the page; dragged: --wx/--wy */
 @media screen and (min-width: 720px) {
   body.aero-home .win.min { display: none; }
   body.aero-home .gadget { grid-column: 2; }
-  /* !important: over the size a drag of the resize handle leaves on the window */
+  /* every window minimised: the footer stays at the bottom */
+  body.aero-home { display: flex; flex-direction: column; min-height: 100vh; }
+  body.aero-home main { flex: 1; width: 100%; }
+  body.aero-home .site-footer { width: 100%; }
   body.aero-home .win { translate: var(--wx, 0) var(--wy, 0); }
   body.aero-home .win:is(:hover, :focus-within) { z-index: 1; }
   body.aero-home .tb { touch-action: none; user-select: none; }
+  /* !important: over the size a drag of the resize handle leaves on the window */
   body.aero-home .win.max { position: fixed; inset: 52px 0 0 0; z-index: 90; translate: none; resize: none; border-radius: 0; width: auto !important; height: auto !important; }
   body.aero-home .cap {
     width: 27px; height: 19px; padding: 0; border: 0; border-left: 1px solid rgba(0, 0, 0, .45); border-radius: 0;
@@ -303,6 +306,8 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
   body.aero-home .cap:hover { background-color: #3C8DE0; }
   body.aero-home .cap-close { width: 45px; background-color: #C0402F; }
   body.aero-home .cap-close:hover { background-color: #E8513A; }
+  /* inset: .caps clips an outer ring */
+  body.aero-home .cap:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
   body.aero .mins { display: flex; gap: 4px; min-width: 0; }
   body.aero .mins button {
     max-width: 160px; height: 38px; overflow: hidden; color: #fff; white-space: nowrap; text-overflow: ellipsis;
