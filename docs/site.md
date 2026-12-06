@@ -251,9 +251,12 @@ What each key does:
 
 ### Aero theme
 
-`theme = "aero"` (cb 0.6.0) gives the site a Windows 7 Aero look. It changes
-the markup and style only: every page's content, URL and data are the same as
-under `plain`. A plain site's pages and style sheets are unchanged; the shared
+`theme = "aero"` (cb 0.6.0) gives the site a Windows 7 Aero look. Every page's
+URL and data are the same as under `plain`, and every page but the hub has the
+same content. The hub shows only the Welcome window, the record gadget and the
+Challenges window: no five-step strip, no activity table, no "New here?" and
+no hero art or terminal. The activity stays on People. A plain site's pages and
+style sheets are unchanged; the shared
 scripts (`lib.js`, `enhance.js`) gain the window code, which does nothing
 without Aero windows. The site writes two more files, `assets/aero.css` (at most
 20,480 bytes) and the wallpaper `assets/aero-wall.svg`, and links the sheet
@@ -269,7 +272,9 @@ after `accent.css`.
   A double-click on a title bar maximises the window or puts it back, and Esc
   puts a maximised window back. A window can be resized by its corner, and on
   a wide screen (720 px and up) dragged by its title bar; it stays on screen,
-  below the taskbar.
+  below the taskbar. A window that was never dragged never moves. A window
+  wholly under another can be reached by keyboard (Tab raises it), or by
+  reloading the page.
 - **Inner pages are calm cards.** Challenge, submission, research and the
   other pages keep their layout, set as white cards on a pale sky. They have
   no windows and no controls.
@@ -282,8 +287,7 @@ after `accent.css`.
   no title-bar buttons, no dragging and no resizing.
 - **Printed**, a page is plain: the controls are hidden, the footer loses its
   glass, and the cards print without the sky.
-- **Motion and colour scheme.** The plain site's reduced-motion rules still
-  apply, so the terminal shows at once when motion is reduced.
+- **Motion and colour scheme.** Nothing animates under Aero.
   `prefers-color-scheme: dark`, or the theme button, switches to the dark
   palette.
 - **Accent contrast.** Because the aero backgrounds differ from the plain
@@ -299,9 +303,15 @@ To preview it on the test fixture:
 cargo test -p cb write_aero_fixture_site -- --ignored --nocapture
 ```
 
-This writes the site to `target/site-aero`, or to `$CB_SITE_OUT`. The plain
-fixture is `write_fixture_site`, which writes `target/site-fixture`. Open
-`index.html` in a browser.
+This writes the site to `target/site-aero`, or to `$CB_SITE_OUT` (a relative
+`CB_SITE_OUT` resolves under `crates/cb/`, where the test runs). The plain
+fixture is `write_fixture_site`, which writes `target/site-fixture`. Serve it
+over HTTP, as under [Previewing](#previewing), then open
+`http://127.0.0.1:8000/`:
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1 -d target/site-aero
+```
 
 ### Two examples
 
@@ -1277,9 +1287,15 @@ then a missing `node` fails it. CI sets `CB_REQUIRE_NODE=1` on its `cargo test`
 step.
 
 The script scan (`pages::script_check`) and the byte budgets run with
-`cargo test` too. The budgets: `style.css` at most 32 KiB, `lib.js` and
-`enhance.js` together at most 19 KiB, `research.js` at most 34 KiB, the font at
-most 60 KiB and `accent.css` at most 256 bytes and `aero.css` at most 20,480 bytes.
+`cargo test` too. The budgets:
+
+- `style.css`: at most 36 KiB;
+- `lib.js` and `enhance.js` together: at most 19 KiB;
+- `research.js`: at most 34 KiB;
+- the font: at most 60 KiB;
+- `accent.css`: at most 256 bytes;
+- `aero.css`: at most 20 KiB (20,480 bytes);
+- `aero-wall.svg`: at most 6 KiB.
 
 ## Known limits and what is not verified
 
