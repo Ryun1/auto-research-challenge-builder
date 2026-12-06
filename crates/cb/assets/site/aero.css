@@ -1,25 +1,155 @@
 /* The Aero theme's sheet, written by `cb feed` only for `theme = "aero"`; linked after
-   accent.css (so the accent stays the site's own). The shell and page rules follow the tokens. Dark is for screens. */
+   accent.css (so the accent stays the site's own). The shell and page rules follow the tokens.
+   Every rule is scoped under body.aero; nothing moves. Dark is for screens. */
 :root {
   --bg: #EEF4FA; --card: #FFFFFF; --ink: #10233A; --dim: #4A5D74; --faint: #8FA3B8;
   --line: #C5D5E6; --soft: #E1ECF7;
   --good: #1D7A0D; --red: #C2362B; --bar: #946300;
   --sans: "Segoe UI", "Instrument Sans", system-ui, -apple-system, Roboto, sans-serif;
+  --task: rgba(15, 79, 156, .92); --frame: rgba(120, 175, 230, .78); --frame-edge: rgba(20, 60, 110, .55);
+  --hi1: #FAFDFF; --hi2: #E0EFFC; --hi-edge: #7EB4EA;
+  --g1: #FFFFFF; --g2: #F0F0F0; --g3: #E2E2E2; --g4: #D6D6D6; --g-edge: #9FB4CA;
+  --gh1: #EAF6FD; --gh2: #D9F0FC; --gh3: #BEE6FD; --gh4: #A7D9F5;
 }
 @media screen and (prefers-color-scheme: dark) {
   :root:not([data-theme=light]) {
     --bg: #08121F; --card: #0E1D33; --ink: #E6EEF8; --dim: #9FB3CC; --faint: #5E7491;
     --line: #213652; --soft: #12243D;
     --good: #7AD957; --red: #FF8A7E; --bar: #FFCD4D;
+    --task: rgba(10, 31, 58, .92); --frame: rgba(30, 55, 90, .85); --frame-edge: rgba(0, 0, 0, .6);
+    --hi1: #28507E; --hi2: #1E4470; --hi-edge: #4F8BC9;
+    --g1: #2A4466; --g2: #1C3252; --g3: #162A47; --g4: #1A3050; --g-edge: #3C5A80;
+    --gh1: #2D5582; --gh2: #224A75; --gh3: #1A3F68; --gh4: #1F4775;
   }
 }
 @media screen {
-:root[data-theme=dark] {
+  :root[data-theme=dark] {
     --bg: #08121F; --card: #0E1D33; --ink: #E6EEF8; --dim: #9FB3CC; --faint: #5E7491;
     --line: #213652; --soft: #12243D;
     --good: #7AD957; --red: #FF8A7E; --bar: #FFCD4D;
-}
+    --task: rgba(10, 31, 58, .92); --frame: rgba(30, 55, 90, .85); --frame-edge: rgba(0, 0, 0, .6);
+    --hi1: #28507E; --hi2: #1E4470; --hi-edge: #4F8BC9;
+    --g1: #2A4466; --g2: #1C3252; --g3: #162A47; --g4: #1A3050; --g-edge: #3C5A80;
+    --gh1: #2D5582; --gh2: #224A75; --gh3: #1A3F68; --gh4: #1F4775;
+  }
 }
 
-/* Shell: placeholders the next rules replace (the wallpaper and the windows) */
-body.aero, body.aero-home { background-color: var(--bg); }
+/* The taskbar: a glass bar, its gloss a two-tone gradient over the bar's blue */
+body.aero .site-header {
+  min-height: 52px; padding-block: 0; gap: 6px 8px; color: #fff;
+  background: linear-gradient(rgba(255, 255, 255, .22), rgba(255, 255, 255, .06) 50%, rgba(0, 0, 0, .12) 50%, rgba(0, 0, 0, .05)) var(--task);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3);
+  border-bottom: 1px solid rgba(0, 0, 0, .35); box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .25);
+}
+body.aero .site-header :focus-visible { outline-color: #fff; }
+body.aero .brand-orb {
+  display: flex; align-items: center; gap: 10px; min-width: 0; margin-right: 10px;
+  color: #fff; font-weight: 600; font-size: 17px; text-shadow: 0 0 8px rgba(0, 0, 0, .4);
+}
+body.aero .brandtitle { overflow: hidden; text-overflow: ellipsis; }
+/* The orb: the ball's gradient and gloss are its background; the rim, shield and tick are drawn */
+body.aero .orb {
+  flex: none; width: 34px; height: 34px; border-radius: 50%;
+  background: radial-gradient(ellipse 64% 40% at 50% 27%, rgba(255, 255, 255, .85), rgba(255, 255, 255, .05) 97%, transparent),
+    radial-gradient(ellipse 62% 62% at 50% 76%, #8FF0FF, #1A7FD8 62%, #062E66);
+}
+body.aero .o-edge { fill: none; stroke: rgba(0, 0, 0, .5); stroke-width: 1; }
+body.aero .o-rim { fill: none; stroke: rgba(255, 255, 255, .5); stroke-width: 1; }
+body.aero .o-shield { fill: #fff; }
+body.aero .o-tick { fill: none; stroke: #2A8A12; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Taskbar buttons: the links, the menu's summary and the theme icon */
+body.aero .top { gap: 2px; font-size: 14px; }
+body.aero .top > a, body.aero .menu > summary {
+  display: flex; align-items: center; gap: 6px; height: 38px; padding: 0 13px; border: 1px solid transparent;
+  border-radius: 4px; color: #fff; white-space: nowrap; text-shadow: 0 1px 2px rgba(0, 0, 0, .35);
+}
+body.aero .top > a:hover, body.aero .menu > summary:hover, body.aero .menu[open] > summary,
+body.aero .site-header button.theme:hover {
+  color: #fff; text-decoration: none; border-color: rgba(255, 255, 255, .35);
+  background: linear-gradient(rgba(255, 255, 255, .28), rgba(255, 255, 255, .08) 50%, rgba(255, 255, 255, .02) 50%, rgba(255, 255, 255, .12));
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .25);
+}
+body.aero .menu[open] > summary { font-weight: inherit; }
+body.aero .chev { transition: none; }
+body.aero .site-header button.theme {
+  width: 38px; height: 38px; color: #fff; background: none; border: 1px solid transparent; border-radius: 4px;
+}
+
+/* The Challenges menu as the Start menu: a glass frame (the border) around a white list */
+body.aero details.menu[open] .menupanel {
+  top: calc(100% + 8px); left: 0; width: 430px; max-width: calc(100vw - 24px); padding: 4px 0 0;
+  border: 7px solid var(--frame); border-radius: 10px; background: var(--card) padding-box;
+  outline: 1px solid rgba(255, 255, 255, .45); outline-offset: -1px;
+  box-shadow: 0 0 0 1px var(--frame-edge), inset 0 0 0 1px var(--frame-edge), 0 18px 50px rgba(0, 20, 60, .5);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4); backdrop-filter: blur(20px) saturate(1.4);
+}
+body.aero .mgroup { margin: 0; padding: 10px 14px 4px; font: 400 12px var(--sans); letter-spacing: 0; text-transform: none; }
+body.aero .mi {
+  grid-template-columns: 12px minmax(0, 1fr) auto; gap: 10px; align-items: center;
+  margin: 0 6px; padding: 8px 12px; border: 1px solid transparent; border-radius: 3px;
+}
+body.aero a.mi:hover { border-color: var(--hi-edge); background: linear-gradient(var(--hi1), var(--hi2)); }
+body.aero .mi b { font-size: 14px; line-height: 1.3; }
+body.aero .mi small { font-size: 12px; line-height: 1.35; }
+body.aero .mi .dot {
+  width: 10px; height: 10px; margin: 0; outline: 0; background: #3CB521;
+  box-shadow: inset 0 2px 2px rgba(255, 255, 255, .6), 0 0 0 1px rgba(20, 90, 10, .35);
+}
+body.aero .soon .dot { background: #8AA4C0; box-shadow: inset 0 2px 2px rgba(255, 255, 255, .5); }
+body.aero .mval { font: 600 14px var(--mono); padding: 0; }
+body.aero .menupanel .all {
+  margin-top: 8px; padding: 9px 14px; border-top: 1px solid var(--line); border-radius: 0 0 3px 3px; background: var(--soft);
+}
+
+/* Windows 7 buttons: blue gloss, and the grey one */
+body.aero .button {
+  justify-content: center; min-height: 40px; padding: 0 20px; border: 1px solid #0B4D9A; border-radius: 6px;
+  color: #fff; text-shadow: 0 1px 1px rgba(0, 40, 90, .4); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5);
+  background: linear-gradient(rgba(255, 255, 255, .38), rgba(255, 255, 255, .1) 50%, transparent 50%), linear-gradient(#1F7FD6, #0A58B8);
+}
+body.aero .button:hover {
+  filter: none; text-decoration: none;
+  background: linear-gradient(rgba(255, 255, 255, .45), rgba(255, 255, 255, .14) 50%, transparent 50%), linear-gradient(#2A8DE6, #0C63CC);
+}
+body.aero .button.outline {
+  color: var(--ink); text-shadow: none; border-color: var(--g-edge);
+  background: linear-gradient(var(--g1), var(--g2) 50%, var(--g3) 50%, var(--g4));
+}
+body.aero .button.outline:hover {
+  border-color: #3C7FB1; background: linear-gradient(var(--gh1), var(--gh2) 50%, var(--gh3) 50%, var(--gh4));
+}
+body.aero .button.small { min-height: 34px; padding: 0 14px; font-size: 14px; }
+
+/* The footer: a band of the taskbar's blue, in light text */
+body.aero .site-footer {
+  max-width: none; padding-inline: max(24px, calc((100% - 1120px) / 2)); border-top: 1px solid rgba(0, 0, 0, .35);
+  color: rgba(255, 255, 255, .9); background: linear-gradient(rgba(255, 255, 255, .1), transparent 60%) var(--task);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .25); text-shadow: 0 1px 2px rgba(0, 20, 60, .5);
+}
+body.aero .site-footer a { color: #fff; text-decoration: underline; text-underline-offset: .18em; }
+body.aero .site-footer :focus-visible { outline-color: #fff; }
+body.aero .foottitle { color: #fff; }
+body.aero .footart { color: rgba(255, 255, 255, .75); }
+
+/* Phone: the title goes (the orb stays), the links wrap onto a second row of the taskbar and
+   the open menu is a list inside it */
+@media (max-width: 719.98px) {
+  body.aero .brandtitle { display: none; }
+  body.aero .site-header { padding-block: 6px; }
+  body.aero .site-header .button.small { margin-left: auto; }
+  body.aero .top > a, body.aero .menu > summary { height: 36px; padding: 0 10px; }
+  body.aero details.menu[open] .menupanel {
+    position: static; width: auto; max-width: none; margin: 6px 0 8px; max-height: calc(100vh - 8rem); overflow-y: auto;
+  }
+  body.aero .site-footer { padding-inline: var(--s2); }
+}
+
+/* Print: the plain look, no glass or gloss */
+@media print {
+  body.aero .site-footer { background: none; color: var(--dim); box-shadow: none; text-shadow: none; border-top: 1px solid var(--line); }
+  body.aero .site-footer a { color: var(--accent); }
+  body.aero .foottitle { color: var(--ink); }
+  body.aero .footart { color: var(--faint); }
+  body.aero .button, body.aero .button.outline { background: none; color: var(--ink); border: 1px solid var(--line); box-shadow: none; text-shadow: none; }
+}

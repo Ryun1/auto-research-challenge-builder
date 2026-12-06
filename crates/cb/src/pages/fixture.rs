@@ -1067,4 +1067,25 @@ mod tests {
         .unwrap();
         println!("fixture site: {}", out.join("index.html").display());
     }
+
+    /// `write_fixture_site` under `theme = "aero"`, into `$CB_SITE_OUT` (default
+    /// `<workspace>/target/site-aero`).
+    #[test]
+    #[ignore]
+    fn write_aero_fixture_site() {
+        let out = std::env::var_os("CB_SITE_OUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/site-aero")
+            });
+        let root = aero_repo().join("challenges");
+        crate::feed::build(
+            &root,
+            &out,
+            "https://ryun1.github.io/cardano-pq-challenges",
+            "2026-12-05T00:00:00Z",
+        )
+        .unwrap();
+        println!("aero fixture site: {}", out.join("index.html").display());
+    }
 }

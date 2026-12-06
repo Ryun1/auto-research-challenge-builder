@@ -315,9 +315,51 @@ fn header(cfg: &SiteConfig, nav: &Nav, items: Option<&[MenuItem]>) -> Html {
     )
 }
 
-/// The header's link home: `site.toml`'s wordmark as small text art (hidden from screen
-/// readers, the link named by `aria-label` with the site title), else the site title.
+/// The Aero brand's orb: a glossy blue ball (its gradient and gloss are the sheet's
+/// background on `svg.orb`), its rim, a white shield and a green tick. Every colour is a class.
+fn orb() -> Html {
+    let shape = |tag: &'static str, class: &'static str, attrs: &[(&'static str, &str)]| {
+        let mut all = vec![("class", class)];
+        all.extend_from_slice(attrs);
+        el(tag, &all, Html::default())
+    };
+    el(
+        "svg",
+        &[
+            ("class", "orb"),
+            ("aria-hidden", "true"),
+            ("focusable", "false"),
+            ("viewBox", "0 0 40 40"),
+            ("width", "34"),
+            ("height", "34"),
+        ],
+        Html::concat([
+            shape("circle", "o-edge", &[("cx", "20"), ("cy", "20"), ("r", "19.5")]),
+            shape("circle", "o-rim", &[("cx", "20"), ("cy", "20"), ("r", "18.3")]),
+            shape(
+                "path",
+                "o-shield",
+                &[("d", "M20 10.5 l7.5 3 v5.5 c0 5.2-3.2 8.4-7.5 10.5 c-4.3-2.1-7.5-5.3-7.5-10.5 v-5.5z")],
+            ),
+            shape("path", "o-tick", &[("d", "M16.5 19.5 l2.6 2.6 l4.6-5")]),
+        ]),
+    )
+}
+
+/// The header's link home. Under Aero: the orb and the site title (the wordmark stays in the
+/// footer). Otherwise `site.toml`'s wordmark as small text art (hidden from screen readers,
+/// the link named by `aria-label` with the site title), else the site title.
 fn brand(cfg: &SiteConfig, home: Option<&Href>) -> Html {
+    if cfg.theme == Theme::Aero {
+        return a_attrs(
+            home,
+            &[("class", "brand brand-orb"), ("aria-label", &cfg.title)],
+            Html::concat([
+                orb(),
+                el("span", &[("class", "brandtitle")], text(&cfg.title)),
+            ]),
+        );
+    }
     match cfg.wordmark.as_deref() {
         Some(w) => a_attrs(
             home,
@@ -1713,6 +1755,77 @@ mod tests {
         assert!(body("aiken-lms/index.html").contains("class=\"aero\""));
         assert!(body("404.html").contains("class=\"aero\""));
         assert!(out.join("assets/aero-wall.svg").exists());
+    }
+
+    #[test]
+    fn aero_brand_is_an_orb_and_title() {
+        let out = aero_site("aero-brand");
+        let mut pages = 0;
+        for f in walk_html(&out) {
+            pages += 1;
+            let t = std::fs::read_to_string(&f).unwrap();
+            let name = f.display().to_string();
+            let head = &t[t.find("<header").expect(&name)..t.find("</header>").expect(&name)];
+            for want in [
+                "class=\"brand brand-orb\"",
+                "<svg class=\"orb\" aria-hidden=\"true\"",
+                "<span class=\"brandtitle\">Cardano post-quantum challenges</span>",
+            ] {
+                assert!(head.contains(want), "{name}: {want}");
+            }
+            assert!(!head.contains(" style="), "{name}");
+            if f == out.join("404.html") {
+                continue;
+            }
+            // The menu's order as on the plain site: the brand, the menu, People, How it
+            // works, the button, the theme toggle.
+            let at = |s: &str| t.find(s).unwrap_or_else(|| panic!("{name}: {s}"));
+            let order = [
+                at("class=\"brand brand-orb\""),
+                at("<nav class=\"top\""),
+                at("<summary>Challenges"),
+                at("<p class=\"mgroup\">Open now</p>"),
+                at(" class=\"mi\">"),
+                at("<p class=\"mgroup\">Coming up</p>"),
+                at("<div class=\"mi soon\">"),
+                at("All challenges →</a>"),
+                at(">People</a>"),
+                at(">How it works</a>"),
+                at("class=\"button small\""),
+                at("class=\"theme\""),
+            ];
+            assert!(order.windows(2).all(|w| w[0] < w[1]), "{name}: {order:?}");
+        }
+        assert!(pages > 3, "{pages}");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn aero_phone_rules_present() {
+        let css = super::super::AERO_CSS;
+        let open = "@media (max-width: 719.98px) {";
+        let at = css.find(open).expect("phone block");
+        // The block: up to the brace that closes the one `open` ends with.
+        let mut depth = 0;
+        let mut end = css.len();
+        for (i, c) in css[at..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = at + i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            css[at..end].contains(".brandtitle { display: none"),
+            "{}",
+            &css[at..end]
+        );
     }
 
     #[test]

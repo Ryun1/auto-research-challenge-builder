@@ -59,11 +59,12 @@ const STYLE: &str = include_str!("../assets/site/style.css");
 const RESEARCH: &str = include_str!("../assets/site/research.js");
 /// Pure functions every page's scripts share (the global `CB`); tested by `test/lib.test.js`.
 const LIB: &str = include_str!("../assets/site/lib.js");
-/// Every page's enhancements: copy buttons, relative times, the open pull requests, the theme,
-/// closing the menu and the join page's picker.
+/// The Aero theme's sheet, written for `theme = "aero"` only.
 const AERO_CSS: &str = include_str!("../assets/site/aero.css");
 /// The Aero theme's wallpaper: light streaks only, the sheet paints the blue under it.
 const AERO_WALL: &str = include_str!("../assets/site/aero-wall.svg");
+/// Every page's enhancements: copy buttons, relative times, the open pull requests, the theme,
+/// closing the menu and the join page's picker.
 const ENHANCE: &str = include_str!("../assets/site/enhance.js");
 /// Instrument Sans (variable weight and width), SIL Open Font License 1.1.
 /// Served from the site itself: the page loads nothing from other origins.
@@ -1790,7 +1791,9 @@ mod tests {
         // Classes a page carries without a rule of their own: script hooks (a script finds
         // the element by them) and names that say what an element is where the look comes
         // from its other class or its element. Each must still be written and still unstyled.
-        const NAMES: [&str; 17] = [
+        const NAMES: [&str; 18] = [
+            // the Aero hub's <body>: its own rules come with the hub's windows
+            "aero-home",
             // enhance.js: the theme button, <html>, the open-PR list
             "js",
             "pr-list",
