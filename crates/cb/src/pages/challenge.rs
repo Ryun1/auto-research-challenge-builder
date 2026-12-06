@@ -466,11 +466,10 @@ fn budget_section(c: &Value) -> Option<Html> {
             let limit = finite(&r["limit"]).filter(|l| *l > 0.0)?;
             let now = finite(&r["now"])?;
             let started = finite(&r["started"]);
-            let mut words = el("b", &[], untrusted_plain(label));
-            words.push(text(&format!(" {} of a transaction", share(now, limit))));
+            let mut pct = text(&share(now, limit));
             if let Some(s) = started.filter(|s| share(*s, limit) != share(now, limit)) {
-                words.push(text(" "));
-                words.push(el(
+                pct.push(text(" "));
+                pct.push(el(
                     "span",
                     &[("class", "was")],
                     text(&format!("(was {})", share(s, limit))),
@@ -510,37 +509,41 @@ fn budget_section(c: &Value) -> Option<Html> {
                 ],
                 bars,
             );
-            let mut li = el("p", &[], words);
+            // One line each: the label, the bar, the share.
+            let mut li = el("b", &[], untrusted_plain(label));
             li.push(svg);
+            li.push(el("span", &[("class", "b-pct")], pct));
             Some(el("li", &[], li))
         })
         .collect();
     if rows.is_empty() {
         return None;
     }
-    let mut lead = text("Every Cardano transaction has a fixed allowance. The less of it one ");
+    let mut lead = text("How much of a transaction's fixed allowance one ");
     lead.push(per(c));
-    lead.push(text(" takes, the more is left for everything else."));
-    let mut body = el("p", &[], lead);
+    lead.push(text(
+        " takes. The less it takes, the more is left for everything else.",
+    ));
+    let mut body = el("p", &[("class", "note")], lead);
     body.push(el("ul", &[("class", "budget")], Html::concat(rows)));
     let key = |class: &'static str, word: &str| {
         let mut li = el("span", &[("class", class)], Html::default());
         li.push(text(word));
         el("li", &[], li)
     };
-    body.push(el(
+    let legend = el(
         "ul",
         &[("class", "legend"), ("aria-hidden", "true")],
         Html::concat([
             key("key key-now", "Now"),
-            key("key key-was", "Where it started"),
-            key("key key-lim", "The limit"),
+            key("key key-was", "Start"),
+            key("key key-lim", "Limit"),
         ]),
-    ));
+    );
     Some(hub::section(
         "budget",
         "Room left in a transaction",
-        None,
+        Some(legend),
         body,
     ))
 }
@@ -688,8 +691,8 @@ fn records_section(c: &Value, cfg: &SiteConfig) -> Html {
 }
 
 /// The `<main>` of a challenge's page, in order: `#hero` (holding `#stands` and, with a
-/// baseline, `#progress`), `#about` (with a diagram or links), `#budget` (with a
-/// `[[budget]]`), `#records` and `#enter`. The progress chart's
+/// baseline, `#progress`), `#records` right under the chart, `#budget` (with a
+/// `[[budget]]`), `#enter` and `#about` (with a diagram or links). The progress chart's
 /// time axis ends at `generated_at`; `base_url` (where the site is served) is printed in the
 /// agent line of `#enter`.
 pub(crate) fn challenge_page(
@@ -700,11 +703,14 @@ pub(crate) fn challenge_page(
     base_url: &str,
 ) -> Html {
     let mut main = hero(c, generated_at);
-    for part in [about_section(c), budget_section(c)].into_iter().flatten() {
-        main.push(part);
-    }
     main.push(records_section(c, cfg));
+    if let Some(b) = budget_section(c) {
+        main.push(b);
+    }
     main.push(enter_section(c, cfg, base_url));
+    if let Some(a) = about_section(c) {
+        main.push(a);
+    }
     main
 }
 
@@ -1581,7 +1587,7 @@ mod tests {
         let p = read(&out, "aiken-lms/index.html");
         assert_eq!(
             section_ids(&p),
-            ["hero", "about", "budget", "records", "enter"],
+            ["hero", "records", "budget", "enter", "about"],
             "{p}"
         );
         for gone in ["id=\"attempts\"", "id=\"lineage\"", "id=\"measured\""] {
@@ -1589,7 +1595,7 @@ mod tests {
         }
         // The hero: pill, params, the headline as the one h1, the plain words, the buttons;
         // the board (how many times cheaper, the holder, the bar); the chart.
-        let hero = &p[p.find("id=\"hero\"").unwrap()..p.find("id=\"about\"").unwrap()];
+        let hero = &p[p.find("id=\"hero\"").unwrap()..p.find("id=\"records\"").unwrap()];
         assert!(
             hero.contains("<span class=\"pill open\">Open</span>"),
             "{hero}"
@@ -1627,7 +1633,7 @@ mod tests {
         assert!(chart.contains("class=\"chart chart-wide\"") && chart.contains("3.4817"));
         assert!(chart.contains("href=\"https://avatars.githubusercontent.com/heidi?s=64\""));
         // About: the diagram in a terminal over a filled mesh, with its caption.
-        let about = &p[p.find("id=\"about\"").unwrap()..p.find("id=\"budget\"").unwrap()];
+        let about = &p[p.find("id=\"about\"").unwrap()..];
         assert!(
             about.contains("<h2>About <bdi>LMS</bdi></h2>") || about.contains("<h2>About LMS</h2>"),
             "{about}"
@@ -1641,7 +1647,7 @@ mod tests {
             "{about}"
         );
         // Records: newest first, the holder crowned, the model, the patch and the PR.
-        let rec = &p[p.find("id=\"records\"").unwrap()..p.find("id=\"enter\"").unwrap()];
+        let rec = &p[p.find("id=\"records\"").unwrap()..p.find("id=\"budget\"").unwrap()];
         assert!(
             rec.find("heidi").unwrap() < rec.find("grace").unwrap(),
             "{rec}"
@@ -1701,7 +1707,7 @@ mod tests {
     fn budget_bars_use_rect_widths_not_styles() {
         let (out, _) = fixture_site("budget-rects");
         let p = read(&out, "aiken-lms/index.html");
-        let b = &p[p.find("id=\"budget\"").unwrap()..p.find("id=\"records\"").unwrap()];
+        let b = &p[p.find("id=\"budget\"").unwrap()..p.find("id=\"enter\"").unwrap()];
         assert!(!b.contains("style="), "{b}");
         assert_eq!(b.matches("<svg").count(), 3, "{b}");
         for svg in b.split("<svg").skip(1) {
@@ -1720,7 +1726,7 @@ mod tests {
             assert!(rects.iter().all(|w| (0.0..=1000.0).contains(w)), "{svg}");
         }
         assert!(
-            b.contains("% of a transaction") && b.contains("(was "),
+            b.contains("<span class=\"b-pct\">") && b.contains("% <span class=\"was\">(was "),
             "{b}"
         );
         assert!(
