@@ -291,6 +291,7 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
   body.aero-home .gadget { grid-column: 2; }
   /* !important: over the size a drag of the resize handle leaves on the window */
   body.aero-home .win { translate: var(--wx, 0) var(--wy, 0); }
+  body.aero-home .win:is(:hover, :focus-within) { z-index: 1; }
   body.aero-home .tb { touch-action: none; user-select: none; }
   body.aero-home .win.max { position: fixed; inset: 52px 0 0 0; z-index: 90; translate: none; resize: none; border-radius: 0; width: auto !important; height: auto !important; }
   body.aero-home .cap {

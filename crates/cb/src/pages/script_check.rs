@@ -836,6 +836,12 @@ fn is_ident(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
+/// Whether a pinned text found at `at` starts there: not inside a longer name (`nw.style` for
+/// `w.style`) nor as a member of something else (`o.w.style`).
+fn pin_starts_at(plain: &str, at: usize) -> bool {
+    at == 0 || !matches!(plain.as_bytes()[at - 1], c if is_ident(c) || c == b'.')
+}
+
 /// Lexes `src` line by line under the assumptions in the module doc. A line whose text
 /// (leading whitespace trimmed) is one of `pinned` is read as a unit, its regular expressions
 /// found by a simple rule that only has to be right for that exact, reviewed text; it must
@@ -1386,7 +1392,9 @@ pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
                 .any(|(_, pin, _)| {
                     pin.match_indices(word).any(|(i, _)| {
                         let k = i + word.len();
-                        plain[..b].ends_with(&pin[..k]) && plain[b..].starts_with(&pin[k..])
+                        plain[..b].ends_with(&pin[..k])
+                            && plain[b..].starts_with(&pin[k..])
+                            && pin_starts_at(&plain, b - k)
                     })
                 });
             let is_definition =
@@ -1436,7 +1444,10 @@ pub(crate) fn script_problems(x: &Expect, src: &str) -> Vec<String> {
         }
     }
     for (word, pin, n) in x.pins {
-        let found = plain.matches(pin).count();
+        let found = plain
+            .match_indices(pin)
+            .filter(|(i, _)| pin_starts_at(&plain, *i))
+            .count();
         if let Some(n) = n {
             if found != *n {
                 bad(
@@ -1879,6 +1890,21 @@ mod tests {
         );
         refused(&RESEARCH_JS, super::super::RESEARCH, WIN_MOVE, R_PIN);
         refused(&LIB_JS, super::super::LIB, WIN_MOVE, R_PIN);
+        // A pinned text matches only where it starts: not inside a longer name or as a member
+        // of another object (the shipped copy replaced, so the count alone would pass).
+        for (pin, moved) in [
+            (WIN_MOVE, format!("n{WIN_MOVE}")),
+            (WIN_MOVE, format!("o.{WIN_MOVE}")),
+            (MENU_CLOSE, format!("o.{MENU_CLOSE}")),
+            (THEME_SYSTEM, format!("x{THEME_SYSTEM}")),
+        ] {
+            let p = script_problems(&ENHANCE_JS, &src.replacen(pin, &moved, 1));
+            assert!(
+                p.iter().any(|m| m.contains(&format!("[{R_PIN}]"))),
+                "{moved:?}: {p:?}"
+            );
+        }
+        refused(&ENHANCE_JS, src, "o.location.hash;", R_PIN);
     }
 
     /// lib.js is pure: no DOM, no requests, no storage, no navigation.
