@@ -200,8 +200,9 @@ mod tests {
             "{f}"
         );
         assert!(
-            f.starts_with("<section class=\"win\" id=\"challenges\" aria-labelledby=\"challenges-t\">")
-                && f.contains("<span class=\"wt\" id=\"challenges-t\">Challenges</span>"),
+            f.starts_with(
+                "<section class=\"win\" id=\"challenges\" aria-labelledby=\"challenges-t\">"
+            ) && f.contains("<span class=\"wt\" id=\"challenges-t\">Challenges</span>"),
             "{f}"
         );
     }
