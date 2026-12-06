@@ -10,6 +10,8 @@
   --hi1: #FAFDFF; --hi2: #E0EFFC; --hi-edge: #7EB4EA;
   --g1: #FFFFFF; --g2: #F0F0F0; --g3: #E2E2E2; --g4: #D6D6D6; --g-edge: #9FB4CA;
   --gh1: #EAF6FD; --gh2: #D9F0FC; --gh3: #BEE6FD; --gh4: #A7D9F5;
+  --th1: #FFFFFF; --th2: #F2F6FA; --pill-ok: #E3F6DC; --pill-bar: #FFF2D6;
+  --shadow: 0 1px 2px rgba(10, 40, 80, .06), 0 10px 30px rgba(10, 60, 120, .06);
 }
 @media screen and (prefers-color-scheme: dark) {
   :root:not([data-theme=light]) {
@@ -20,6 +22,8 @@
     --hi1: #28507E; --hi2: #1E4470; --hi-edge: #4F8BC9;
     --g1: #2A4466; --g2: #1C3252; --g3: #162A47; --g4: #1A3050; --g-edge: #3C5A80;
     --gh1: #2D5582; --gh2: #224A75; --gh3: #1A3F68; --gh4: #1F4775;
+    --th1: #18304F; --th2: #132843; --pill-ok: #16351A; --pill-bar: #3A2E10;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 30px rgba(0, 0, 0, .25);
   }
 }
 @media screen {
@@ -31,6 +35,8 @@
     --hi1: #28507E; --hi2: #1E4470; --hi-edge: #4F8BC9;
     --g1: #2A4466; --g2: #1C3252; --g3: #162A47; --g4: #1A3050; --g-edge: #3C5A80;
     --gh1: #2D5582; --gh2: #224A75; --gh3: #1A3F68; --gh4: #1F4775;
+    --th1: #18304F; --th2: #132843; --pill-ok: #16351A; --pill-bar: #3A2E10;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 30px rgba(0, 0, 0, .25);
   }
 }
 
@@ -145,6 +151,72 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
     position: static; width: auto; max-width: none; margin: 6px 0 8px; max-height: calc(100vh - 8rem); overflow-y: auto;
   }
   body.aero .site-footer { padding-inline: var(--s2); }
+}
+
+/* Inner pages: calm white cards on the pale sky, for screens only (a page prints plain).
+   The hero stays open; its board and its chart are cards */
+body.aero:not(.aero-home) { background: var(--bg); }
+@media screen {
+  body.aero:not(.aero-home) main > section:not(.hero), body.aero:not(.aero-home) .board,
+  body.aero:not(.aero-home) .hero-chart, body.aero:not(.aero-home) .joincard, body.aero:not(.aero-home) .doc > .prose {
+    margin-top: var(--s4); padding: var(--s3) var(--s4); background: var(--card);
+    border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
+  }
+  body.aero:not(.aero-home) .board { margin-top: 0; }
+  body.aero:not(.aero-home) .hero-chart { margin-top: var(--s2); padding: var(--s2) var(--s3); }
+  body.aero:not(.aero-home) .joincards > .joincard, body.aero:not(.aero-home) .doc > .prose { margin-top: 0; }
+  body.aero:not(.aero-home) thead th { background: linear-gradient(var(--th1), var(--th2)); }
+  body.aero:not(.aero-home) .pill {
+    padding: 2px 10px; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  }
+  body.aero:not(.aero-home) .pill.open { background: var(--pill-ok); color: var(--good); }
+  body.aero:not(.aero-home) .pill.rec { background: var(--pill-bar); color: var(--bar); }
+
+  /* The chart: a green area under a green record line, the bar in gold; drawn at once */
+  body.aero:not(.aero-home) .chart .area { fill: color-mix(in srgb, var(--good) 22%, transparent); }
+  body.aero:not(.aero-home) .chart .rec-line, body.aero:not(.aero-home) .chart .pts { stroke: var(--good); }
+  body.aero:not(.aero-home) .chart .rec-line { stroke-dasharray: none; animation: none; }
+  body.aero:not(.aero-home) .chart .bar-line, body.aero:not(.aero-home) .chart .goal-line { stroke: var(--bar); }
+  body.aero:not(.aero-home) .chart .bar-line { stroke-dasharray: 5 4; }
+  body.aero:not(.aero-home) .chart .goal-line text { fill: var(--bar); }
+  body.aero:not(.aero-home) .chart .grid { stroke: var(--line); }
+  body.aero:not(.aero-home) .chart .axis text, body.aero:not(.aero-home) .chart .axis-ada text { fill: var(--dim); }
+
+  /* The diagram's terminal: a black console client in an Aero window, its caption buttons
+     the three dots */
+  body.aero:not(.aero-home) .term {
+    padding: 0 7px 7px; border: 1px solid var(--frame-edge); border-radius: 9px;
+    background: linear-gradient(rgba(255, 255, 255, .3), transparent 32px) var(--frame);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .45), 0 14px 40px rgba(0, 20, 60, .3);
+  }
+  body.aero:not(.aero-home) .term .bar {
+    gap: 0; height: 32px; padding: 0 0 0 4px; border: 0; background: none;
+    font: 13px var(--sans); color: var(--ink); text-shadow: 0 0 8px var(--card), 0 0 3px var(--card);
+  }
+  body.aero:not(.aero-home) .term .bar span { order: -1; margin: 0 auto 0 0; }
+  body.aero:not(.aero-home) .term .bar i {
+    align-self: flex-start; width: 27px; height: 19px; border: 1px solid rgba(0, 0, 0, .45); border-top: 0; border-radius: 0;
+    background: linear-gradient(rgba(255, 255, 255, .5), rgba(255, 255, 255, .15) 50%, rgba(0, 0, 0, .05) 50%, rgba(255, 255, 255, .25));
+  }
+  body.aero:not(.aero-home) .term .bar i:first-child { border-radius: 0 0 0 5px; }
+  body.aero:not(.aero-home) .term .bar i + i { border-left: 0; }
+  body.aero:not(.aero-home) .term .bar i + i + i {
+    width: 45px; border-radius: 0 0 5px 0;
+    background: linear-gradient(rgba(255, 255, 255, .4), rgba(255, 255, 255, .08) 50%, transparent 50%), linear-gradient(#E8806A, #C13A22);
+  }
+  body.aero:not(.aero-home) .term pre { border: 1px solid rgba(0, 0, 0, .6); border-radius: 2px; background: #0C0C0C; color: #C0C0C0; }
+}
+/* style.css's narrow .about rule comes before its wide one, so it never applies */
+@media screen and (max-width: 880px) {
+  body.aero:not(.aero-home) .about { grid-template-columns: minmax(0, 1fr); }
+}
+@media screen and (max-width: 719.98px) {
+  body.aero:not(.aero-home) main > section:not(.hero), body.aero:not(.aero-home) .board,
+  body.aero:not(.aero-home) .joincard, body.aero:not(.aero-home) .doc > .prose { padding: var(--s2); }
+  body.aero:not(.aero-home) .hero-chart { padding: var(--s1); }
+}
+@media screen and (min-width: 720px) {
+  body.aero:not(.aero-home) th, body.aero:not(.aero-home) td { padding-inline: 10px; }
 }
 
 /* Print: the plain look, no glass or gloss */

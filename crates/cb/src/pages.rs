@@ -1546,6 +1546,34 @@ mod tests {
         }
     }
 
+    /// The Aero inner pages recolour the chart (the area, the record line, the bar line and
+    /// the ada axis): each is named by a selector of the Aero sheet scoped under `body.aero`.
+    #[test]
+    fn aero_inner_pages_restyle_the_chart() {
+        // Every selector of the sheet, comma-split, with comments dropped.
+        let mut text = String::new();
+        let mut rest = AERO_CSS;
+        while let Some(i) = rest.find("/*") {
+            text.push_str(&rest[..i]);
+            rest = &rest[i + rest[i..].find("*/").unwrap() + 2..];
+        }
+        text.push_str(rest);
+        let selectors: Vec<&str> = text
+            .split('{')
+            .map(|s| s.rsplit(['}', ';']).next().unwrap().trim())
+            .filter(|s| !s.starts_with('@') && !s.is_empty())
+            .flat_map(|s| s.split(',').map(str::trim))
+            .collect();
+        for name in [".chart .area", ".rec-line", ".bar-line", ".axis-ada"] {
+            assert!(
+                selectors
+                    .iter()
+                    .any(|s| s.starts_with("body.aero") && s.contains(name)),
+                "no body.aero rule for {name}"
+            );
+        }
+    }
+
     #[test]
     fn every_text_colour_pair_meets_contrast() {
         for (scheme, vars) in [
@@ -1791,9 +1819,7 @@ mod tests {
         // Classes a page carries without a rule of their own: script hooks (a script finds
         // the element by them) and names that say what an element is where the look comes
         // from its other class or its element. Each must still be written and still unstyled.
-        const NAMES: [&str; 18] = [
-            // the Aero hub's <body>: its own rules come with the hub's windows
-            "aero-home",
+        const NAMES: [&str; 17] = [
             // enhance.js: the theme button, <html>, the open-PR list
             "js",
             "pr-list",
