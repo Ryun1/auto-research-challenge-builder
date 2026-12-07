@@ -164,7 +164,8 @@ main { padding-block: var(--s5) var(--s6); }
 }
 .site-footer p { margin: 0; }
 .foottitle { margin: 0; font-weight: 700; color: var(--ink); }
-.footart { font: 11px/1.1 var(--mono); color: var(--faint); margin: 0; padding: 0; background: none; border: 0; border-radius: 0; overflow: hidden; }
+/* The wordmark shrinks to fit a phone (a 46-column mark is 27.6em wide in a monospace face) */
+.footart { font: min(11px, calc((100vw - 3rem) / 28))/1.1 var(--mono); color: var(--faint); margin: 0; padding: 0; background: none; border: 0; border-radius: 0; overflow: hidden; }
 main > section { border-top: 1px solid var(--line); margin-top: var(--s5); padding-top: var(--s4); }
 .hero h1 + p { margin-top: var(--s2); }
 main > h1 + p, .summary, .intro { font-size: 19px; color: var(--dim); margin-top: var(--s2); }
