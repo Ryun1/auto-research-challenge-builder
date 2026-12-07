@@ -224,13 +224,11 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
 }
 
 /* The hub: the desktop. The wallpaper; the Welcome and Challenges windows (a glass frame, a
-   title bar, a white client) and the glass record gadget. A window sits in the flow, so it
+   title bar, a white client); the challenge cards. A window sits in the flow, so it
    reads as a panel with scripts off; its empty .caps takes no room */
 @media screen {
   body.aero-home { background: url("aero-wall.svg") center / cover fixed no-repeat, linear-gradient(160deg, var(--w1), var(--w2) 55%, var(--w3)) fixed var(--w1); }
-  body.aero-home main { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 28px; align-items: start; }
-  body.aero-home main:not(:has(> .gadget)) { grid-template-columns: minmax(0, 1fr); }
-  body.aero-home main > #challenges { grid-column: 1 / -1; }
+  body.aero-home main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; align-items: start; }
   body.aero-home .win {
     position: relative; display: flex; flex-direction: column; min-width: 300px; min-height: 140px; margin: 0;
     padding: 0 7px 7px; overflow: hidden; resize: both; border: 1px solid var(--frame-edge); border-radius: 9px;
@@ -262,17 +260,18 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
   }
   body.aero-home #welcome h1 { font-weight: 400; font-size: clamp(30px, 4vw, 44px); }
   body.aero-home #challenges .client { padding: var(--s2) var(--s3) var(--s1); }
-  body.aero-home .gadget {
-    padding: 20px 22px; border: 1px solid rgba(255, 255, 255, .45); border-radius: 12px; color: #fff;
-    background: linear-gradient(rgba(255, 255, 255, .14), rgba(255, 255, 255, .04) 48%, transparent 48%) rgba(6, 36, 84, .76);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6), 0 10px 30px rgba(0, 20, 60, .3); text-shadow: 0 1px 2px rgba(0, 20, 60, .6);
-    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
-  }
-  body.aero-home .gadget dl { display: grid; gap: 14px; margin: 0; }
-  body.aero-home .gadget dt { color: inherit; font-size: 13px; }
-  body.aero-home .gadget dd { margin: 0; font: 600 28px/1.15 var(--mono); }
-  body.aero-home .gadget dd.gold { color: #FFD659; font-size: 22px; overflow-wrap: anywhere; }
-  body.aero-home .gadget small { display: block; margin-top: 2px; font: 400 13px var(--sans); }
+  body.aero-home .ccards { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 18px; margin: 0; padding: 0; list-style: none; }
+  body.aero-home .cc { display: flex; flex-direction: column; gap: 8px; padding: 20px 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); box-shadow: var(--shadow); }
+  body.aero-home .cc > p { margin: 0; }
+  body.aero-home .cc-h { margin: 0; font-size: 22px; }
+  body.aero-home :is(.cc-l, .cc-x, .cc-fig) { color: var(--dim); }
+  body.aero-home .cc-fig { margin-top: 8px !important; }
+  body.aero-home .cc-n { font: 700 36px/1.1 var(--sans); color: var(--good); }
+  body.aero-home .cc-x b { font-size: 20px; color: var(--ink); }
+  body.aero-home .cc-foot { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin-top: auto !important; padding-top: 10px; color: var(--dim); }
+  body.aero-home .cc-new { margin-top: 18px; }
+  body.aero-home .cc.soon { background: var(--soft); border-style: dashed; box-shadow: none; }
+  body.aero-home .cc .pill { font-size: 13px; font-weight: 400; vertical-align: middle; }
 }
 @media screen and (max-width: 719.98px) {
   body.aero-home { background-attachment: scroll; }
@@ -280,14 +279,12 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
   body.aero-home .win { min-width: 0; resize: none; }
   body.aero-home .caps, body.aero .mins { display: none; }
   body.aero-home .client, body.aero-home #challenges .client { padding: var(--s2); }
-  body.aero-home .gadget dl { grid-template-columns: repeat(auto-fit, minmax(8em, 1fr)); }
 }
 
 /* Window controls (enhance.js), wide screens only (a phone or a print shows every window in
    the flow). Minimised: on the taskbar; maximised: fills the page; dragged: --wx/--wy */
 @media screen and (min-width: 720px) {
   body.aero-home .win.min { display: none; }
-  body.aero-home .gadget { grid-column: 2; }
   /* all windows minimised: the footer stays at the bottom */
   body.aero-home { display: flex; flex-direction: column; min-height: 100vh; }
   body.aero-home :is(main, .site-footer) { width: 100%; }

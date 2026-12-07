@@ -288,8 +288,8 @@ pub(crate) fn person(login: &str, crowned: bool) -> Html {
 /// The board beside the hero's words (`#stands`): the standing result as one big figure, then
 /// the record holder and the bar to take the crown (while open). With a `[cost]` in lovelace
 /// the figure is what one check costs now ("0.185 ₳ per signature check"), and with a record
-/// the line under it is the cost at the start and how many times cheaper ("was 0.643 ₳ ·
-/// 3.48× cheaper"); without a `[cost]`, the score. None while pending or without a baseline
+/// how many times cheaper, nearly as big ("3.48× cheaper"), and the cost at the start under
+/// it ("was 0.643 ₳"); without a `[cost]`, the score. None while pending or without a baseline
 /// (the lead sentence says why).
 fn board(c: &Value) -> Option<Html> {
     let state = str_of(&c["state"]);
@@ -301,23 +301,28 @@ fn board(c: &Value) -> Option<Html> {
     }
     let rec = finite(&c["record"]["value"]).filter(|_| has_record(c));
     // The big figure, and under it the plain sentence (`stands_lead`) unless there is a
-    // record under a `[cost]`: then the cost at the start and how many times cheaper.
-    let (big, unit, sub) = match (rec, ada_cost(c)) {
+    // record under a `[cost]`: then how many times cheaper, big, and the cost at the start.
+    let (big, unit, cheaper, sub) = match (rec, ada_cost(c)) {
         (Some(_), Some((now, was))) => {
             let mut unit = text("per ");
             unit.push(per(c));
-            let sub = text(&format!("was {} · {} cheaper", ada(was), times(was / now)));
-            (ada(now), unit, sub)
+            let cheaper = format!("{} cheaper", times(was / now));
+            (
+                ada(now),
+                unit,
+                Some(cheaper),
+                text(&format!("was {}", ada(was))),
+            )
         }
         (None, Some((_, was))) => {
             let mut unit = text("per ");
             unit.push(per(c));
-            (ada(was), unit, stands_lead(c))
+            (ada(was), unit, None, stands_lead(c))
         }
         (v, None) => {
             let mut unit = untrusted_plain(&metric_label(c));
             unit.push(text(&format!(", {}", better_words(c))));
-            (vt(c, v.or(base)), unit, stands_lead(c))
+            (vt(c, v.or(base)), unit, None, stands_lead(c))
         }
     };
     // A short unit ("cheaper", "per signature check") sits beside the figure; a metric's
@@ -333,6 +338,9 @@ fn board(c: &Value) -> Option<Html> {
         fig.push(el("span", &[("class", unit_class)], unit));
     }
     body.push(el("p", &[("class", "big")], fig));
+    if let Some(x) = cheaper {
+        body.push(el("p", &[("class", "big-x")], text(&x)));
+    }
     body.push(el("p", &[("class", "big-sub")], sub));
     let mut stats = Html::default();
     let (who, since) = match holder(c) {
@@ -1614,7 +1622,10 @@ mod tests {
             st.contains("<span class=\"big-n\">0.185 ₳</span> <span class=\"big-u\">per signature check</span>"),
             "{st}"
         );
-        assert!(st.contains("was 0.643 ₳ · 3.48× cheaper"), "{st}");
+        assert!(
+            st.contains("<p class=\"big-x\">3.48× cheaper</p><p class=\"big-sub\">was 0.643 ₳</p>"),
+            "{st}"
+        );
         for k in ["Record holder", "To take the crown"] {
             assert!(st.contains(&format!("<dt>{k}</dt>")), "{k}: {st}");
         }
@@ -1840,7 +1851,7 @@ mod tests {
         assert!(st.contains("6 records</p>"), "{st}");
         assert!(st.contains("<span class=\"big-n\">0.185 ₳</span>"), "{st}");
         assert!(
-            st.contains("<p class=\"big-sub\">was 0.643 ₳ · 3.48× cheaper</p>"),
+            st.contains("<p class=\"big-x\">3.48× cheaper</p><p class=\"big-sub\">was 0.643 ₳</p>"),
             "{st}"
         );
         assert!(

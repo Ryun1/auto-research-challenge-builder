@@ -2,7 +2,7 @@
 //! and a terminal typing a sample `cb score`), the five steps of entering, every challenge
 //! with its cost per check, the latest activity, and a "New here?" card. Under the Aero theme
 //! (`hub_aero`) it is a desktop instead: the Welcome window (the same headline, intro and
-//! buttons), the record gadget and the Challenges window around the same table.
+//! buttons), then the Challenges window with a card per challenge.
 //!
 //! Every string from `challenges.json` is data: names, headlines and "when" go in through
 //! `untrusted_plain`, logins and ids through `untrusted`, links only through `Href`. No class
@@ -18,7 +18,7 @@ use super::config::{SiteConfig, Theme};
 use super::data::{ada, ada_cost, display_name};
 use super::html::{
     a, a_attrs, caption, el, stack_cell, stack_col, stack_row, stack_table, text, untrusted,
-    untrusted_plain, Href, Html,
+    untrusted_plain, Href, Html, Repo,
 };
 use super::num;
 
@@ -111,7 +111,7 @@ pub(crate) fn holder(c: &Value) -> Option<&str> {
 }
 
 /// The value the terminal scores: the record's, else the baseline's.
-fn standing(c: &Value) -> Option<f64> {
+pub(crate) fn standing(c: &Value) -> Option<f64> {
     let finite = |v: &Value| v.as_f64().filter(|v| v.is_finite());
     finite(&c["record"]["value"]).or_else(|| finite(&c["baseline"]["value"]))
 }
@@ -493,23 +493,27 @@ fn open_of(challenges: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
-/// The Aero hub's `<main>`: the Welcome window (the headline, the intro and both buttons),
-/// the record gadget (when an open challenge has a cost in ada), and the Challenges window
-/// around the challenges table. No strip, activity or "New here?": the Aero site has no
+/// The Aero hub's `<main>`: the Welcome window (what the site is for: the headline, the
+/// intro and both buttons), then the Challenges window with a card per challenge, each with
+/// its own figures. No strip, activity or "New here?": the Aero site has no
 /// activity feed.
 fn hub_aero(data: &Value, cfg: &SiteConfig) -> Html {
     let challenges: &[Value] = data["challenges"].as_array().map_or(&[], Vec::as_slice);
     let upcoming: &[Value] = data["upcoming"].as_array().map_or(&[], Vec::as_slice);
     let open = open_of(challenges);
     let mut main = aero::window("welcome", "Welcome", WinIcon::Home, welcome(&open, cfg));
-    if let Some(g) = aero::gadget(&open) {
-        main.push(g);
-    }
+    // A private repository is never linked.
+    let propose = cfg
+        .repo
+        .as_deref()
+        .filter(|_| cfg.public_repo)
+        .and_then(Repo::parse)
+        .map(|r| Href::propose(&r));
     main.push(aero::window(
         "challenges",
         "Challenges",
         WinIcon::Folder,
-        challenges_or_none(challenges, upcoming),
+        aero::cards(challenges, upcoming, propose.as_ref()),
     ));
     main
 }
@@ -1133,8 +1137,8 @@ mod tests {
         }
     }
 
-    /// The Aero hub: the Welcome window (the one `<h1>`, the intro and both buttons), the
-    /// record gadget, then the Challenges window around the challenges table; nothing else.
+    /// The Aero hub: the Welcome window (the one `<h1>`, the intro and both buttons), then the
+    /// Challenges window with a card per challenge; nothing else.
     #[test]
     fn aero_hub_reads_in_order() {
         let out = crate::pages::layout::aero_site("hub-aero-order");
@@ -1147,27 +1151,31 @@ mod tests {
             "<span class=\"wt\" id=\"welcome-t\">Welcome</span>",
             "<h1>",
             "class=\"buttons\"",
-            "<aside class=\"gadget\"",
             "<section class=\"win\" id=\"challenges\" aria-labelledby=\"challenges-t\">",
-            "<table class=\"challenges stack\"",
+            "<ul class=\"ccards\">",
         ];
         let pos: Vec<usize> = order.iter().map(|s| at(s)).collect();
         assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
         assert_eq!(main.matches("<h1").count(), 1);
         // The h1 is inside the Welcome window, before the Challenges one opens.
-        assert!(at("<h1>") < at("<aside class=\"gadget\""));
+        assert!(at("<h1>") < at("id=\"challenges\""));
         for gone in [
             "class=\"strip\"",
             "id=\"activity\"",
             "id=\"new\"",
             "class=\"bgmesh\"",
             "<figure class=\"term\">",
+            "class=\"gadget\"",
+            "<table",
         ] {
             assert!(!main.contains(gone), "{gone}");
         }
-        // The fixture's record: its cost, how many times cheaper, and its holder.
-        let gadget = &main[at("<aside class=\"gadget\"")..at("</aside>")];
-        assert!(gadget.contains("₳") && gadget.contains('♛'), "{gadget}");
+        // The fixture's record, on its own card: its cost, how many times cheaper, its holder.
+        let cards = &main[at("<ul class=\"ccards\">")..];
+        assert!(
+            cards.contains("₳") && cards.contains("× cheaper") && cards.contains('♛'),
+            "{cards}"
+        );
         for bad in BAD {
             assert!(!main.contains(bad), "{bad}");
         }
