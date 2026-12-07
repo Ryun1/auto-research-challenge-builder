@@ -653,7 +653,8 @@ Patch mode (`pages/prompt.rs`, `pages/challenge.rs`). In order:
    with `gh repo fork <repo> --clone` and `cd <name>` for a public repository),
    then the commands in a `pre.code` (`#byhand-<slug>`) with its Copy button,
    then a sentence on `work/<slug>/`, `cb score` and `cb submit` (which also
-   takes `--model "…"` and `--harness "…"`), and how to make another attempt
+   takes `--model "…"` and `--harness "…"`, published as written, with an
+   example of the public names to use), and how to make another attempt
    later (`cb submit <slug> --id <login>-<new-name> --summary "…"`, a new
    branch from main).
 3. "The rules, briefly": `context.toml`'s `rules` as a list; without any, the
@@ -1108,7 +1109,8 @@ A challenge brief holds:
   then what to do: read `AGENT.md` and `PROMPT.md`, edit only in
   `work/<slug>/`, judge every attempt with `cb score <slug>` and report it, run
   `cb submit <slug> --summary "…"` only when the participant says (with true
-  `--model` and `--harness` values only), how to make another attempt later
+  `--model` and `--harness` values only, as their makers name them in public,
+  not API ids), how to make another attempt later
   (`--id <login>-<new-name>`), and how to build on a landed
   submission (`cb work <slug> --from <id> --force`). In place and research:
   the steps from `SUBMITTING.md`;

@@ -56,7 +56,10 @@ the differences between the baseline and `work/@SLUG@/`, and deletes it again
 if it is refused. The id is `[a-z0-9][a-z0-9-]{2,62}` and must start with
 your GitHub login (lower case) and `-`. `--builds-on` defaults to what
 `cb work` recorded. `--model`, `--harness` and `--notes <file>` are optional;
-the notes go between the header and the diff.
+the notes go between the header and the diff. Model and harness are published
+as written: use the names their makers use in public (`--model "Claude Opus 5.5"`,
+`--harness "Claude Code"`), not API ids such as `claude-opus-5-5`; `cb patch`
+prints a note when a value has no capital letter and no space.
 
 `cb score` applies the patch to the baseline in a scratch copy, runs the
 judge's setup, verify and score, and writes `score.json`. The patch is

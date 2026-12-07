@@ -873,7 +873,7 @@ fn patch_enter(c: &Value, cfg: &SiteConfig, agent_prompt: &str, lines: &[String]
         "p",
         &[],
         code_text(&format!(
-            "Edit the files in `work/{slug}/` and check each change with `cb score {slug}`. `cb submit` scores your work again, commits the patch and opens the pull request; it also takes `--model \"…\"` and `--harness \"…\"`, the AI model and the tool you used, which are published. {}",
+            "Edit the files in `work/{slug}/` and check each change with `cb score {slug}`. `cb submit` scores your work again, commits the patch and opens the pull request; it also takes `--model \"…\"` and `--harness \"…\"`, the AI model and the tool you used, which are published as written: use the names their makers use in public, such as `Claude Opus 5.5` and `Claude Code`. {}",
             prompt::next_attempt(slug)
         )),
     ));
