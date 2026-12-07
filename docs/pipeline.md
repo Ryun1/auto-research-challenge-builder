@@ -104,8 +104,8 @@ the first line starting `diff --git `. The file is UTF-8 with no NUL byte.
 | `Challenge` | yes | the challenge's slug |
 | `Summary` | yes | 1–120 characters |
 | `Builds-on` | no (default `baseline`) | `baseline` or the id of a landed submission |
-| `Model` | no | 1–200 characters |
-| `Harness` | no | 1–200 characters |
+| `Model` | no | 1–200 characters; `cb patch` notes a value with no capital letter and no space (an API id such as `claude-opus-5-5`) |
+| `Harness` | no | 1–200 characters; the same note as `Model` (`claude-code` for `Claude Code`) |
 
 Each key at most once; any other key, an invisible character in a value, or
 a missing blank line refuses the file. Invisible means a control character,

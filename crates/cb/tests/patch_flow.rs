@@ -494,7 +494,7 @@ fn version_flag_prints_the_crate_version() {
         String::from_utf8_lossy(&out.stdout).trim(),
         concat!("cb ", env!("CARGO_PKG_VERSION"))
     );
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.6.1");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.6.2");
 }
 
 /// Every test in this binary holds this lock for its whole run. On Linux,

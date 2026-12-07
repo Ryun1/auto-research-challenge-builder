@@ -228,7 +228,7 @@ pub(crate) fn challenge_brief(c: &Value, cfg: &SiteConfig, base_url: &str) -> St
         }
         b += "```\n\n";
         b += &format!(
-            "Read `AGENT.md` at the root of the repository and `challenges/{slug}/PROMPT.md` (under Prompt below); their rules are required. Edit only in `work/{slug}/`. Judge every attempt with `cb score {slug}` and tell the participant the result; it writes `score.json`. Run `cb submit {slug} --summary \"what you changed\"` only when the participant says so: it scores the work again, commits the patch and opens the pull request. Give it `--model \"…\"` and `--harness \"…\"` only with true values (the model you are and the tool you run in): they are published. {}\n\n{}\n",
+            "Read `AGENT.md` at the root of the repository and `challenges/{slug}/PROMPT.md` (under Prompt below); their rules are required. Edit only in `work/{slug}/`. Judge every attempt with `cb score {slug}` and tell the participant the result; it writes `score.json`. Run `cb submit {slug} --summary \"what you changed\"` only when the participant says so: it scores the work again, commits the patch and opens the pull request. Give it `--model \"…\"` and `--harness \"…\"` only with true values (the model you are and the tool you run in): they are published as written, so use the names their makers use in public, with the version for a model (`--model \"Claude Opus 5.5\"`, `--harness \"Claude Code\"`), not API ids such as `claude-opus-5-5`. {}\n\n{}\n",
             super::prompt::next_attempt(slug),
             builds_on_note(slug)
         );
@@ -500,7 +500,7 @@ mod tests {
         let b = std::fs::read_to_string(out.join("aiken-lms/agent.md")).unwrap();
         assert!(
             b.contains("cb score aiken-lms\ncb submit aiken-lms --summary \"what you changed\"\n```\n\nRead `AGENT.md`")
-                && b.contains("they are published. For another attempt later, run `cb submit aiken-lms --id <login>-<new-name> --summary \"…\"`: a new id starts a new branch from main, and your edits in `work/aiken-lms/` carry over.\n\nTo build on a landed submission, run `cb work aiken-lms --from <id> --force` after setting up")
+                && b.contains("not API ids such as `claude-opus-5-5`. For another attempt later, run `cb submit aiken-lms --id <login>-<new-name> --summary \"…\"`: a new id starts a new branch from main, and your edits in `work/aiken-lms/` carry over.\n\nTo build on a landed submission, run `cb work aiken-lms --from <id> --force` after setting up")
                 && b.contains("## Limits"),
             "{b}"
         );

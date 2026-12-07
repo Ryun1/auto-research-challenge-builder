@@ -152,6 +152,11 @@ pub fn write_patch_listed(
         ));
     }
     let text = patch_text(&c, slug, a)?;
+    for (flag, value) in [("--model", a.model), ("--harness", a.harness)] {
+        if let Some(n) = value.and_then(|v| name_note(flag, v)) {
+            eprintln!("{n}");
+        }
+    }
     let dir = out.parent().unwrap_or(&c.dir);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     {
@@ -237,6 +242,28 @@ fn work_ready(c: &Located, slug: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// A note when a `--model` or `--harness` value looks like an API id or a lower-case
+/// spelling (no capital letter, no space, at least one letter): records are published as
+/// written, so `claude-opus-5-5` and `Claude Opus 5.5` would read as two models. Only a note:
+/// some names are lower case (`o3`).
+pub fn name_note(flag: &str, value: &str) -> Option<String> {
+    let v = value.trim();
+    let id_like = v.chars().any(|c| c.is_alphabetic())
+        && !v.chars().any(|c| c.is_uppercase() || c.is_whitespace());
+    id_like.then(|| {
+        let example = if flag == "--model" {
+            "`--model \"Claude Opus 5.5\"`, not `claude-opus-5-5`"
+        } else {
+            "`--harness \"Claude Code\"`, not `claude-code`"
+        };
+        format!(
+            "note: {flag} `{}` looks like an id or a lower-case spelling; it is published as \
+             written. If its maker names it differently in public, use that name: {example}",
+            esc(v)
+        )
+    })
 }
 
 /// The header and diff of a patch from `a`'s work tree (`a.id` is not used), checked
@@ -710,6 +737,26 @@ mod tests {
         let f = write_patch(&root, "toy", &a).unwrap();
         let text = std::fs::read_to_string(&f).unwrap();
         assert!(text.starts_with("Challenge: toy\nBuilds-on: alice-first\nModel: m1\nHarness: h1\nSummary: s\n\nTried twenty.\n\ndiff --git a/answer b/answer\n"), "{text}");
+    }
+
+    #[test]
+    fn name_note_flags_id_like_names_only() {
+        for v in ["claude-opus-5-5", "claude-code", "antigravity", "o3"] {
+            assert!(name_note("--model", v).is_some(), "{v}");
+        }
+        for v in [
+            "Claude Opus 5.5",
+            "Claude Code",
+            "Antigravity",
+            "GPT-5",
+            "5.5",
+            "",
+        ] {
+            assert!(name_note("--harness", v).is_none(), "{v}");
+        }
+        assert!(name_note("--harness", "claude-code")
+            .unwrap()
+            .contains("\"Claude Code\""));
     }
 
     #[test]
