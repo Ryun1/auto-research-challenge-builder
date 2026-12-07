@@ -253,9 +253,8 @@ What each key does:
 
 `theme = "aero"` (cb 0.6.0) gives the site a Windows 7 Aero look. Every page's
 URL and data are the same as under `plain`, and every page but the hub has the
-same content. The hub shows only the Welcome window, the record gadget (only
-when an open challenge has a cost in ada) and the Challenges window: no
-five-step strip, no activity table, no "New here?" and no hero art or terminal.
+same content. The hub shows only the Welcome window (what the site is for) and
+the Challenges window (a card per challenge): no table, no five-step strip, no activity table, no "New here?" and no hero art or terminal.
 The Aero site has no activity feed: no page shows it. A plain site's pages and
 style sheets are unchanged; the shared
 scripts (`lib.js`, `enhance.js`) gain the window code, which does nothing
@@ -265,9 +264,15 @@ after `accent.css`.
 
 - **The hub is a desktop.** A glass taskbar runs along the top. On it sit the
   orb and the site title, the Challenges menu and the theme button. Below it
-  are two windows, Welcome and Challenges, and a glass gadget for the best
-  result so far (its cost per check in ₳, how much cheaper that is than the
-  start, and the holder's crown). Each window has minimise,
+  are two windows. Welcome holds the headline, the intro and two buttons.
+  Challenges holds a card per challenge, each with its own figures: its name
+  and state, its headline, its cost per check in ₳ with how many times cheaper
+  than the start (or its score, without a cost), the holder's crown or "no one
+  yet", how many people, and a button to its page. Upcoming challenges get a
+  greyed card with a link to their design. Under the cards, with a public
+  repository, a card invites a proposal and links to the repository's
+  `.github/ISSUE_TEMPLATE/propose-a-challenge.yml` form (the repository must
+  have it). Each window has minimise,
   maximise and close buttons, added by the script. A minimised or closed
   window becomes a button on the taskbar, and clicking it restores the window.
   A double-click on a title bar maximises the window or puts it back, and Esc
@@ -281,7 +286,7 @@ after `accent.css`.
   no windows and no controls.
 - **The orb is the brand.** The taskbar carries the orb with the site title.
   The footer carries the block wordmark.
-- **Without script** the hub still shows both windows and the gadget in order,
+- **Without script** the hub still shows both windows and every card in order,
   with no buttons and nothing hidden. The buttons, the taskbar restore buttons
   and dragging all need script.
 - **On a phone** (under 720 px) the windows stack in one column and stay put:
@@ -556,7 +561,8 @@ order:
    "Enter this challenge →" (`#enter`; "See the records" when closed) and "How
    it works". Beside them, **`#stands`**, the board: one big figure (with a
    record and a `[cost]` in lovelace, what one check costs now, "0.185 ₳ per
-   signature check", and "was 0.643 ₳ · 3.48× cheaper" under it; with only the baseline, what one check costs and "No one has
+   signature check", then "3.48× cheaper" on its own line, nearly as big, and
+   "was 0.643 ₳" under that; with only the baseline, what one check costs and "No one has
    beaten the starting program yet."; without a `[cost]`, the score with the
    metric's label and its gain on the baseline), then Record holder (avatar,
    `♛ <login>` and since when; "No one yet" with only the baseline) and To take
@@ -614,8 +620,8 @@ from it (a file's anchor is its position, `f0`, `f1`, …).
 ### Avatars and the icon
 
 A person's GitHub avatar is shown beside their login (board, records,
-submission pages, People, the hub) and in the chart, over each record and on
-each other scored attempt. Its URL is
+submission pages, People, the hub) and in the chart, under each record (above it
+when there is no room before the dates) and on each other scored attempt. Its URL is
 `https://avatars.githubusercontent.com/<login>?s=64`, built only from a login
 that passes `Href::user`'s rule (`[A-Za-z0-9-]{1,39}`); any other login gets
 no image. The `<img>` has an empty `alt` (the login is written beside it),
@@ -752,8 +758,13 @@ Which attempts become dots and ticks depends on the mode:
   a dot, rejections on main as ticks. The chart's description ends "PR checks
   are not shown: only decisions on main."
 
-Better is always up, whatever the direction (a minimised metric's axis is
-inverted), and the chart says so with a `better ↑` caption. Each chart has a
+Better is always down, whatever the direction (a maximised metric's axis is
+inverted): the records step down from the baseline, so progress runs down and to
+the right, and the chart says so with a `better ↓` caption. The value axis starts at 0
+when no value is below it. The time axis is not linear: each gap between events
+(the baseline, records, other attempts, failures, the end of the axis) is as wide
+as the cube root of its length, so a long quiet stretch is squeezed and a burst
+of records is spread out; the dates under it are spaced unevenly to match. Each chart has a
 text description (`<title>`) that names the baseline, the record, the bar and
 the number of records. An open challenge's time axis ends at `--at`; a closed
 one's ends at its last point. The record line draws itself once on load; when the

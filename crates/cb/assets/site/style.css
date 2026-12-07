@@ -319,6 +319,7 @@ details.more > summary { cursor: pointer; color: var(--accent); margin: var(--s1
 .big-n { font: 700 clamp(3.25rem, 8vw, 5.25rem)/1 var(--sans); font-stretch: 85%; letter-spacing: -.02em; color: var(--good); font-variant-numeric: tabular-nums; }
 .big-u { font: 650 var(--t2) var(--sans); color: var(--ink); white-space: nowrap; }
 .big-label { display: block; margin-top: var(--s1); font: 400 var(--t0) var(--sans); color: var(--dim); }
+.big-x { margin: var(--s2) 0 0; font: 700 clamp(2rem, 5vw, 3rem)/1.05 var(--sans); font-stretch: 85%; letter-spacing: -.01em; color: var(--ink); font-variant-numeric: tabular-nums; }
 .big-sub { margin: var(--s1) 0 0; font: 15px var(--mono); color: var(--dim); }
 .board .stats { margin: var(--s3) 0 0; gap: var(--s2) var(--s4); }
 .board .stat dd:not(.s) { font-size: var(--t1); }

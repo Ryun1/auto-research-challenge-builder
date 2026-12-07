@@ -1,5 +1,5 @@
-//! The Aero hub's pieces: a window (a title bar over a client area) and the glass gadget
-//! with the best record so far. Markup only; `aero.css` draws them, and `enhance.js` fills a
+//! The Aero hub's pieces: a window (a title bar over a client area) and the challenge cards
+//! the Challenges window holds, one per challenge. Markup only; `aero.css` draws them, and `enhance.js` fills a
 //! window's empty `.caps` with its caption buttons. With scripts off a window is a static
 //! panel.
 //!
@@ -9,8 +9,9 @@
 use serde_json::Value;
 
 use super::data::{ada, ada_cost, display_name};
-use super::html::{el, text, untrusted, untrusted_plain, Html};
-use super::hub::{has_record, holder, times};
+use super::html::{a, a_attrs, el, text, untrusted_plain, Href, Html};
+use super::hub::{has_record, holder, people, standing, times, NO_ONE_YET};
+use super::num;
 
 /// A window's title-bar icon.
 #[derive(Clone, Copy)]
@@ -94,76 +95,180 @@ pub(crate) fn window(id: &'static str, title: &str, icon_kind: WinIcon, body: Ht
     )
 }
 
-/// One `<div><dt>…</dt><dd>…</dd></div>` of the gadget.
-fn item(term: Html, value: Html, class: Option<&'static str>) -> Html {
-    let dd = match class {
-        Some(c) => el("dd", &[("class", c)], value),
-        None => el("dd", &[], value),
-    };
-    el("div", &[], Html::concat([el("dt", &[], term), dd]))
+/// `<span class="pill …">word</span>`.
+fn pill(class: &'static str, word: Html) -> Html {
+    el("span", &[("class", class)], word)
 }
 
-/// The glass gadget: of the open challenges that are not research and have a cost in ada,
-/// the one with the best record (the most times cheaper: its cost now and at the start, how
-/// many times cheaper, and ♛ its holder); when none has a record, the first one's starting
-/// cost and "No one yet". `None` when there is no such challenge.
-pub(crate) fn gadget(open: &[&Value]) -> Option<Html> {
-    let costed: Vec<(&Value, (f64, f64))> = open
-        .iter()
-        .filter(|c| c["state"] == "open" && c["type"] != "research")
-        .filter_map(|c| Some((*c, ada_cost(c)?)))
-        .collect();
-    let (first, _) = costed.first()?;
-    let best =
-        costed
-            .iter()
-            .filter(|(c, _)| has_record(c))
-            .fold(None::<&(&Value, (f64, f64))>, |b, x| match b {
-                Some(b) if b.1 .1 / b.1 .0 >= x.1 .1 / x.1 .0 => Some(b),
-                _ => Some(x),
-            });
-    let name = |c: &Value, tail: &str| {
-        let mut h = untrusted_plain(display_name(c));
-        h.push(text(tail));
-        h
-    };
-    let small = |s: &str| el("small", &[], text(s));
-    let items = match best {
-        Some((c, (now, was))) => {
-            let mut cost = text(&ada(*now));
-            cost.push(small(&format!("was {}", ada(*was))));
-            let mut items = vec![
-                item(name(c, ": cost per check"), cost, None),
-                item(
-                    text("Cheaper than the start"),
-                    text(&times(was / now)),
-                    None,
-                ),
-            ];
-            if let Some(by) = holder(c) {
-                let mut who = text("♛ ");
-                who.push(untrusted(by));
-                items.push(item(text("Record holder"), who, Some("gold")));
-            }
-            items
+/// The title line of a card: its name (or title) as a link when it has one, then a pill.
+fn card_title(name: Html, href: Option<&Href>, pill_html: Html) -> Html {
+    el(
+        "h2",
+        &[("class", "cc-h")],
+        Html::concat([a(href, name), text(" "), pill_html]),
+    )
+}
+
+/// One challenge's card: its name and state, its headline, its own figures (with a `[cost]`
+/// in ada: the cost per check now, how many times cheaper and the cost at the start; else
+/// the standing score), who holds the crown (or that no one does yet), how many people, and
+/// a button to its page.
+fn challenge_card(c: &Value) -> Html {
+    let state = c["state"].as_str().unwrap_or("");
+    let href = c["page"].as_str().and_then(|p| Href::internal(p, 0));
+    let mut body = card_title(
+        untrusted_plain(display_name(c)),
+        href.as_ref(),
+        match state {
+            "open" => pill("pill open", text("Open")),
+            "pending" => pill("pill", text("Opening")),
+            _ => pill("pill", text("Closed")),
+        },
+    );
+    if let Some(h) = c["display"]["headline"]
+        .as_str()
+        .filter(|h| !h.trim().is_empty())
+    {
+        body.push(el("p", &[("class", "cc-l")], untrusted_plain(h)));
+    }
+    match ada_cost(c) {
+        Some((now, was)) => {
+            let mut n = el("span", &[("class", "cc-n")], text(&ada(now)));
+            n.push(text(" per check"));
+            body.push(el("p", &[("class", "cc-fig")], n));
+            let x = if has_record(c) {
+                let mut x = el("b", &[], text(&format!("{} cheaper", times(was / now))));
+                x.push(text(&format!(" · was {}", ada(was))));
+                x
+            } else {
+                text("the starting program")
+            };
+            body.push(el("p", &[("class", "cc-x")], x));
         }
         None => {
-            let was = costed[0].1 .1;
-            let mut cost = text(&ada(was));
-            cost.push(small("the starting program"));
-            let mut none = text("No one yet");
-            none.push(small("be the first"));
-            vec![
-                item(name(first, ": cost per check"), cost, None),
-                item(text("Record holder"), none, None),
-            ]
+            if let Some(v) = standing(c) {
+                let n = el(
+                    "span",
+                    &[("class", "cc-n")],
+                    text(&num::minus(&num::value_text(c, Some(v)))),
+                );
+                body.push(el("p", &[("class", "cc-fig")], n));
+            }
         }
+    }
+    let mut foot = Html::default();
+    if c["type"] != "research" {
+        match holder(c) {
+            Some(by) => foot.push(el(
+                "span",
+                &[("class", "crown")],
+                super::challenge::person(by, true),
+            )),
+            None if state == "open" && !has_record(c) => {
+                foot.push(el("span", &[], text(NO_ONE_YET)))
+            }
+            None => {}
+        }
+    }
+    let n = people(c);
+    foot.push(el(
+        "span",
+        &[],
+        text(&if n == 1 {
+            "1 person".to_string()
+        } else {
+            format!("{n} people")
+        }),
+    ));
+    body.push(el("p", &[("class", "cc-foot")], foot));
+    body.push(el(
+        "p",
+        &[],
+        a_attrs(
+            href.as_ref(),
+            &[("class", "button")],
+            text("Open the challenge →"),
+        ),
+    ));
+    el("li", &[("class", "cc")], body)
+}
+
+/// An upcoming challenge's card, greyed: its title, when it opens, its one line and a link to
+/// its design.
+fn upcoming_card(u: &Value) -> Html {
+    let str_of = |k: &str| u[k].as_str().filter(|s| !s.trim().is_empty());
+    let title = str_of("title").or(str_of("slug")).unwrap_or("");
+    let when = str_of("when").map_or_else(|| text("Not open yet"), untrusted_plain);
+    let mut body = card_title(untrusted_plain(title), None, pill("pill", when));
+    if let Some(l) = str_of("one_line") {
+        body.push(el("p", &[("class", "cc-l")], untrusted_plain(l)));
+    }
+    if let Some(h) = u["link"].as_str().and_then(Href::github) {
+        body.push(el(
+            "p",
+            &[],
+            a_attrs(
+                Some(&h),
+                &[("class", "button outline")],
+                text("Read the design ↗"),
+            ),
+        ));
+    }
+    el("li", &[("class", "cc soon")], body)
+}
+
+/// The card under the others: an invitation to propose a challenge, its button the repository's
+/// proposal form.
+fn propose_card(form: &Href) -> Html {
+    el(
+        "div",
+        &[("class", "cc soon cc-new")],
+        Html::concat([
+            el("h2", &[("class", "cc-h")], text("Propose a challenge")),
+            el(
+                "p",
+                &[("class", "cc-l")],
+                text("Know a Cardano problem with a number worth improving? Describe it, how to measure it and the starting point, and it can become the next challenge."),
+            ),
+            el(
+                "p",
+                &[],
+                a_attrs(
+                    Some(form),
+                    &[("class", "button outline")],
+                    text("Propose a challenge ↗"),
+                ),
+            ),
+        ]),
+    )
+}
+
+/// The Challenges window's body: a card per challenge, in `challenges.json` order, then one
+/// per upcoming challenge (a line says when there is none), then under them (with a public
+/// repository) one to propose a challenge.
+pub(crate) fn cards(challenges: &[Value], upcoming: &[Value], propose: Option<&Href>) -> Html {
+    let mut out = if challenges.is_empty() && upcoming.is_empty() {
+        el(
+            "p",
+            &[("class", "empty")],
+            text("No challenges are open yet."),
+        )
+    } else {
+        el(
+            "ul",
+            &[("class", "ccards")],
+            Html::concat(
+                challenges
+                    .iter()
+                    .map(challenge_card)
+                    .chain(upcoming.iter().map(upcoming_card)),
+            ),
+        )
     };
-    Some(el(
-        "aside",
-        &[("class", "gadget"), ("aria-label", "Best result so far")],
-        el("dl", &[], Html::concat(items)),
-    ))
+    if let Some(form) = propose {
+        out.push(propose_card(form));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -179,14 +284,6 @@ mod tests {
             c[k] = v.clone();
         }
         c
-    }
-
-    /// The `dd`s of the gadget, joined.
-    fn dds(h: &str) -> String {
-        h.split("<dd")
-            .skip(1)
-            .map(|s| &s[..s.find("</dd>").unwrap()])
-            .collect()
     }
 
     #[test]
@@ -208,55 +305,77 @@ mod tests {
     }
 
     #[test]
-    fn gadget_picks_best_record_or_start_or_nothing() {
+    fn a_card_per_challenge_with_its_own_figures() {
         let _ = crate::pages::html::dropped_attrs();
         let lms = ch(
             "lms",
-            json!({"record": {"value": 3.48, "by": "Ryun1", "status": "promoted"},
+            json!({"page": "lms/index.html", "display": {"name": "LMS", "headline": "Cheaper LMS."},
+                "record": {"value": 3.48, "by": "Ryun1", "status": "promoted"},
                 "cost": {"now": 184_714.0, "was": 643_000.0, "unit": "lovelace"}}),
         );
         let slh = ch(
             "slh",
             json!({"cost": {"now": 7_646_000.0, "was": 7_646_000.0, "unit": "lovelace"}}),
         );
-        let h = gadget(&[&slh, &lms]).unwrap().to_string();
+        let soon = json!({"slug": "z", "title": "Zed", "when": "Later", "one_line": "Soon.",
+            "link": "https://github.com/o/r/issues/1"});
+        let form = Href::propose(&crate::pages::html::Repo::parse("o/r").unwrap());
+        let h = cards(&[lms, slh], &[soon], Some(&form)).to_string();
         assert!(
-            h.starts_with("<aside class=\"gadget\" aria-label=\"Best result so far\"><dl>"),
+            h.starts_with("<ul class=\"ccards\"><li class=\"cc\">"),
             "{h}"
         );
-        let d = dds(&h);
-        for s in ["0.185 ₳", "3.48×", "♛", "Ryun1", "was 0.643 ₳"] {
-            assert!(d.contains(s), "{s} in {d}");
+        assert_eq!(h.matches("<li class=\"cc\">").count(), 2, "{h}");
+        assert_eq!(h.matches("<li class=\"cc soon\">").count(), 1, "{h}");
+        assert_eq!(
+            h.matches("<div class=\"cc soon cc-new\">").count(),
+            1,
+            "{h}"
+        );
+        assert!(
+            h.contains("<h2 class=\"cc-h\"><a href=\"lms/index.html\">LMS</a> <span class=\"pill open\">Open</span></h2>"),
+            "{h}"
+        );
+        assert!(
+            h.ends_with("<a href=\"https://github.com/o/r/issues/new?template=propose-a-challenge.yml\" class=\"button outline\" rel=\"noopener noreferrer\">Propose a challenge ↗</a></p></div>"),
+            "{h}"
+        );
+        let lms_card = &h[..h.find("</li>").unwrap()];
+        for s in [
+            "<a href=\"lms/index.html\">LMS</a>",
+            "Cheaper LMS.",
+            "0.185 ₳</span> per check",
+            "<b>3.48× cheaper</b> · was 0.643 ₳",
+            "Ryun1",
+            "Open the challenge →",
+        ] {
+            assert!(lms_card.contains(s), "{s} in {lms_card}");
         }
+        let slh_card = &h[h.find("</li>").unwrap()..];
+        let slh_card = &slh_card[..slh_card.find("cc soon").unwrap()];
         assert!(
-            h.contains("LMS: cost per check") && !h.contains("SLH"),
-            "{h}"
+            slh_card.contains("7.646 ₳") && slh_card.contains(NO_ONE_YET),
+            "{slh_card}"
         );
-        // Only unbeaten: the first one's starting cost, and no one holds it.
-        let h = gadget(&[&slh, &ch("b", json!({}))]).unwrap().to_string();
-        let d = dds(&h);
         assert!(
-            d.contains("7.646 ₳") && d.contains("No one yet") && !d.contains('♛'),
-            "{d}"
+            !slh_card.contains("cheaper") && !slh_card.contains('♛'),
+            "{slh_card}"
         );
-        assert!(h.contains("SLH: cost per check"), "{h}");
-        // Research, pending, closed or without a cost in ada: nothing.
-        let research = ch("r", json!({"type": "research", "cost": null}));
-        let pending = ch("p", json!({"state": "pending"}));
-        let closed = ch("c", json!({"state": "closed"}));
-        let score = ch(
-            "s",
-            json!({"cost": {"now": 2.0, "was": 3.0, "unit": "score"}}),
+        assert!(h.contains("Zed") && h.contains("Later") && h.contains("Read the design ↗"));
+        assert!(cards(&[], &[], None)
+            .to_string()
+            .contains("No challenges are open yet."));
+        let none = cards(&[], &[], Some(&form)).to_string();
+        assert!(
+            none.contains("No challenges are open yet.") && none.contains("Propose a challenge")
         );
-        assert!(gadget(&[&research, &pending, &closed, &score]).is_none());
-        assert!(gadget(&[]).is_none());
         // A hostile name or holder is text.
         let bad = ch(
             "x",
             json!({"display": {"name": "<script>n"}, "record": {"value": 2.0, "by": "<b>x"},
                 "cost": {"now": 1.0e6, "was": 2.0e6, "unit": "lovelace"}}),
         );
-        let h = gadget(&[&bad]).unwrap().to_string();
+        let h = cards(&[bad], &[], None).to_string();
         assert!(!h.contains("<script>") && !h.contains("<b>x"), "{h}");
         assert_eq!(crate::pages::html::dropped_attrs(), 0);
     }

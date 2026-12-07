@@ -957,6 +957,18 @@ impl Href {
         Href::new(format!("{GITHUB}{}/pull/{n}", repo.0), Kind::GitHub)
     }
 
+    /// The repository's form to propose a challenge,
+    /// `.github/ISSUE_TEMPLATE/propose-a-challenge.yml`.
+    pub fn propose(repo: &Repo) -> Href {
+        Href::new(
+            format!(
+                "{GITHUB}{}/issues/new?template=propose-a-challenge.yml",
+                repo.0
+            ),
+            Kind::GitHub,
+        )
+    }
+
     /// 40 lower-case hex digits only (git's own spelling).
     #[allow(dead_code)] // wired in Task 10
     pub fn commit(repo: &Repo, sha: &str) -> Option<Href> {

@@ -6,7 +6,7 @@
 //! output is deterministic and never holds a data string; text from a submission (ids,
 //! logins) reaches only `<title>` elements, through `untrusted_plain`. Values that are not
 //! finite and times that do not parse are left out, never drawn as `NaN`. Better is always
-//! up, whatever the direction. The look is `style.css`'s, by class: no presentation attribute.
+//! down, whatever the direction: progress runs down and to the right. The look is `style.css`'s, by class: no presentation attribute.
 
 use serde_json::Value;
 
@@ -252,6 +252,58 @@ fn series(c: &Value, generated_at: &str) -> Option<Series> {
     })
 }
 
+/// The time axis: monotone, but not linear. Each gap between consecutive events (the baseline,
+/// records, other attempts, failures, the end of the axis) gets a width in proportion to the
+/// cube root of its length, so a long quiet stretch is squeezed and a burst of records is
+/// spread out, and progress shows through time. A small margin comes before the first event.
+#[derive(Debug)]
+struct TimeScale {
+    /// (time, position from 0), strictly increasing in both.
+    knots: Vec<(i64, f64)>,
+    /// The position of the end of the axis, after the margin: positive.
+    total: f64,
+}
+
+impl TimeScale {
+    fn new(t0: i64, t1: i64, events: &[i64]) -> TimeScale {
+        let mut ts: Vec<i64> = events
+            .iter()
+            .copied()
+            .filter(|t| (t0..=t1).contains(t))
+            .chain([t0, t1])
+            .collect();
+        ts.sort_unstable();
+        ts.dedup();
+        let span: f64 = ts.windows(2).map(|p| ((p[1] - p[0]) as f64).cbrt()).sum();
+        let span = if span > 0.0 { span } else { 1.0 };
+        let mut at = span * 0.03;
+        let mut knots = vec![(ts[0], at)];
+        for p in ts.windows(2) {
+            at += ((p[1] - p[0]) as f64).cbrt();
+            knots.push((p[1], at));
+        }
+        TimeScale {
+            total: at.max(span * 0.03 + 1.0),
+            knots,
+        }
+    }
+
+    /// Where `t` lies on the axis, 0 (its start) to 1 (its end); outside the events, clamped.
+    fn frac(&self, t: i64) -> f64 {
+        let k = &self.knots;
+        let i = k.partition_point(|(kt, _)| *kt <= t);
+        let at = if i == 0 {
+            k[0].1
+        } else if i == k.len() {
+            k[k.len() - 1].1
+        } else {
+            let ((ta, ua), (tb, ub)) = (k[i - 1], k[i]);
+            ua + (ub - ua) * ((t - ta) as f64 / (tb - ta) as f64)
+        };
+        at / self.total
+    }
+}
+
 /// A value scale with round ticks: a step of 1, 2 or 5 times a power of ten, about four of
 /// them (today's `drawChart`). Bounds and step are finite and `lo < hi` for any finite input.
 #[derive(Debug)]
@@ -294,7 +346,10 @@ impl Scale {
     }
 
     fn rounded(lo0: f64, hi0: f64, span: f64, pad_lo: f64, pad_hi: f64) -> Scale {
-        let lo = (lo0 - span * pad_lo).max(-f64::MAX);
+        // The axis starts at 0 when nothing is below it: the padding never makes a negative
+        // tick that no score can reach.
+        let floor = if lo0 >= 0.0 { 0.0 } else { -f64::MAX };
+        let lo = (lo0 - span * pad_lo).max(floor);
         let hi = (hi0 + span * pad_hi).min(f64::MAX);
         let raw = hi / 4.0 - lo / 4.0;
         let mag = 10f64.powf(raw.log10().floor());
@@ -442,7 +497,7 @@ pub(crate) fn summary(c: &Value) -> Option<String> {
         format!("{records} records")
     };
     s.push_str(&format!(
-        ". {n} since the baseline; {better} is better, drawn up."
+        ". {n} since the baseline; {better} is better, drawn down."
     ));
     if !is_patch(c) {
         s.push_str(" PR checks are not shown: only decisions on main.");
@@ -481,7 +536,7 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     let ys = Scale::new(&vals, 0.18, 0.22);
     let y = |v: f64| {
         let f = ys.frac(v);
-        top + (if maxi { 1.0 - f } else { f }) * (bottom - top)
+        top + (if maxi { f } else { 1.0 - f }) * (bottom - top)
     };
     let t0 = s
         .records
@@ -492,9 +547,15 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
         .min()
         .unwrap_or(s.now);
     let t1 = if s.now > t0 { s.now } else { t0 + 86_400 };
-    let total = (t1 - t0) as f64 * 1.03;
-    let pad = (t1 - t0) as f64 * 0.03;
-    let x = |t: i64| l + ((t - t0) as f64 + pad) / total * (w - l - r);
+    let events: Vec<i64> = s
+        .records
+        .iter()
+        .map(|p| p.t)
+        .chain(s.tries.iter().map(|p| p.t))
+        .chain(s.fails.iter().map(|f| f.0))
+        .collect();
+    let ts = TimeScale::new(t0, t1, &events);
+    let x = |t: i64| l + ts.frac(t) * (w - l - r);
     let (cx, cy) = (|v: f64| coord(v, w), |v: f64| coord(v, h));
     let line = |class: &'static str, x1: f64, x2: f64, y1: f64, y2: f64, body: Html| {
         let mut attrs = vec![
@@ -524,8 +585,11 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     };
 
     let mut body = el("title", &[], text(&label));
-    // Better is up for both directions (a minimised metric's axis is inverted).
-    body.push(label_at("better", l, top - 4.0, "start", "better ↑"));
+    // Better is down for both directions (a maximised metric's axis is inverted), so the
+    // records step down from the baseline and progress runs down and to the right.
+    // Top right: the baseline's label has the top left (the axis starts at 0, so the baseline
+    // is often near the top).
+    body.push(label_at("better", w - r, top - 4.0, "end", "better ↓"));
     // y grid and labels, and their cost in ada on the right
     let mut grid = Html::default();
     let mut labels = Html::default();
@@ -553,10 +617,10 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     let (y0, ..) = num::ymd(t0);
     let (y1, ..) = num::ymd(t1);
     let with_year = y0 != y1;
-    let px_per_day = (w - l - r) * DAY as f64 / total;
-    let every = (if with_year { 96.0 } else { 70.0 } / px_per_day)
-        .ceil()
-        .clamp(1.0, 1e7) as i64;
+    // The time scale is not linear, so dates are spaced unevenly: every day (every so many
+    // over a long span) is a candidate, and one is drawn only this far from the last drawn.
+    let gap = if with_year { 96.0 } else { 70.0 };
+    let every = ((t1 - t0) / DAY / 400).max(1);
     let day_text = |t: i64| {
         let (yy, m, d) = num::ymd(t);
         if with_year {
@@ -565,20 +629,22 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
             format!("{m:02}-{d:02}")
         }
     };
-    let first = (t0 - (pad as i64)).div_euclid(DAY) * DAY + DAY;
+    let first = t0.div_euclid(DAY) * DAY + DAY;
     // A date label needs this much of the axis left before the end label: its own half
     // width, the end label's whole width and a gap, at the largest size style.css sets the
     // chart's text in (13 px wide, 12 px narrow).
     let room = if with_year { 120.0 } else { 64.0 };
-    for i in 0..40 {
+    let mut last_x = f64::NEG_INFINITY;
+    for i in 0..400 {
         let dt = first + i * every * DAY;
         if dt >= t1 {
             break;
         }
         let xx = x(dt);
-        if xx < l || xx > w - r - room {
+        if xx < l || xx > w - r - room || xx - last_x < gap {
             continue;
         }
+        last_x = xx;
         grid.push(line("", xx, xx, bottom, bottom + 4.0, Html::default()));
         labels.push(label_at("", xx, bottom + 16.0, "middle", &day_text(dt)));
     }
@@ -590,7 +656,8 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
         body.push(el("g", &[("class", "axis-ada")], ada));
     }
 
-    // the record step line, extended to the end of the axis, over its area
+    // the record step line, extended to the end of the axis, and its area: the ground gained,
+    // between the line and the baseline's level
     let mut d = String::new();
     for (i, p) in s.records.iter().enumerate() {
         let (px, py) = (cx(x(p.t)), cy(y(p.v)));
@@ -603,7 +670,8 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     let last = s.records.last().map_or(0.0, |p| p.v);
     d.push_str(&format!(" H{}", cx(x(t1))));
     let first_x = s.records.first().map_or(l, |p| x(p.t));
-    let area = format!("{d} V{} H{} Z", cy(bottom), cx(first_x));
+    let base_y = s.records.first().map_or(top, |p| y(p.v));
+    let area = format!("{d} V{} H{} Z", cy(base_y), cx(first_x));
     body.push(el(
         "path",
         &[("class", "area"), ("d", &area)],
@@ -625,7 +693,15 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
         let ty = y(t);
         let mut g = line("", l, w - r, ty, ty, Html::default());
         if let Some(tt) = num::target_text(c).map(|t| num::minus(&t)) {
-            g.push(label_at("", w - r, ty - 6.0, "end", &format!("bar {tt}")));
+            // Under the line (the bar is always better than the record, so below it) and at its
+            // start, where the line is still up at the baseline and the newest faces are not.
+            g.push(label_at(
+                "",
+                l + 6.0,
+                ty + 14.0,
+                "start",
+                &format!("bar {tt}"),
+            ));
         }
         body.push(el("g", &[("class", "bar-line")], g));
     }
@@ -650,21 +726,29 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
         body.push(el("g", &[("class", "goal-line")], gl));
     }
 
-    // labels: the baseline at its point, the standing record at the end
+    // labels: the baseline and the standing record at the end of the line, both above it
+    // (the line steps down from the baseline; the bar's label is under the bar)
     let (end_x, end_y) = (x(t1), y(last));
     let only_base = s.records.len() == 1;
     let first_pt = &s.records[0];
-    let below = |yy: f64| {
-        if yy + 18.0 <= bottom {
-            yy + 16.0
-        } else {
+    let above = |yy: f64| {
+        if yy - 18.0 >= top {
             yy - 8.0
+        } else {
+            yy + 16.0
         }
     };
     if !only_base {
         let words = format!("Baseline {}", vt(c, Some(first_pt.v)));
         let (bx, by) = (x(first_pt.t), y(first_pt.v));
-        body.push(label_at("rec-label", bx, below(by), "start", &words));
+        // Above (the line steps down from it), unless that would cut its text off at the
+        // picture's top edge (a baseline at the axis's start): then under the line.
+        let ly = if by - 8.0 >= 13.0 {
+            by - 8.0
+        } else {
+            by + 16.0
+        };
+        body.push(label_at("rec-label", bx, ly, "start", &words));
     }
     let end_word = if only_base {
         "Baseline"
@@ -677,7 +761,7 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     body.push(label_at(
         "rec-label rec-now",
         end_x,
-        below(end_y),
+        above(end_y),
         "end",
         &words,
     ));
@@ -710,14 +794,21 @@ pub(crate) fn record_chart(c: &Value, generated_at: &str, size: ChartSize) -> Op
     }
     body.push(el("g", &[("class", "pts")], pts));
 
-    // Who: each person's GitHub avatar, in a ring, over each record (above the line) and
-    // each other scored attempt (on its dot). A login that fails `Href::user`'s rule gets
-    // none. The `<title>` is the point's own.
+    // Who: each person's GitHub avatar, in a ring, under each record (clear of the step down
+    // into it) and on each other scored attempt's dot. A login that fails `Href::user`'s
+    // rule gets none. The `<title>` is the point's own.
     let mut faces = Html::default();
     let face = |p: &Pt, size: f64, lift: f64, ring: &'static str| {
         let src = Href::avatar(&p.by, 64)?;
-        // Never above the picture: a record at the top keeps its face inside.
-        let (px, py) = (x(p.t), (y(p.v) - lift).max(size / 2.0 + 2.0));
+        // Under the point, unless that would reach below the plot onto the dates: then
+        // above it. A face on its dot (lift 0) stays there.
+        let (yv, r) = (y(p.v), size / 2.0 + 2.0);
+        let py = if yv + lift + r <= bottom {
+            yv + lift
+        } else {
+            yv - lift
+        };
+        let (px, py) = (x(p.t), py.clamp(r, h - r));
         let mut g = el(
             "circle",
             &[
@@ -1366,8 +1457,92 @@ mod tests {
         }
     }
 
+    /// A record at the bottom of the plot keeps its face off the dates, and a baseline at the
+    /// top keeps its label inside the picture.
     #[test]
-    fn better_is_up_when_lower_is_better() {
+    fn faces_and_labels_stay_off_the_edges() {
+        let c = ch(
+            "minimise",
+            json!(100.0),
+            json!(9.0),
+            vec![
+                base_entry(json!(100.0)),
+                att(
+                    "2026-12-02T00:00:00Z",
+                    "promotion",
+                    "promoted",
+                    json!(10.0),
+                    "a",
+                ),
+            ],
+        );
+        for svg in check(&c) {
+            let h: f64 = if svg.contains("chart-wide") {
+                260.0
+            } else {
+                240.0
+            };
+            let bottom = h - 62.0;
+            let i = svg.find("class=\"av-ring\"").expect("a face");
+            let rest = &svg[i..];
+            let num = |k: &str| -> f64 {
+                let j = rest.find(k).unwrap() + k.len();
+                rest[j..j + rest[j..].find('"').unwrap()].parse().unwrap()
+            };
+            assert!(num("cy=\"") + num(" r=\"") <= bottom + 0.5, "{svg}");
+        }
+        let c = ch(
+            "maximise",
+            json!(0.0),
+            json!(2.0),
+            vec![
+                base_entry(json!(0.0)),
+                att(
+                    "2026-12-02T00:00:00Z",
+                    "promotion",
+                    "promoted",
+                    json!(1.0),
+                    "a",
+                ),
+            ],
+        );
+        for svg in check(&c) {
+            let i = svg.find("\"start\">Baseline ").unwrap();
+            let tag = &svg[svg[..i].rfind("<text").unwrap()..i];
+            let j = tag.find(" y=\"").unwrap() + 4;
+            let y: f64 = tag[j..j + tag[j..].find('"').unwrap()].parse().unwrap();
+            assert!(y >= 13.0, "{tag}");
+        }
+    }
+
+    /// The time axis squeezes a long quiet stretch and spreads a burst, and never runs back.
+    #[test]
+    fn time_scale_squeezes_quiet_stretches() {
+        const H: i64 = 3_600;
+        // a day of nothing, then four records an hour apart
+        let ev = [0, 24 * H, 25 * H, 26 * H, 27 * H];
+        let ts = TimeScale::new(0, 28 * H, &ev);
+        let quiet = ts.frac(24 * H) - ts.frac(0);
+        let busy = ts.frac(28 * H) - ts.frac(24 * H);
+        // linear would give the quiet day 24/28 of the axis
+        assert!(quiet < 0.5 && busy > 0.4, "{quiet} {busy}");
+        assert!(ts.frac(0) > 0.0 && (ts.frac(28 * H) - 1.0).abs() < 1e-9);
+        let mut prev = -1.0;
+        for t in (-H..30 * H).step_by(600) {
+            let f = ts.frac(t);
+            assert!(
+                f.is_finite() && (0.0..=1.0).contains(&f) && f >= prev,
+                "{t} {f}"
+            );
+            prev = f;
+        }
+        // one instant only
+        let one = TimeScale::new(5, 5 + 86_400, &[5, 5]);
+        assert!(one.frac(5) < one.frac(5 + 86_400));
+    }
+
+    #[test]
+    fn better_is_down_when_lower_is_better() {
         let c = ch(
             "minimise",
             json!(41.0),
@@ -1391,8 +1566,8 @@ mod tests {
             rest[j..j + rest[j..].find('"').unwrap()].parse().unwrap()
         };
         assert!(
-            cy(&s[0], "pt pt-rec") < cy(&s[0], "pt pt-base"),
-            "a lower record sits higher"
+            cy(&s[0], "pt pt-rec") > cy(&s[0], "pt pt-base"),
+            "a lower record sits lower"
         );
     }
 
