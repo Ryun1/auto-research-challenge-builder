@@ -402,6 +402,104 @@ fn patch_flow_from_work_to_record() {
     assert!(err.contains("candidates"), "{err}");
 }
 
+/// Records the baseline, then lands and promotes `alice-fast` (answer 40).
+fn promoted_alice(f: &Flow) {
+    let (b1, b2) = (f.p("b1.json"), f.p("b2.json"));
+    for out in [&b1, &b2] {
+        f.ok(&["score", "toy", "--baseline", "--out", out]);
+    }
+    f.json(&[
+        "record", "toy", "--stage", "baseline", "--run", &b1, "--run", &b2, "--commit", "c0",
+        "--by", "baseline", "--at", "t",
+    ]);
+    f.commit("record baseline");
+    f.make_patch("alice-fast", "40\n", "forty");
+    let landing = f.commit("land alice-fast");
+    let r = f.promotion("alice-fast", &landing);
+    assert_eq!(r["entry"]["status"], "promoted", "{r}");
+    f.commit("promote alice-fast");
+}
+
+fn tree_files(root: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else {
+                let rel = p.strip_prefix(base).unwrap().display().to_string();
+                out.push((rel, std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    let mut v = vec![];
+    walk(root, root, &mut v);
+    v.sort();
+    v
+}
+
+#[test]
+fn export_writes_the_record_tree_and_one_json_line() {
+    let _serial = serial();
+    let f = Flow::new();
+    promoted_alice(&f);
+    let work = PathBuf::from(f.ok(&["work", "toy", "--from", "record", "--force"]).trim());
+    let out = f.p("exp");
+    let stdout = f.ok(&["export", "toy", "--from", "record", "--out", &out]);
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let j: Value = serde_json::from_str(stdout.trim()).unwrap();
+    let sha = f.git(&["hash-object", "challenges/toy/submissions/alice-fast.patch"]);
+    assert_eq!(j["slug"], "toy", "{j}");
+    assert_eq!(j["id"], "alice-fast", "{j}");
+    assert_eq!(j["patch_sha"], sha, "{j}");
+    assert_eq!(tree_files(Path::new(&out)), tree_files(&work));
+    // The default is the record.
+    let out2 = f.p("exp2");
+    let j2 = f.json(&["export", "toy", "--out", &out2]);
+    assert_eq!(j2["id"], "alice-fast", "{j2}");
+}
+
+#[test]
+fn export_baseline_prints_null_patch_sha() {
+    let _serial = serial();
+    let f = Flow::new();
+    let out = f.p("exp");
+    let j = f.json(&["export", "toy", "--from", "baseline", "--out", &out]);
+    assert_eq!(j["id"], "baseline", "{j}");
+    assert_eq!(j["patch_sha"], Value::Null, "{j}");
+    assert_eq!(std::fs::read(f.out("exp/answer")).unwrap(), b"50\n");
+}
+
+#[test]
+fn export_refuses_a_non_empty_out() {
+    let _serial = serial();
+    let f = Flow::new();
+    let out = f.out("exp");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("keep"), "mine").unwrap();
+    let o = f.run(&["export", "toy", "--from", "baseline", "--out", &f.p("exp")]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(o.stdout.is_empty());
+    assert_eq!(std::fs::read(out.join("keep")).unwrap(), b"mine");
+    assert!(!out.join("answer").exists());
+}
+
+#[test]
+fn export_refuses_a_record_whose_patch_changed() {
+    let _serial = serial();
+    let f = Flow::new();
+    promoted_alice(&f);
+    let patch = f.repo.join("challenges/toy/submissions/alice-fast.patch");
+    let mut b = std::fs::read(&patch).unwrap();
+    b.push(b'\n');
+    std::fs::write(&patch, b).unwrap();
+    let out = f.p("exp");
+    let o = f.run(&["export", "toy", "--out", &out]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("has changed since it was promoted"));
+    assert!(!f.out("exp").exists() || tree_files(&f.out("exp")).is_empty());
+}
+
 /// `cb patch` computes tree ids against a temporary object database; it leaves nothing
 /// behind in `$TMPDIR`.
 #[test]
@@ -494,7 +592,7 @@ fn version_flag_prints_the_crate_version() {
         String::from_utf8_lossy(&out.stdout).trim(),
         concat!("cb ", env!("CARGO_PKG_VERSION"))
     );
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.6.3");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.6.4");
 }
 
 /// Every test in this binary holds this lock for its whole run. On Linux,

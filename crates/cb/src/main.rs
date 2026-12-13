@@ -5,6 +5,7 @@ use std::process::ExitCode;
 mod candidate;
 mod challenge;
 mod context;
+mod export;
 mod feed;
 mod haskellpolicy;
 mod pages;
@@ -201,6 +202,18 @@ enum Command {
         /// Replace a non-empty work/<slug>/
         #[arg(long)]
         force: bool,
+    },
+    /// Patch mode: write the record's (or baseline's, or a landed patch's) tree to --out, print one JSON line
+    Export {
+        slug: String,
+        #[arg(long, default_value = "challenges")]
+        root: PathBuf,
+        /// `record` (the default), `baseline` or a landed patch id
+        #[arg(long, default_value = "record")]
+        from: String,
+        /// Directory to write; must not exist or must be empty
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Patch mode: turn the edits in work/<slug>/ into submissions/<id>.patch
     Patch {
@@ -630,6 +643,12 @@ fn main() -> ExitCode {
                  `cb submit {slug} --summary \"…\"`. Keep work/ out of git (add it to .gitignore)."
             );
         }),
+        Command::Export {
+            slug,
+            root,
+            from,
+            out,
+        } => export::export(&root, &slug, &from, &out).map(|v| println!("{v}")),
         Command::Patch {
             slug,
             root,
