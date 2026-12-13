@@ -53,10 +53,16 @@ impl Header {
     }
 }
 
+/// Names that stand for something in `--from` and `Builds-on`, so no submission may take them.
+pub fn is_reserved(s: &str) -> bool {
+    matches!(s, "baseline" | "record")
+}
+
 /// True if `s` matches `[a-z0-9][a-z0-9-]{2,62}`.
 pub fn is_id(s: &str) -> bool {
     let b = s.as_bytes();
-    (3..=63).contains(&b.len())
+    !is_reserved(s)
+        && (3..=63).contains(&b.len())
         && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')

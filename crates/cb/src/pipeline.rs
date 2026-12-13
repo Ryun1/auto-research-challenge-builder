@@ -399,6 +399,75 @@ fn fill_editable(ws: &Path, editable: &str, from: &Path) -> Result<(), String> {
     }
 }
 
+/// What `--from` resolved to: the id to record, and the tree to start from.
+pub struct Resolved {
+    /// `baseline` or a landed submission id (never the literal `record`).
+    pub id: String,
+    pub tree: PathBuf,
+    /// True when `tree` is a scratch directory the caller must remove.
+    pub scratch: bool,
+    /// Git blob id of the patch file; `None` for the baseline.
+    pub patch_sha: Option<String>,
+}
+
+/// Resolves `from` (`record`, `baseline` or a landed id) to its tree, patch mode only.
+pub fn resolve_from(root: &Path, slug: &str, from: &str) -> Result<Resolved, String> {
+    let dir = root.join(slug);
+    let baseline = |id: &str| -> Result<Resolved, String> {
+        let spec = Spec::load(&dir)?;
+        let base = spec
+            .patch_mode()
+            .ok_or("not a patch-mode challenge")?
+            .base
+            .clone();
+        Ok(Resolved {
+            id: id.into(),
+            tree: dir.join(base),
+            scratch: false,
+            patch_sha: None,
+        })
+    };
+    match from {
+        "baseline" => baseline("baseline"),
+        "record" => match record_tree(root, slug)? {
+            None => Err(format!(
+                "{slug} has no record yet: start from the baseline with `cb work {slug}`"
+            )),
+            Some((id, _)) if id == "baseline" => baseline("baseline"),
+            Some((id, tree)) => {
+                let patch_sha = Some(patch_blob_id(root, slug, &id)?);
+                Ok(Resolved {
+                    id,
+                    tree,
+                    scratch: true,
+                    patch_sha,
+                })
+            }
+        },
+        id => {
+            if !patch::is_id(id) {
+                return Err(format!("--from `{}` is not a submission id", esc(id)));
+            }
+            let file = dir.join("submissions").join(format!("{id}.patch"));
+            if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+                return Err(format!(
+                    "no landed patch `{}` ({})",
+                    esc(id),
+                    file.display()
+                ));
+            }
+            let tree = patched_tree(root, slug, &file)?;
+            let patch_sha = Some(patch_blob_id(root, slug, id)?);
+            Ok(Resolved {
+                id: id.into(),
+                tree,
+                scratch: true,
+                patch_sha,
+            })
+        }
+    }
+}
+
 /// The current record and its editable tree (for `score --against-record`).
 /// Patch mode: the record's submission id (or "baseline") and its tree, built
 /// from `baseline/` and `submissions/<id>.patch`. In-place: its commit and the

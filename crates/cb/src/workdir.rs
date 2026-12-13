@@ -63,7 +63,7 @@ impl Located {
 /// A non-empty target is refused unless `force`.
 pub fn work(root: &Path, slug: &str, from: Option<&str>, force: bool) -> Result<PathBuf, String> {
     if let Some(id) = from {
-        if !patch::is_id(id) {
+        if !matches!(id, "record" | "baseline") && !patch::is_id(id) {
             return Err(format!("--from `{}` is not a submission id", esc(id)));
         }
     }
@@ -91,21 +91,23 @@ pub fn work(root: &Path, slug: &str, from: Option<&str>, force: bool) -> Result<
     }
     let parent = c.top.join("work");
     std::fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    match from {
-        None => patch::copy_tree(&c.dir.join(&c.sub().base), &target, "")?,
-        Some(id) => {
-            let file = c.dir.join("submissions").join(format!("{id}.patch"));
-            if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
-                return Err(format!("no landed patch `{id}` ({})", file.display()));
-            }
-            let tree = pipeline::patched_tree(&c.root, slug, &file)?;
-            let copied = patch::copy_tree(&tree, &target, "");
-            let _ = std::fs::remove_dir_all(&tree);
-            copied?;
+    let origin_id = match from {
+        None => {
+            patch::copy_tree(&c.dir.join(&c.sub().base), &target, "")?;
+            "baseline".to_string()
         }
-    }
+        Some(from) => {
+            let r = pipeline::resolve_from(&c.root, slug, from)?;
+            let copied = patch::copy_tree(&r.tree, &target, "");
+            if r.scratch {
+                let _ = std::fs::remove_dir_all(&r.tree);
+            }
+            copied?;
+            r.id
+        }
+    };
     let origin = c.origin_file(slug);
-    std::fs::write(&origin, format!("{}\n", from.unwrap_or("baseline")))
+    std::fs::write(&origin, format!("{origin_id}\n"))
         .map_err(|e| format!("{}: {e}", origin.display()))?;
     Ok(target)
 }
@@ -544,6 +546,44 @@ mod tests {
         .unwrap_err();
         assert!(e.contains("U+2066"), "{e}");
         assert!(!root.join("toy/submissions/bob-thirty.patch").exists());
+    }
+
+    #[test]
+    fn work_from_record_copies_the_record_and_records_its_id() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        pipeline::tests::record_baseline(&root);
+        pipeline::tests::promote(&root, "alice-first");
+        let w = work(&root, "toy", Some("record"), false).unwrap();
+        assert_eq!(std::fs::read(w.join("answer")).unwrap(), b"45\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("work/toy.from")).unwrap(),
+            "alice-first\n"
+        );
+    }
+
+    #[test]
+    fn work_from_record_when_the_record_is_baseline() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        pipeline::tests::record_baseline(&root);
+        let w = work(&root, "toy", Some("record"), false).unwrap();
+        assert_eq!(std::fs::read(w.join("answer")).unwrap(), b"50\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("work/toy.from")).unwrap(),
+            "baseline\n"
+        );
+    }
+
+    #[test]
+    fn work_from_record_without_a_record_is_refused() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let e = work(&root, "toy", Some("record"), false).unwrap_err();
+        assert!(
+            e.contains("no record yet") && e.contains("cb work toy"),
+            "{e}"
+        );
     }
 
     #[test]

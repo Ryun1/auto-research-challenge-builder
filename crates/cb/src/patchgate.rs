@@ -51,7 +51,12 @@ pub fn check(
 
     // 3. A well-formed id, owned by the PR author.
     let well_formed = patch::is_id(&id);
-    if well_formed {
+    if patch::is_reserved(&id) {
+        g.errors.push(format!(
+            "submission id \"{}\" is reserved: `baseline` and `record` name starting points, not submissions",
+            esc(&id)
+        ));
+    } else if well_formed {
         g.submission = Some(id.clone());
     } else {
         g.errors.push(format!(
@@ -526,6 +531,25 @@ min_improvement_bips = 0
             );
             assert!(!out.join("challenges/toy/candidate").exists(), "{name}");
             eprintln!("{name}: {:?}", g.errors);
+        }
+    }
+
+    #[test]
+    fn a_patch_named_record_is_refused() {
+        let dir = patch_repo();
+        for name in ["record", "baseline"] {
+            let files = vec![(
+                format!("challenges/toy/submissions/{name}.patch"),
+                P40.into(),
+            )];
+            let h = pr_owned(&dir, &files);
+            let out = paths::scratch("pg-reserved");
+            let g = pipeline::gate_as(&dir, "challenges", "main", &h, &out, None);
+            assert!(
+                g.errors.iter().any(|e| e.contains("reserved")),
+                "{name}: {:?}",
+                g.errors
+            );
         }
     }
 

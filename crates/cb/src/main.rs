@@ -195,7 +195,7 @@ enum Command {
         slug: String,
         #[arg(long, default_value = "challenges")]
         root: PathBuf,
-        /// Start from this landed patch instead of the baseline
+        /// Start from this landed patch, or `record` for the current record, instead of the baseline
         #[arg(long)]
         from: Option<String>,
         /// Replace a non-empty work/<slug>/
