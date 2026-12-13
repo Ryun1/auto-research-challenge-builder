@@ -130,7 +130,7 @@ applier: the gate, `cb score`, `cb work --from` and `cb patch` all use it.
 Participants:
 
 ```sh
-cb work <slug> [--from <id>]       # baseline (or baseline + a landed patch) → work/<slug>/
+cb work <slug> [--from record|<id>] # baseline (or the record, or baseline + a landed patch) → work/<slug>/
 # edit work/<slug>/, keep work/ out of git
 cb score <slug>                    # score work/<slug>/ as the patch cb patch would write
 cb patch <slug> --id <login>-<name> --summary "..."   # → challenges/<slug>/submissions/<id>.patch
@@ -150,6 +150,23 @@ limit), applies it with `materialise` as `--patch` does, writes `--out` and
 prints `scored work/<slug>/: <status> <value>×` on stderr. It writes nothing
 into `submissions/` and does not run rules 7 and 8. Without `work/<slug>/` it
 says to run `cb work <slug>` first.
+
+`cb work --from record` starts from the current record's patch (or the baseline
+when the record is the baseline); it is refused when the challenge has no record
+or the record's patch changed since it was promoted. `--force` resolves `--from`
+first, so a refusal leaves `work/<slug>/` as it was.
+
+```sh
+cb export <slug> [--root challenges] [--from record|baseline|<id>] --out <dir>
+```
+
+`cb export` writes the tree `--from` names (default `record`) into `<dir>`, which
+must not exist or must be empty, and prints one JSON line on stdout:
+`{"slug":"…","id":"…","patch_sha":"…"|null}`, where `id` is the submission the
+tree is (`baseline` for the baseline) and `patch_sha` is the git blob id of its
+patch (null for the baseline). Exit code 0: written. Exit code 1: refused, with
+the reason on stderr (no record, unknown id, a record whose patch changed since
+it was promoted, a non-empty `<dir>`, an in-place challenge). Patch mode only.
 
 ### cb submit
 

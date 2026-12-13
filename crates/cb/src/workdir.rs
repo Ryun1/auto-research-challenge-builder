@@ -63,49 +63,64 @@ impl Located {
 /// A non-empty target is refused unless `force`.
 pub fn work(root: &Path, slug: &str, from: Option<&str>, force: bool) -> Result<PathBuf, String> {
     if let Some(id) = from {
-        if !patch::is_id(id) {
+        if !patch::is_reserved(id) && !patch::is_id(id) {
             return Err(format!("--from `{}` is not a submission id", esc(id)));
         }
     }
     let c = Located::new(root, slug)?;
     let target = c.work_dir(slug);
-    if let Ok(meta) = std::fs::symlink_metadata(&target) {
-        let empty = meta.is_dir()
-            && std::fs::read_dir(&target)
-                .map_err(|e| format!("{}: {e}", target.display()))?
-                .next()
-                .is_none();
-        if !empty && !force {
-            return Err(format!(
-                "{} already exists and is not empty; pass --force to replace it",
-                target.display()
-            ));
+    // Resolve `--from` before anything is wiped: a refusal must leave work/ as it was.
+    let resolved = from
+        .map(|f| pipeline::resolve_from(&c.root, slug, f))
+        .transpose()?;
+    let cleanup = |r: &Option<pipeline::Resolved>| {
+        if let Some(r) = r.as_ref().filter(|r| r.scratch) {
+            let _ = std::fs::remove_dir_all(&r.tree);
         }
-        // remove_dir_all does not follow a symlink; it removes the link.
-        let removed = if meta.is_dir() {
-            std::fs::remove_dir_all(&target)
-        } else {
-            std::fs::remove_file(&target)
-        };
-        removed.map_err(|e| format!("{}: {e}", target.display()))?;
-    }
-    let parent = c.top.join("work");
-    std::fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    match from {
-        None => patch::copy_tree(&c.dir.join(&c.sub().base), &target, "")?,
-        Some(id) => {
-            let file = c.dir.join("submissions").join(format!("{id}.patch"));
-            if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
-                return Err(format!("no landed patch `{id}` ({})", file.display()));
+    };
+    let prepared = (|| -> Result<(), String> {
+        if let Ok(meta) = std::fs::symlink_metadata(&target) {
+            let empty = meta.is_dir()
+                && std::fs::read_dir(&target)
+                    .map_err(|e| format!("{}: {e}", target.display()))?
+                    .next()
+                    .is_none();
+            if !empty && !force {
+                return Err(format!(
+                    "{} already exists and is not empty; pass --force to replace it",
+                    target.display()
+                ));
             }
-            let tree = pipeline::patched_tree(&c.root, slug, &file)?;
-            let copied = patch::copy_tree(&tree, &target, "");
-            let _ = std::fs::remove_dir_all(&tree);
-            copied?;
+            // remove_dir_all does not follow a symlink; it removes the link.
+            let removed = if meta.is_dir() {
+                std::fs::remove_dir_all(&target)
+            } else {
+                std::fs::remove_file(&target)
+            };
+            removed.map_err(|e| format!("{}: {e}", target.display()))?;
         }
+        let parent = c.top.join("work");
+        std::fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        Ok(())
+    })();
+    if let Err(e) = prepared {
+        cleanup(&resolved);
+        return Err(e);
     }
+    let origin_id = match &resolved {
+        None => {
+            patch::copy_tree(&c.dir.join(&c.sub().base), &target, "")?;
+            "baseline".to_string()
+        }
+        Some(r) => {
+            let copied = patch::copy_tree(&r.tree, &target, "");
+            cleanup(&resolved);
+            copied?;
+            r.id.clone()
+        }
+    };
     let origin = c.origin_file(slug);
-    std::fs::write(&origin, format!("{}\n", from.unwrap_or("baseline")))
+    std::fs::write(&origin, format!("{origin_id}\n"))
         .map_err(|e| format!("{}: {e}", origin.display()))?;
     Ok(target)
 }
@@ -544,6 +559,55 @@ mod tests {
         .unwrap_err();
         assert!(e.contains("U+2066"), "{e}");
         assert!(!root.join("toy/submissions/bob-thirty.patch").exists());
+    }
+
+    #[test]
+    fn work_from_record_copies_the_record_and_records_its_id() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        pipeline::tests::record_baseline(&root);
+        pipeline::tests::promote(&root, "alice-first");
+        let w = work(&root, "toy", Some("record"), false).unwrap();
+        assert_eq!(std::fs::read(w.join("answer")).unwrap(), b"45\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("work/toy.from")).unwrap(),
+            "alice-first\n"
+        );
+    }
+
+    #[test]
+    fn work_from_record_when_the_record_is_baseline() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        pipeline::tests::record_baseline(&root);
+        let w = work(&root, "toy", Some("record"), false).unwrap();
+        assert_eq!(std::fs::read(w.join("answer")).unwrap(), b"50\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("work/toy.from")).unwrap(),
+            "baseline\n"
+        );
+    }
+
+    #[test]
+    fn work_from_record_without_a_record_is_refused() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let e = work(&root, "toy", Some("record"), false).unwrap_err();
+        assert!(
+            e.contains("no record yet") && e.contains("cb work toy"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn work_force_from_a_missing_record_keeps_the_existing_work() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let w = work(&root, "toy", None, false).unwrap();
+        std::fs::write(w.join("mine"), "x").unwrap();
+        let e = work(&root, "toy", Some("record"), true).unwrap_err();
+        assert!(e.contains("no record yet"), "{e}");
+        assert_eq!(std::fs::read(w.join("mine")).unwrap(), b"x");
     }
 
     #[test]
