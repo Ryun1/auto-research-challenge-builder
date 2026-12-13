@@ -63,47 +63,60 @@ impl Located {
 /// A non-empty target is refused unless `force`.
 pub fn work(root: &Path, slug: &str, from: Option<&str>, force: bool) -> Result<PathBuf, String> {
     if let Some(id) = from {
-        if !matches!(id, "record" | "baseline") && !patch::is_id(id) {
+        if !patch::is_reserved(id) && !patch::is_id(id) {
             return Err(format!("--from `{}` is not a submission id", esc(id)));
         }
     }
     let c = Located::new(root, slug)?;
     let target = c.work_dir(slug);
-    if let Ok(meta) = std::fs::symlink_metadata(&target) {
-        let empty = meta.is_dir()
-            && std::fs::read_dir(&target)
-                .map_err(|e| format!("{}: {e}", target.display()))?
-                .next()
-                .is_none();
-        if !empty && !force {
-            return Err(format!(
-                "{} already exists and is not empty; pass --force to replace it",
-                target.display()
-            ));
+    // Resolve `--from` before anything is wiped: a refusal must leave work/ as it was.
+    let resolved = from
+        .map(|f| pipeline::resolve_from(&c.root, slug, f))
+        .transpose()?;
+    let cleanup = |r: &Option<pipeline::Resolved>| {
+        if let Some(r) = r.as_ref().filter(|r| r.scratch) {
+            let _ = std::fs::remove_dir_all(&r.tree);
         }
-        // remove_dir_all does not follow a symlink; it removes the link.
-        let removed = if meta.is_dir() {
-            std::fs::remove_dir_all(&target)
-        } else {
-            std::fs::remove_file(&target)
-        };
-        removed.map_err(|e| format!("{}: {e}", target.display()))?;
+    };
+    let prepared = (|| -> Result<(), String> {
+        if let Ok(meta) = std::fs::symlink_metadata(&target) {
+            let empty = meta.is_dir()
+                && std::fs::read_dir(&target)
+                    .map_err(|e| format!("{}: {e}", target.display()))?
+                    .next()
+                    .is_none();
+            if !empty && !force {
+                return Err(format!(
+                    "{} already exists and is not empty; pass --force to replace it",
+                    target.display()
+                ));
+            }
+            // remove_dir_all does not follow a symlink; it removes the link.
+            let removed = if meta.is_dir() {
+                std::fs::remove_dir_all(&target)
+            } else {
+                std::fs::remove_file(&target)
+            };
+            removed.map_err(|e| format!("{}: {e}", target.display()))?;
+        }
+        let parent = c.top.join("work");
+        std::fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        Ok(())
+    })();
+    if let Err(e) = prepared {
+        cleanup(&resolved);
+        return Err(e);
     }
-    let parent = c.top.join("work");
-    std::fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    let origin_id = match from {
+    let origin_id = match &resolved {
         None => {
             patch::copy_tree(&c.dir.join(&c.sub().base), &target, "")?;
             "baseline".to_string()
         }
-        Some(from) => {
-            let r = pipeline::resolve_from(&c.root, slug, from)?;
+        Some(r) => {
             let copied = patch::copy_tree(&r.tree, &target, "");
-            if r.scratch {
-                let _ = std::fs::remove_dir_all(&r.tree);
-            }
+            cleanup(&resolved);
             copied?;
-            r.id
+            r.id.clone()
         }
     };
     let origin = c.origin_file(slug);
@@ -584,6 +597,17 @@ mod tests {
             e.contains("no record yet") && e.contains("cb work toy"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn work_force_from_a_missing_record_keeps_the_existing_work() {
+        let dir = patch_repo();
+        let root = dir.join("challenges");
+        let w = work(&root, "toy", None, false).unwrap();
+        std::fs::write(w.join("mine"), "x").unwrap();
+        let e = work(&root, "toy", Some("record"), true).unwrap_err();
+        assert!(e.contains("no record yet"), "{e}");
+        assert_eq!(std::fs::read(w.join("mine")).unwrap(), b"x");
     }
 
     #[test]
