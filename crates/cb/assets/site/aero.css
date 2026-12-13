@@ -260,7 +260,7 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
   }
   body.aero-home #welcome h1 { font-weight: 400; font-size: clamp(30px, 4vw, 44px); }
   body.aero-home #challenges .client { padding: var(--s2) var(--s3) var(--s1); }
-  body.aero-home .ccards { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 18px; margin: 0; padding: 0; list-style: none; }
+  body.aero-home .ccards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr)); gap: 18px; margin: 0; padding: 0; list-style: none; }
   body.aero-home .cc { display: flex; flex-direction: column; gap: 8px; padding: 20px 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); box-shadow: var(--shadow); }
   body.aero-home .cc > p { margin: 0; }
   body.aero-home .cc-h { margin: 0; font-size: 22px; }
@@ -275,10 +275,11 @@ body.aero .footart { color: rgba(255, 255, 255, .75); }
 }
 @media screen and (max-width: 719.98px) {
   body.aero-home { background-attachment: scroll; }
-  body.aero-home main { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+  body.aero-home main { gap: var(--s2); }
   body.aero-home .win { min-width: 0; resize: none; }
   body.aero-home .caps, body.aero .mins { display: none; }
-  body.aero-home .client, body.aero-home #challenges .client { padding: var(--s2); }
+  body.aero-home :is(.client, .cc) { padding: var(--s2); }
+  body.aero-home #challenges .client { padding: var(--s1); }
 }
 
 /* Window controls (enhance.js), wide screens only (a phone or a print shows every window in
