@@ -303,8 +303,12 @@ pub(crate) fn ratio_needed(maximise: bool, bips: u64) -> String {
 /// Whether the challenge's promotions are decided against the record on the same samples
 /// (`cb score --against-record`, the Promote workflow's mode for every promotion): its newest
 /// decision on main (`promoted` or `valid_not_promoted`) carries a paired ratio on every run.
-/// The page knows only from the entries: before the first decision on main, false.
+/// The page knows only from the entries: before the first decision on main, false. A pooled
+/// decision (`decision = "pooled"`) takes no other runs.
 pub(crate) fn paired_promotions(c: &Value) -> bool {
+    if super::judging::pooled(c) {
+        return true;
+    }
     let attempts = c["attempts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     attempts
         .iter()
@@ -329,9 +333,14 @@ pub(crate) fn paired_bar_note(c: &Value) -> Option<String> {
         return None;
     }
     let bips = c["min_improvement_bips"].as_u64().unwrap_or(0);
+    let runs = if super::judging::pooled(c) {
+        "the geometric mean of the runs must be"
+    } else {
+        "both runs must measure"
+    };
     Some(format!(
-        "At the pull request a claim must reach this; on main both runs must measure {} the \
-         record on the same samples.",
+        "At the pull request a claim must reach this; on main {runs} {} the record on the same \
+         samples.",
         ratio_needed(c["direction"] == "maximise", bips)
     ))
 }

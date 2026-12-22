@@ -15,6 +15,7 @@ mod paths;
 mod pending;
 mod pipeline;
 mod policy;
+mod pooled;
 mod preflight;
 mod research;
 mod rubric;
@@ -159,7 +160,8 @@ enum Command {
         /// Research only: the submission.toml (default: from the challenge dir)
         #[arg(long)]
         declaration: Option<PathBuf>,
-        /// Score claims: two for baseline/promotion, one for pr
+        /// Score claims: two for baseline/promotion (promotion with `decision = "pooled"`:
+        /// 2 to 8), one for pr
         #[arg(long = "run", required = true)]
         runs: Vec<PathBuf>,
         #[arg(long)]

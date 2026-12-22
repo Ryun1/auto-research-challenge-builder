@@ -645,7 +645,11 @@ rules, the facts of the measurement) is `cb`'s own fixed text in
 pipeline's rule, not the maintainer's text: "A record needs two independent
 runs on main with fresh seeds, and both must clear the bar. If one clears it
 and the other does not, the decision is recorded as a failed run and sets no
-record." (without "with fresh seeds" when the inputs are fixed).
+record." (without "with fresh seeds" when the inputs are fixed). With
+`decision = "pooled"` it says instead that 2 to 8 runs are decided together on
+the geometric mean of their ratios, and the steps say that the mean of the runs
+must clear the bar. `judging.decision` is `"pooled"` in the challenge JSON then,
+and absent otherwise, as is `bar.decision` in the feed.
 
 #### The Enter section
 
@@ -821,7 +825,8 @@ the workflow with a read-only token and no secrets, the files are read as
 data, the program is built offline and then verified and scored as an
 unprivileged user with no network, in a copy it cannot write and without the
 workflow's tokens, and nothing reaches `main` before a maintainer merges it,
-where two sandboxed runs score it again. With both modes open, each mode's
+where two sandboxed runs score it again ("sandboxed runs", and "more runs" for
+"2 more runs" in the flow, when a challenge pools its runs). With both modes open, each mode's
 words are introduced by it.
 
 The page speaks for the open and opening challenges (`state` `open` or
@@ -928,7 +933,9 @@ JavaScript").
   the pull request a claim must reach this; on main both runs must measure at
   least 1.0100× the record on the same samples." (with the challenge's own
   step; `at most …` when lower is better). The page knows this only from the
-  entries, so a challenge with no decision on main yet does not say it.
+  entries, so a challenge with no decision on main yet does not say it. One
+  with `decision = "pooled"` is always paired, and says "on main the geometric
+  mean of the runs must be at least 1.0100× the record on the same samples."
 - A headline value (a record, the baseline, the bar, a chart label) of 1000 or
   more is printed as a whole number.
 - One grouping style on every page and brief: a number of five or more digits
@@ -973,6 +980,7 @@ the page builds each pull request's link from its number and `site.toml`'s
 
 From `results.jsonl`, which a submission's pull request or run writes, each
 entry's: time, stage, status, value, `record_before`, `min_improvement_bips`,
+`decision` (only `"pooled"`, on a promotion decided that way),
 login, model, commit, submission id, `Builds-on`, harness, summary, pull
 request number, and the reason's category. Text fields (the login, commit and
 time among them) have invisible characters dropped. There is no cap on the

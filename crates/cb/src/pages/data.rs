@@ -16,7 +16,8 @@ use crate::patch::{is_id, strip_invisible};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
-/// The most runs of one entry that are published (a real entry has one or two).
+/// The most runs of one entry that are published (a real entry has one or two, a pooled
+/// promotion up to 8).
 const MAX_RUNS: usize = 8;
 /// The most metrics of one run that are published.
 const MAX_METRICS: usize = 40;
