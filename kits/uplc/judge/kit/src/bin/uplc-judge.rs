@@ -4,7 +4,8 @@
 //! `{"ok": false, "error": "…"}`. `eval` runs under the wall-clock limits of
 //! `uplc_kit::watchdog`; past one it prints
 //! `{"ok": false, "refusal": "time-limit", "detail": "time limit exceeded at case <id>"}`
-//! and exits 1. Every command runs under the memory cap of
+//! and exits 1. So does `differential` when the judge's own evaluation of a
+//! case takes that long. Every command runs under the memory cap of
 //! `uplc_kit::memory`; past it the process prints
 //! `{"ok": false, "refusal": "memory-limit", "detail": "<text>"}` and exits 1.
 //! A stack overflow (a result too deep for the crate to discharge) aborts
@@ -124,6 +125,16 @@ fn refused(r: &Refusal, which: Option<&str>) -> Out {
         None => r.detail.clone(),
     };
     (1, json!({"ok": false, "refusal": r.code, "detail": detail}))
+}
+
+/// What a watchdog prints when a limit trips while case `id` is evaluated.
+fn time_limit(id: Option<&String>) -> Out {
+    let at = match id {
+        Some(id) => format!("time limit exceeded at case {id}"),
+        None => "time limit exceeded before the first case".into(),
+    };
+    let out = json!({"ok": false, "refusal": "time-limit", "detail": at});
+    (1, sanitised(out))
 }
 
 fn mainnet() -> Result<Costs, Out> {
@@ -336,12 +347,7 @@ fn eval(args: &[String]) -> Out {
     let limits =
         watchdog::limits_for_this_build(watchdog::TimeLimits::DEFAULT.for_cases(ids.len()));
     if let Err(e) = watchdog::watch(progress.clone(), limits, move |trip| {
-        let at = match trip.case.and_then(|i| ids.get(i)) {
-            Some(id) => format!("time limit exceeded at case {id}"),
-            None => "time limit exceeded before the first case".into(),
-        };
-        let out = json!({"ok": false, "refusal": "time-limit", "detail": at});
-        (1, sanitised(out))
+        time_limit(trip.case.and_then(|i| ids.get(i)))
     }) {
         return error(e);
     }
@@ -632,11 +638,33 @@ fn text_to_flat(text: &str) -> Result<Vec<u8>, Out> {
     }
 }
 
+/// What `differential` prints when a limit trips at `case`, numbered as
+/// `run_watched` numbers them. While the judge evaluates it is the program's
+/// failure, as in `eval`; before that, or while the Haskell executable runs
+/// (its own timeout ends it first), it is not.
+fn differential_trip(case: Option<usize>, ids: &[String]) -> Out {
+    let infra = |message: String| {
+        let (code, v) = error(message);
+        (code, sanitised(v))
+    };
+    match case {
+        None => infra("time limit exceeded before the first case".into()),
+        Some(i) => match i.checked_sub(ids.len()).map(|i| ids.get(i)) {
+            None => time_limit(ids.get(i)),
+            Some(id) => infra(format!(
+                "the Haskell uplc's run on case {} did not end at its timeout",
+                id.map_or("?", String::as_str)
+            )),
+        },
+    }
+}
+
 /// `differential --program P --cases C --uplc EXE [--wrapper W] [--raw]`:
 /// exit 0 every case agrees with the Haskell uplc; 1 a case disagrees, or
-/// the program was refused; 2 usage, I/O, a judge fault, a case that could
-/// not be compared, or an executable that is not the pinned one; 3 not run
-/// (no pinned executable exists for this platform).
+/// the program was refused or took longer than a case may; 2 usage, I/O, a
+/// judge fault, a case that could not be compared, or an executable that is
+/// not the pinned one; 3 not run (no pinned executable exists for this
+/// platform).
 fn differential(args: &[String]) -> Out {
     use uplc_kit::differential as d;
     if !d::platform_supported_for_this_run() {
@@ -676,15 +704,26 @@ fn differential(args: &[String]) -> Out {
         },
     };
     let cases: Vec<_> = cases.into_iter().map(|k| (k.id, k.args)).collect();
-    let pin = d::pinned();
-    match d::run(
+    let progress = watchdog::Progress::new();
+    let ids: Vec<String> = cases.iter().map(|(id, _)| id.clone()).collect();
+    let limits = watchdog::TimeLimits::CASE_ONLY.for_cases(ids.len());
+    if let Err(e) = watchdog::watch(progress.clone(), limits, move |trip| {
+        differential_trip(trip.case, &ids)
+    }) {
+        return error(e);
+    }
+    let haskell = d::Haskell {
+        exe: Path::new(uplc),
+        pin: &d::pinned(),
+        timeout: d::CASE_TIMEOUT,
+    };
+    match d::run_watched(
         &program,
         wrapper.as_ref(),
         &cases,
-        Path::new(uplc),
-        &pin,
+        &haskell,
         &c,
-        d::CASE_TIMEOUT,
+        Some(progress),
     ) {
         Ok(mut report) => {
             if !raw {
@@ -709,6 +748,31 @@ mod tests {
             json!({"ok": false, "error": "cost model: PlutusV3 cost model has 349 parameters"})
         );
         assert_eq!(version_of(costs::mainnet()).0, 0);
+    }
+
+    #[test]
+    fn a_limit_tripped_in_the_differential_says_whose_failure_it_is() {
+        let ids = ["a".to_string(), "b\n".to_string()];
+        let refusal = |at: &str| json!({"ok": false, "refusal": "time-limit", "detail": at});
+        // While the judge evaluates: the program's, exactly as `eval` says it.
+        assert_eq!(
+            differential_trip(Some(1), &ids),
+            (1, refusal("time limit exceeded at case b?"))
+        );
+        // Before a case began, and while the Haskell executable runs: not.
+        assert_eq!(
+            differential_trip(None, &ids),
+            (
+                2,
+                json!({"ok": false, "error": "time limit exceeded before the first case"})
+            )
+        );
+        let stuck = |id: &str| {
+            let e = format!("the Haskell uplc's run on case {id} did not end at its timeout");
+            (2, json!({"ok": false, "error": e}))
+        };
+        assert_eq!(differential_trip(Some(2), &ids), stuck("a"));
+        assert_eq!(differential_trip(Some(3), &ids), stuck("b?"));
     }
 
     #[test]

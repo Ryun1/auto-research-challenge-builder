@@ -12,7 +12,9 @@
 //! shell, its own process group, a wall-clock timeout per case (the whole
 //! group is killed on expiry) and a bounded capture of its output. A
 //! timeout, a crash or an unexpected exit status is an infra failure of that
-//! case, never a disagreement and never an agreement.
+//! case, never a disagreement and never an agreement. The judge's own
+//! evaluation of the cases, before that, is under the watchdog's per-case
+//! limit ([`run_watched`]).
 //!
 //! What the executable prints (read in `plutus-executables` `uplc/Main.hs`
 //! and `PlutusCore/Executable/Common.hs` at tag 1.65.0.0, not run): on
@@ -45,9 +47,12 @@
 //! too, and the first timeout ends the run (the rest are not run).
 
 use crate::costs::{Costs, ExUnits};
-use crate::eval::{apply, apply_wrapped, evaluate_cases, outcome_json, Evaluation, Outcome};
+use crate::eval::{
+    apply, apply_wrapped, evaluate_cases_watched, outcome_json, Evaluation, Outcome,
+};
 use crate::program::{with_programs, Checked};
 use crate::text::published;
+use crate::watchdog::{Limits, Progress};
 use num_bigint::BigInt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -56,6 +61,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uplc::PlutusData;
 
@@ -64,6 +70,10 @@ const PIN_TEXT: &str = include_str!("../../differential/uplc.pin");
 
 /// The wall-clock limit on one case's Haskell run, as the CLI uses it.
 pub const CASE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long past its timeout a case's Haskell run may take to be killed and
+/// its output read, before the watchdog ends the judge.
+const KILL_GRACE: Duration = Duration::from_secs(30);
 
 /// The largest executable read for hashing (the pinned one is 9.3 MB).
 const MAX_EXE_BYTES: u64 = 64 << 20;
@@ -979,6 +989,27 @@ fn ours_json(e: &Evaluation) -> Value {
     o
 }
 
+/// `exe`'s bytes, if their sha256 is `pin.sha256`.
+fn read_pinned(exe: &Path, pin: &Pin) -> Result<Vec<u8>, String> {
+    let bytes = read_exe(exe)?;
+    let sha = hex::encode(Sha256::digest(&bytes));
+    if sha != pin.sha256 {
+        return Err(format!(
+            "the executable's sha256 is {sha}, the pin says {} (Haskell uplc {})",
+            pin.sha256, pin.version
+        ));
+    }
+    Ok(bytes)
+}
+
+/// The Haskell executable to compare with, and how long one case may run in it.
+#[derive(Debug, Clone, Copy)]
+pub struct Haskell<'a> {
+    pub exe: &'a Path,
+    pub pin: &'a Pin,
+    pub timeout: Duration,
+}
+
 /// Refuses (Err) an executable whose sha256 differs from pin.sha256, and an
 /// empty case list. Evaluates every case with the judge, writes each applied
 /// program as flat to a private temp directory, runs a private copy of the
@@ -987,8 +1018,10 @@ fn ours_json(e: &Evaluation) -> Value {
 ///
 /// The report: `{"ran": true, "ok", "uplc": {"version", "sha256"}, "cases":
 /// [{"id", "ours", "haskell": {"ok", "cpu", "mem", "result", "raw"},
-/// "agree": true | false | null, "why"?}], "detail"}`. `agree` is null when
-/// the case could not be compared (an infra failure, named in `why`).
+/// "agree": true | false | null, "why"?}], "disagreed", "not_compared",
+/// "detail"}`. `agree` is null when the case could not be compared (an infra
+/// failure, named in `why`); `disagreed` and `not_compared` count the cases
+/// whose `agree` is false and null.
 pub fn run(
     p: &Checked,
     wrapper: Option<&Checked>,
@@ -998,20 +1031,28 @@ pub fn run(
     costs: &Costs,
     timeout: Duration,
 ) -> Result<Value, String> {
+    let haskell = Haskell { exe, pin, timeout };
+    run_watched(p, wrapper, cases, &haskell, costs, None)
+}
+
+/// [`run`], reporting its two phases to `progress` so a [`crate::watchdog`]
+/// can see them. The first, which the caller has begun, evaluates: case `i`
+/// is number `i`. The second runs the Haskell executable, case `i` as number
+/// `cases.len() + i`, under limits of its own: `haskell.timeout` ends a run
+/// first, so a trip there means that did not work.
+pub fn run_watched(
+    p: &Checked,
+    wrapper: Option<&Checked>,
+    cases: &[(String, Vec<PlutusData>)],
+    haskell: &Haskell,
+    costs: &Costs,
+    progress: Option<Arc<Progress>>,
+) -> Result<Value, String> {
+    let Haskell { exe, pin, timeout } = *haskell;
     if cases.is_empty() {
         return Err("no cases: the differential compares at least one case".into());
     }
-    let bytes = read_exe(exe)?;
-    let sha = hex::encode(Sha256::digest(&bytes));
-    if sha != pin.sha256 {
-        return Err(format!(
-            "the executable's sha256 is {sha}, the pin says {} (Haskell uplc {})",
-            pin.sha256, pin.version
-        ));
-    }
-    let dir = TempDir::new()?;
-    let exe = write_new(&dir.0, "uplc", &bytes, 0o700)?;
-    drop(bytes);
+    read_pinned(exe, pin)?;
 
     let cap = costs.eval_cap();
     let args: Vec<Vec<PlutusData>> = cases.iter().map(|(_, a)| a.clone()).collect();
@@ -1020,7 +1061,8 @@ pub fn run(
         eprintln!("judge fault while {what}: {f:?}");
         format!("a failure of the judge while {what}, not of the submission (details on stderr)")
     };
-    let ours = evaluate_cases(p, wrapper, &args, costs, cap).map_err(|f| fault("evaluating", f))?;
+    let ours = evaluate_cases_watched(p, wrapper, &args, costs, cap, progress.clone(), |_, _| true)
+        .map_err(|f| fault("evaluating", f))?;
     let mut checked = vec![p];
     checked.extend(wrapper);
     let wrapped = wrapper.is_some();
@@ -1038,13 +1080,29 @@ pub fn run(
     })
     .map_err(|f| fault("encoding the applied programs", f))?;
 
+    // Only now, past everything that can end the process on the program's
+    // account (time, memory), is there a temp directory to leave behind. The
+    // executable is read and checked again: what is run is what was checked.
+    let dir = TempDir::new()?;
+    let exe = write_new(&dir.0, "uplc", &read_pinned(exe, pin)?, 0o700)?;
+    if let Some(progress) = &progress {
+        let case = timeout.saturating_add(KILL_GRACE);
+        let n = u32::try_from(cases.len()).unwrap_or(u32::MAX);
+        let total = case.saturating_mul(n).saturating_add(KILL_GRACE);
+        progress.new_phase(cases.len(), Limits { case, total }, Instant::now());
+    }
+
     let mut out = Vec::with_capacity(cases.len());
-    let (mut agreed, mut first_problem) = (0usize, None::<String>);
+    let (mut agreed, mut disagreed, mut not_compared) = (0usize, 0usize, 0usize);
+    let mut first_problem = None::<String>;
     // After one timeout the rest are not run: a looping program would
     // otherwise cost the whole timeout on every case.
     let mut timed_out = false;
     for (i, ((id, _), ours)) in cases.iter().zip(&ours).enumerate() {
         let id = published(id, SHOWN_ID);
+        if let Some(progress) = &progress {
+            progress.begin(i);
+        }
         let file = format!("case-{i}.flat");
         let theirs = match &flats[i] {
             _ if timed_out => Err("not run: an earlier case timed out".to_string()),
@@ -1056,11 +1114,15 @@ pub fn run(
                 })
             }),
         };
+        if let Some(progress) = &progress {
+            progress.end();
+        }
         let mut case = json!({"id": id, "ours": ours_json(ours)});
         let why = match &theirs {
             Err(infra) => {
                 case["haskell"] = Value::Null;
                 case["agree"] = Value::Null;
+                not_compared += 1;
                 Some(format!("not compared (infra): {infra}"))
             }
             Ok(h) => {
@@ -1074,27 +1136,27 @@ pub fn run(
                 match verdict(ours, h, cap) {
                     Verdict::Agree => {
                         case["agree"] = json!(true);
+                        agreed += 1;
                         None
                     }
                     Verdict::Disagree(why) => {
                         case["agree"] = json!(false);
+                        disagreed += 1;
                         Some(why)
                     }
                     Verdict::NotCompared(why) => {
                         case["agree"] = Value::Null;
+                        not_compared += 1;
                         Some(format!("not compared: {why}"))
                     }
                 }
             }
         };
-        match why {
-            None => agreed += 1,
-            Some(why) => {
-                if first_problem.is_none() {
-                    first_problem = Some(format!("case {id}: {why}"));
-                }
-                case["why"] = json!(why);
+        if let Some(why) = why {
+            if first_problem.is_none() {
+                first_problem = Some(format!("case {id}: {why}"));
             }
+            case["why"] = json!(why);
         }
         out.push(case);
     }
@@ -1102,8 +1164,10 @@ pub fn run(
     Ok(json!({
         "ran": true,
         "ok": ok,
-        "uplc": {"version": pin.version, "sha256": sha},
+        "uplc": {"version": pin.version, "sha256": pin.sha256},
         "cases": out,
+        "disagreed": disagreed,
+        "not_compared": not_compared,
         "detail": first_problem.unwrap_or_else(|| format!("{agreed} cases agree")),
     }))
 }
@@ -1603,6 +1667,81 @@ od -An -v -tx1 case-0.flat | tr -d ' \n'"#,
         strip_raw(&mut r);
         assert!(r["cases"][0]["haskell"].get("raw").is_none());
         assert!(r["cases"][0]["haskell"].get("ok").is_some());
+    }
+
+    #[test] // Both phases, each with its own limits, as the CLI's watchdog sees them
+    fn a_watched_run_reports_every_case_of_both_phases() {
+        use crate::watchdog::{TimeLimits, Trip};
+        let _serial = serial();
+        let (exe, sha) = fake_uplc("echo hello");
+        let (p, c, cases) = base_cases();
+        let pin = Pin {
+            sha256: sha,
+            ..pinned()
+        };
+        let cases = vec![cases[0].clone(); 3];
+        let progress = Progress::new();
+        let limits = TimeLimits::CASE_ONLY.for_cases(cases.len());
+        assert_eq!(limits.case, Duration::from_secs(90));
+        assert_eq!(limits.total, Duration::from_secs(60 + 3 * 90));
+        progress.new_phase(0, limits, Instant::now());
+        let haskell = Haskell {
+            exe: &exe,
+            pin: &pin,
+            timeout: TEN,
+        };
+        let r = run_watched(&p, None, &cases, &haskell, &c, Some(progress.clone())).unwrap();
+        assert_eq!(r["cases"].as_array().unwrap().len(), 3);
+        // The last of the three Haskell runs is number 3 + 2, and has ended:
+        // only the phase's total, 3 × (10 + 30) + 30 s, is left to trip.
+        let after = |s| progress.tripped(Instant::now() + Duration::from_secs(s));
+        assert_eq!(after(140), None);
+        assert_eq!(after(151), Some(Trip { case: Some(5) }));
+        // A run that never reaches the executable leaves the first phase as it was.
+        let progress = Progress::new();
+        progress.new_phase(0, limits, Instant::now());
+        let wrong = pinned();
+        let haskell = Haskell {
+            pin: &wrong,
+            ..haskell
+        };
+        assert!(run_watched(&p, None, &cases, &haskell, &c, Some(progress.clone())).is_err());
+        assert_eq!(
+            progress.tripped(Instant::now() + Duration::from_secs(1_000)),
+            Some(Trip { case: None })
+        );
+    }
+
+    #[test]
+    fn a_report_counts_what_disagreed_and_what_was_not_compared() {
+        let _serial = serial();
+        // Case 0 agrees, case 1 disagrees, case 2 crashes, case 3 agrees.
+        let (exe, sha) = fake_uplc(
+            r#"case "$3" in
+case-1.flat) cpu=548005;;
+case-2.flat) exit 7;;
+*) cpu=548004;;
+esac
+echo '(con integer 5)'; echo "CPU budget: $cpu"; echo 'Memory budget: 2068'"#,
+        );
+        let (p, c, cases) = base_cases();
+        let pin = Pin {
+            sha256: sha,
+            ..pinned()
+        };
+        let four = vec![cases[0].clone(); 4];
+        let r = run(&p, None, &four, &exe, &pin, &c, TEN).unwrap();
+        assert_eq!(
+            (&r["disagreed"], &r["not_compared"]),
+            (&json!(1), &json!(1))
+        );
+        assert_eq!(exit_code(&r), 1);
+        let r = run(&p, None, &cases, &exe, &pin, &c, TEN).unwrap();
+        assert_eq!(
+            (&r["disagreed"], &r["not_compared"]),
+            (&json!(0), &json!(0))
+        );
+        assert_eq!(exit_code(&r), 0);
     }
 
     #[test]

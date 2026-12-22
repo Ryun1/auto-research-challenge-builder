@@ -225,7 +225,8 @@ its own `case` and `per_case` in its adapter:
 `judge/harness/src/iface.rs` (trusted code). `uplc-judge eval` always uses
 `TimeLimits::DEFAULT`, whatever the adapter sets (it is a maker's tool and
 does not read the adapter): with raised limits, a case that verify and bench
-allow can still trip `eval`.
+allow can still trip `eval`. `uplc-judge differential` stops the judge's own
+evaluation of a case after 90 s and has no total to trip.
 
 ## Scoring
 
@@ -306,7 +307,7 @@ read.
 | `judge/bin/uplc-judge eval --program F --cases C [--wrapper W]` | `{"ok", "script_bytes", "version", "cap", "cases": [{"id", "result", "cpu", "mem", "fee_lovelace"}], "summary": {"n", "errors", "cpu_mean", "cpu_max", "mem_mean", "mem_max", "fee_mean_lovelace", "ref_script_fee_lovelace", "total_fee_mean_lovelace", "fits_tx"}}`. Past a time limit: `{"ok": false, "refusal": "time-limit", "detail": "time limit exceeded at case <id>"}`, exit 1 |
 | `judge/bin/uplc-judge import IN --out F` | `{"ok": true, "out", "script_bytes"}` |
 | `judge/bin/wrapper-cases --seed N` | `{"cases": [{"id": "w0", "args": [{"cbor": "<context>"}]}, …]}`, the same for the same seed; a bad argument is `{"error": "usage: …"}` with exit 2 |
-| `judge/bin/uplc-judge differential --program F --cases C --uplc EXE [--wrapper W] [--raw]` | `{"ran", "ok", "uplc", "cases": […], "detail"}`. Exit 0 agree, 1 disagree, 2 error or not compared, 3 not run (off Linux x86_64) |
+| `judge/bin/uplc-judge differential --program F --cases C --uplc EXE [--wrapper W] [--raw]` | `{"ran", "ok", "uplc", "cases": […], "disagreed", "not_compared", "detail"}`, the two counts being of cases. Exit 0 agree, 1 disagree, 2 error or not compared, 3 not run (off Linux x86_64). A case the judge itself evaluates for over 90 s: as for `eval`, exit 1 |
 | `judge/differential/fetch-uplc.sh DIR` | `{"ok", "path", "sha256"}`. Refuses (exit 3) unless Linux x86_64 with `GITHUB_ACTIONS=true` |
 | `judge/cost-model/check-koios.sh` | `{"ok", "protocol_major", "plutus_v3_params", "plutus_v3_sha256", "prices_match", "max_tx_match", "ref_script_fee_match"}`. Exit 1 on drift, 2 if unreachable |
 

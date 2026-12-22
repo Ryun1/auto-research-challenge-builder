@@ -79,6 +79,16 @@ impl TimeLimits {
         per_case: TOTAL_WALL_PER_CASE,
     };
 
+    /// 90 s per case, and a total no run within that reaches. For the
+    /// differential, which does not read the adapter: a challenge may have
+    /// raised its total, and a program its verify passes must not be stopped
+    /// here for the time all its cases take together.
+    pub const CASE_ONLY: TimeLimits = TimeLimits {
+        case: CASE_WALL_LIMIT,
+        base: TOTAL_WALL_BASE,
+        per_case: CASE_WALL_LIMIT,
+    };
+
     /// The limits for a run that evaluates `n` cases: total `base + n ×
     /// per_case` (saturating), and the per-case limit, never above the total.
     pub fn for_cases(&self, n: usize) -> Limits {

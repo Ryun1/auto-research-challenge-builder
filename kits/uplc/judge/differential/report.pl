@@ -85,6 +85,7 @@ $case = $r->{cases}[0] if ref $r eq 'HASH' && ref $r->{cases} eq 'ARRAY';
 sub no_case {
     return 'the judge printed no JSON report: ' . published($text, 120) unless ref $r eq 'HASH';
     return 'judge error: ' . published($r->{error}, 100) if defined $r->{error};
+    return 'refused: ' . published("$r->{refusal}: " . ($r->{detail} // ''), 100) if defined $r->{refusal};
     unless ($r->{ran}) {
         my $d = published($r->{detail}, 100);
         return $d =~ /^not run/ ? $d : "not run: $d";

@@ -1429,3 +1429,36 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// What report.pl prints for one report of the judge's, given on its stdin.
+fn report_pl(args: &[&str], report: &Value) -> String {
+    use std::io::Write;
+    let mut child = Command::new("perl")
+        .arg(differential_dir().join("report.pl"))
+        .args(args)
+        .env_remove("GITHUB_STEP_SUMMARY")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{report}").unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_program_the_judge_refused_is_said_to_be_refused() {
+    let _serial = serial();
+    let late = serde_json::json!({"ok": false, "refusal": "time-limit", "detail": "time limit exceeded at case probe"});
+    assert_eq!(
+        report_pl(&["agreement", "x"], &late),
+        "  refused: time-limit: time limit exceeded at case probe\n"
+    );
+    let log = report_pl(&["divergence", "4", "4-late", "agree"], &late);
+    assert!(log.starts_with("uncheckable 0 0 not-compared\n"), "{log}");
+    assert!(line(&log, "divergence row 4 4-late")
+        .contains("| haskell refused: time-limit: time limit exceeded at case probe |"));
+}
