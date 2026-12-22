@@ -27,7 +27,7 @@
 //! fetched by `enhance.js` for a challenge's open pull requests; without it the page is
 //! complete.
 
-use crate::challenge::Spec;
+use crate::challenge::{Decision, Spec};
 use crate::pipeline::{current_record, read_results};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -642,6 +642,9 @@ pub fn challenge(
                 &submission_fields(r),
             );
             a["runs"] = data::public_runs(r);
+            if r["decision"] == "pooled" {
+                a["decision"] = "pooled".into();
+            }
             a
         })
         .collect();
@@ -695,11 +698,14 @@ pub fn challenge(
         // How it is judged: the feed's bar.statistic and bar.pairing, the runner, salting.
         "judging": {
             "statistic": crate::feed::statistic(&spec),
-            "pairing": crate::feed::PAIRING,
+            "pairing": crate::feed::pairing(&spec),
             "runner": spec.challenge.runner,
             "salted_inputs": spec.inputs.salted,
         },
     });
+    if spec.objective.decision == Decision::Pooled {
+        entry["judging"]["decision"] = "pooled".into();
+    }
     if let Some(p) = spec.patch_mode() {
         entry["max_patch_bytes"] = json!(p.max_patch_bytes);
     }

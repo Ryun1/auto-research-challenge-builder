@@ -75,6 +75,8 @@ pub struct Gate {
     pub declaration: Option<Value>,
     /// Simple challenges: `patch` or `inplace`.
     pub mode: Option<String>,
+    /// `objective.decision` is `pooled`.
+    pub pooled: bool,
     /// Patch: the git blob id of the patch file.
     pub patch_sha: Option<String>,
     /// Patch: `patch::tree_id` of the patched tree.
@@ -84,10 +86,14 @@ pub struct Gate {
 
 impl Gate {
     pub fn json(&self, base: &str, head: &str) -> Value {
-        json!({"ok": self.errors.is_empty(), "slug": self.slug, "runner": self.runner, "kit": self.kit,
+        let mut gate = json!({"ok": self.errors.is_empty(), "slug": self.slug, "runner": self.runner, "kit": self.kit,
                "type": self.kind, "submission": self.submission, "declaration": self.declaration,
                "mode": self.mode, "patch_sha": self.patch_sha, "tree": self.tree,
-               "base": base, "head": head, "errors": self.errors})
+               "base": base, "head": head, "errors": self.errors});
+        if self.pooled {
+            gate["decision"] = "pooled".into();
+        }
+        gate
     }
 }
 
@@ -146,6 +152,7 @@ fn gate_checks(
         submission: None,
         declaration: None,
         mode: None,
+        pooled: false,
         patch_sha: None,
         tree: None,
         errors: Vec::new(),
@@ -241,6 +248,7 @@ fn gate_checks(
     g.kind = Some("simple".into());
     g.runner = Some(spec.challenge.runner.clone());
     g.kit = spec.challenge.kit.clone();
+    g.pooled = spec.objective.decision == Decision::Pooled;
     // Patch mode never reaches the in-place checks below.
     if spec.patch_mode().is_some() {
         g.mode = Some("patch".into());
@@ -1258,7 +1266,13 @@ pub fn comment(gate: &Value, claim: Option<&Value>, entry: Option<&Value>) -> St
             md(e["reason"].as_str().unwrap_or(""))
         );
     }
-    out += if patch {
+    out += if gate["decision"] == "pooled" {
+        if patch {
+            "_This score is a claim from the PR run. A patch that verifies is landed on main and scored several times with fresh seeds; the mean of those runs decides the record._\n"
+        } else {
+            "_This score is a claim from the PR run. On merge, the mean of several clean runs on `main` with fresh seeds decides the record._\n"
+        }
+    } else if patch {
         "_This score is a claim from the PR run. A patch that verifies is landed on main and scored twice with fresh seeds; that decides the record._\n"
     } else {
         "_This score is a claim from the PR run. On merge, two clean runs on `main` with fresh seeds decide the record._\n"
@@ -1750,6 +1764,61 @@ pub(crate) mod tests {
         assert_eq!(status(&r).0, "infra_failed");
     }
 
+    /// What the feed, the site and the brief say of a pooled challenge, and that they say
+    /// nothing new of any other.
+    #[test]
+    fn the_feed_and_the_site_say_when_runs_are_decided_together() {
+        let build = |decision: &str| {
+            let (root, run) = decision_repo("maximise", decision);
+            let runs = with_ratios(&run, &numbers(&[1.2, 1.06]));
+            let e = record(&root, "toy", &runs, &PROMOTE).unwrap();
+            assert_eq!(e["status"], "promoted", "{e}");
+            let out = paths::scratch("pooled-site");
+            crate::feed::build(&root, &out, "https://x", "2026-12-22T00:00:00Z").unwrap();
+            let read = |p: &str| std::fs::read_to_string(out.join(p)).unwrap();
+            let json = |p: &str| serde_json::from_str::<Value>(&read(p)).unwrap();
+            (
+                json("feeds/toy.json"),
+                json("challenges.json")["challenges"][0].clone(),
+                read("toy/agent.md"),
+                read("how/index.html"),
+            )
+        };
+        let (feed, toy, brief, how) = build(POOLED);
+        assert_eq!(feed["bar"]["decision"], "pooled");
+        let pairing = feed["bar"]["pairing"].as_str().unwrap();
+        assert!(pairing.contains("geometric mean"), "{pairing}");
+        let label = feed["truth_label"].as_str().unwrap();
+        assert!(label.contains("the mean of 2 to 8"), "{label}");
+        assert_eq!(toy["judging"]["decision"], "pooled");
+        assert_eq!(toy["judging"]["pairing"], pairing);
+        assert_eq!(toy["attempts"][0]["decision"], "pooled");
+        assert_eq!(toy["attempts"][1].get("decision"), None);
+        let note = "the geometric mean of the runs must be at least 1.0500× the record";
+        assert!(brief.contains(note), "{brief}");
+        assert!(
+            how.contains("more runs") && !how.contains("2 more runs"),
+            "{how}"
+        );
+        assert!(!how.contains("two sandboxed runs"), "{how}");
+
+        let (feed, toy, brief, how) = build("");
+        assert_eq!(feed["bar"].get("decision"), None);
+        assert_eq!(
+            feed["bar"]["pairing"],
+            "two independent runs on main must both clear the bar, or both miss it"
+        );
+        assert_eq!(feed["truth_label"], crate::feed::TRUTH_LABEL);
+        assert_eq!(toy["judging"].get("decision"), None);
+        assert_eq!(toy["attempts"][0].get("decision"), None);
+        let note = "both runs must measure at least 1.0500× the record";
+        assert!(brief.contains(note), "{brief}");
+        assert!(
+            how.contains("2 more runs") && how.contains("two sandboxed runs"),
+            "{how}"
+        );
+    }
+
     /// Without a record there is nothing to pair against, and the message says so.
     #[test]
     fn a_pooled_promotion_without_a_baseline_says_so() {
@@ -2061,6 +2130,35 @@ pub(crate) mod tests {
         assert!(!c.contains("<script>") && !c.contains("@everyone"));
         assert!(c.contains("landed on main and scored twice"));
         assert!(!c.contains("On merge"));
+        // Pooled: how many runs is the workflow's choice, and their mean decides.
+        let mut pooled = gate.clone();
+        pooled["decision"] = "pooled".into();
+        let c = comment(&pooled, None, None);
+        assert!(c.contains("the mean of those runs decides"), "{c}");
+        assert!(!c.contains("twice"), "{c}");
+        pooled["mode"] = "inplace".into();
+        let c = comment(&pooled, None, None);
+        assert!(
+            c.contains("On merge, the mean of several clean runs"),
+            "{c}"
+        );
+        assert!(!c.contains("two"), "{c}");
+    }
+
+    /// `gate.json` says that a challenge pools, and only then.
+    #[test]
+    fn the_gate_names_a_pooled_decision() {
+        for (decision, want) in [("", Value::Null), (POOLED, json!("pooled"))] {
+            let (root, _) = decision_repo("maximise", decision);
+            let dir = root.parent().unwrap();
+            sh(dir, "git add -A && git commit -qm x");
+            let h = head(dir, "echo 61 > challenges/toy/candidate/answer");
+            let g = gate(dir, "challenges", "main", &h, &paths::scratch("g"));
+            let j = g.json("main", &h);
+            assert_eq!(j["ok"], true, "{j}");
+            assert_eq!(j["decision"], want);
+            assert_eq!(j.get("decision").is_some(), !want.is_null());
+        }
     }
 
     #[test]

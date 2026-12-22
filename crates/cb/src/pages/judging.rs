@@ -20,7 +20,7 @@ pub(crate) const PATCH_STEPS: [&str; 6] = [
     "CI applies it to the frozen baseline and scores it once: a claim.",
     "A patch that verifies is landed on main; one that fails stays open for another push.",
     FRESH_SEEDS,
-    "It becomes the record only if both runs clear the bar.",
+    BOTH_CLEAR,
     "A patch rejected on main is removed.",
 ];
 
@@ -30,7 +30,7 @@ pub(crate) const INPLACE_STEPS: [&str; 6] = [
     "CI scores it once: a claim.",
     "A maintainer merges it.",
     FRESH_SEEDS,
-    "It becomes the record only if both runs clear the bar.",
+    BOTH_CLEAR,
     "A change that does not become the record is reverted.",
 ];
 
@@ -46,6 +46,23 @@ pub(crate) const FRESH_SEEDS: &str =
 /// [`FRESH_SEEDS`] for inputs that are not salted.
 pub(crate) const FIXED_INPUTS: &str =
     "On main, two independent runs score it against the current record, on the same fixed inputs.";
+
+/// The step that decides.
+const BOTH_CLEAR: &str = "It becomes the record only if both runs clear the bar.";
+
+/// The same with `decision = "pooled"`: the runs are decided together (`pipeline::record`), so
+/// they cannot split. The workflow chooses how many, within `cb`'s limits.
+const PAIRING_POOLED: &str = "A record needs 2 to 8 independent runs on main with fresh seeds, each measured against the current record on the same samples. The geometric mean of their ratios must clear the bar: the runs are decided together and cannot split.";
+const PAIRING_POOLED_FIXED: &str = "A record needs 2 to 8 independent runs on main, each measured against the current record on the same samples. The geometric mean of their ratios must clear the bar: the runs are decided together and cannot split.";
+const FRESH_SEEDS_POOLED: &str =
+    "On main, several independent runs with fresh seeds score it against the current record.";
+const FIXED_INPUTS_POOLED: &str = "On main, several independent runs score it against the current record, on the same fixed inputs.";
+const MEAN_CLEARS: &str = "It becomes the record only if the mean of those runs clears the bar.";
+
+/// Whether a promotion's runs are decided together (`judging.decision`).
+pub(crate) fn pooled(c: &Value) -> bool {
+    c["judging"]["decision"] == "pooled"
+}
 
 fn str_of(v: &Value) -> &str {
     v.as_str().unwrap_or("")
@@ -65,22 +82,23 @@ pub(crate) fn steps(c: &Value) -> Vec<&'static str> {
     };
     steps
         .into_iter()
-        .map(|s| {
-            if s == FRESH_SEEDS && fixed(c) {
-                FIXED_INPUTS
-            } else {
-                s
-            }
+        .map(|s| match (s, pooled(c), fixed(c)) {
+            (FRESH_SEEDS, false, true) => FIXED_INPUTS,
+            (FRESH_SEEDS, true, false) => FRESH_SEEDS_POOLED,
+            (FRESH_SEEDS, true, true) => FIXED_INPUTS_POOLED,
+            (BOTH_CLEAR, true, _) => MEAN_CLEARS,
+            _ => s,
         })
         .collect()
 }
 
 /// The pipeline's pairing rule, never the maintainer's text (the feed's `bar.pairing`).
 pub(crate) fn pairing(c: &Value) -> &'static str {
-    if fixed(c) {
-        PAIRING_FIXED
-    } else {
-        PAIRING
+    match (pooled(c), fixed(c)) {
+        (false, false) => PAIRING,
+        (false, true) => PAIRING_FIXED,
+        (true, false) => PAIRING_POOLED,
+        (true, true) => PAIRING_POOLED_FIXED,
     }
 }
 
@@ -187,6 +205,33 @@ mod tests {
         assert!(!f.iter().any(|x| x == "Pairing: p"));
         assert!(f.contains(&"Inputs: Fixed".to_string()), "{f:?}");
         assert!(f.iter().any(|x| x.starts_with("Large jumps: ")), "{f:?}");
+    }
+
+    /// `decision = "pooled"`: every sentence about the runs on main says they are decided
+    /// together, none that there are two or that each must clear the bar.
+    #[test]
+    fn a_pooled_challenge_says_its_runs_are_decided_together() {
+        for (mode, salted) in [
+            ("patch", false),
+            ("patch", true),
+            ("inplace", false),
+            ("inplace", true),
+        ] {
+            let mut c = ch(mode, salted);
+            let each = steps(&c);
+            c["judging"]["decision"] = "pooled".into();
+            let s = steps(&c);
+            assert_eq!(s.len(), each.len());
+            // Only the two steps about the runs on main differ.
+            assert_eq!(s.iter().zip(&each).filter(|(a, b)| a != b).count(), 2);
+            assert!(s.contains(&MEAN_CLEARS), "{s:?}");
+            assert_eq!(s.iter().any(|x| x.contains("fresh seeds")), salted);
+            let p = pairing(&c);
+            assert!(p.contains("geometric mean") && p.contains("cannot split"));
+            assert_eq!(p.contains("fresh seeds"), salted);
+            let all = format!("{} {p}", s.join(" "));
+            assert!(!all.contains("two") && !all.contains("both"), "{all}");
+        }
     }
 
     /// In place, salted: fresh seeds, a maintainer merges, the in-place gate rules, no large
