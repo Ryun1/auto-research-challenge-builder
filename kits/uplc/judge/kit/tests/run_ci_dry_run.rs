@@ -179,7 +179,7 @@ fn layout(d: &Path, probes: &[Probe], agreement: &[Probe]) -> (PathBuf, PathBuf,
         let checked = import(&p.program, &work, p.label);
         std::fs::write(
             copy.join(format!("programs/{}.flat.hex", p.label)),
-            hex::encode(&checked.flat),
+            hex::encode(checked.flat()),
         )
         .unwrap();
     }
@@ -738,7 +738,7 @@ fn the_sample_is_base_applied_to_toy_cases_a_and_e() {
         let sample = import(&text, &d.0, case);
         let applied =
             with_programs(&[&base], move |ps| apply(&ps[0], &args).to_flat().unwrap()).unwrap();
-        assert_eq!(sample.flat, applied, "case {case}");
+        assert_eq!(sample.flat(), applied, "case {case}");
     }
 }
 

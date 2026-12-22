@@ -150,7 +150,7 @@ impl Bits {
 #[test]
 fn the_toy_reads_and_round_trips() {
     let c = read_program(BASE.as_bytes(), &mainnet().unwrap()).unwrap();
-    assert_eq!((c.script_bytes, c.version), (18, (1, 1, 0)));
+    assert_eq!((c.script_bytes(), c.version()), (18, (1, 1, 0)));
     let flat = with_programs(&[&c], |ps| hex::encode(ps[0].to_flat().unwrap())).unwrap();
     assert_eq!(flat, BASE);
 }
@@ -542,11 +542,7 @@ fn with_programs_decodes_on_the_guarded_thread_in_order() {
     let e = with_programs(&[&a], |_| -> u8 { panic!("inside f\nmore") });
     assert_eq!(e, Err(Fault::Panicked("inside f".into())));
     // A hand-built Checked that does not pass is a fault, not an overflow or UB.
-    let bad = Checked {
-        flat: vec![0x01, 0x01, 0x00, 0xf0],
-        script_bytes: 4,
-        version: (1, 1, 0),
-    };
+    let bad = Checked::unchecked(vec![0x01, 0x01, 0x00, 0xf0], (1, 1, 0));
     assert!(matches!(
         with_programs(&[&bad], |_| ()),
         Err(Fault::Panicked(_))

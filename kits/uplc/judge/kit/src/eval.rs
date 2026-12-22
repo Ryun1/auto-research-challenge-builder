@@ -560,7 +560,7 @@ mod tests {
             let c = mainnet().unwrap();
             let hexp = hex::encode(nested_force_delay(15_000).to_flat().unwrap());
             let p = script(&hexp);
-            assert!(p.script_bytes <= c.max_script_bytes);
+            assert!(p.script_bytes() <= c.max_script_bytes);
             assert_eq!(
                 evaluate(&p, &[], &c, c.eval_cap()).unwrap().outcome,
                 Outcome::Int(1.into())

@@ -216,14 +216,14 @@ fn check(args: &[String]) -> Out {
     match read_checked(path, &c, None) {
         Ok(p) => (
             0,
-            json!({"ok": true, "script_bytes": p.script_bytes, "version": version_string(&p)}),
+            json!({"ok": true, "script_bytes": p.script_bytes(), "version": version_string(&p)}),
         ),
         Err(out) => out,
     }
 }
 
 fn version_string(p: &Checked) -> String {
-    let (a, b, c) = p.version;
+    let (a, b, c) = p.version();
     format!("{a}.{b}.{c}")
 }
 
@@ -394,8 +394,8 @@ fn eval(args: &[String]) -> Out {
     }
     // Every run pays the reference-script fee of every script it runs, the
     // tier applying to their total size, as the ledger prices it.
-    let mut scripts = vec![program.flat.len()];
-    scripts.extend(wrapper.as_ref().map(|w| w.flat.len()));
+    let mut scripts = vec![program.script_bytes()];
+    scripts.extend(wrapper.as_ref().map(Checked::script_bytes));
     let ref_fee_e7 = c.ref_scripts_fee_e7(&scripts);
     if ref_fee_e7 == u128::MAX {
         return error("the scripts together are past the reference-script fee's first tier");
@@ -413,7 +413,7 @@ fn eval(args: &[String]) -> Out {
         0,
         json!({
             "ok": true,
-            "script_bytes": program.script_bytes,
+            "script_bytes": program.script_bytes(),
             "version": version_string(&program),
             "cap": {"cpu": cap.cpu, "mem": cap.mem},
             "cases": out_cases,
@@ -518,7 +518,7 @@ fn write_checked(out: &str, text: &str, c: &Costs) -> Out {
                 Ok(()) => {
                     return (
                         0,
-                        json!({"ok": true, "out": out, "script_bytes": p.script_bytes}),
+                        json!({"ok": true, "out": out, "script_bytes": p.script_bytes()}),
                     )
                 }
             },

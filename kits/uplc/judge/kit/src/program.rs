@@ -74,13 +74,35 @@ fn printable(s: &str) -> String {
 }
 
 /// A program that passed every check. Holds bytes, not a tree: cheap to clone, Send, safe to drop anywhere.
+/// Only [`read_program`] makes one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Checked {
+    flat: Vec<u8>,
+    version: (usize, usize, usize),
+}
+
+impl Checked {
     /// The bare flat bytes the hex text holds.
-    pub flat: Vec<u8>,
-    /// `flat.len()`.
-    pub script_bytes: usize,
-    pub version: (usize, usize, usize),
+    pub fn flat(&self) -> &[u8] {
+        &self.flat
+    }
+
+    /// The program's size: how many bytes of flat it is.
+    pub fn script_bytes(&self) -> usize {
+        self.flat.len()
+    }
+
+    /// The program's version (1.0.0 or 1.1.0).
+    pub fn version(&self) -> (usize, usize, usize) {
+        self.version
+    }
+
+    /// `flat` as a program that passed, though nothing checked it: for tests
+    /// of what happens when one did not.
+    #[cfg(test)]
+    pub(crate) fn unchecked(flat: Vec<u8>, version: (usize, usize, usize)) -> Checked {
+        Checked { flat, version }
+    }
 }
 
 /// A judge-side failure — never the submission's fault.
@@ -200,11 +222,7 @@ pub fn read_program(text: &[u8], costs: &Costs) -> Result<Checked, Refusal> {
     match guarded(move || decode_and_check(&bytes).map(|p| p.version)) {
         Err(fault) => Err(fault_refusal(&fault)),
         Ok(Err(refusal)) => Err(refusal),
-        Ok(Ok(version)) => Ok(Checked {
-            script_bytes: flat.len(),
-            flat,
-            version,
-        }),
+        Ok(Ok(version)) => Ok(Checked { flat, version }),
     }
 }
 
@@ -228,8 +246,8 @@ fn fault_refusal(fault: &Fault) -> Refusal {
 /// `f` gets the programs in the order given. A panic inside `f` is Err(Fault::Panicked(first line, ≤ 200 printable chars)).
 ///
 /// Each program is read again with every check `read_program` makes, so a
-/// hand-built `Checked` that does not pass is a `Fault::Panicked`, never an
-/// overflow.
+/// `Checked` that does not pass (only a test can build one) is a
+/// `Fault::Panicked`, never an overflow.
 pub fn with_programs<R: Send + 'static>(
     cs: &[&Checked],
     f: impl FnOnce(&[Program<DeBruijn>]) -> R + Send + 'static,
