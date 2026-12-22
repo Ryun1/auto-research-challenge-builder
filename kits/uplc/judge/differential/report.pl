@@ -198,7 +198,7 @@ if ($mode eq 'divergence') {
     raw_lines($h->{raw}, $RAW_LINES, 1) if ref $h eq 'HASH' && defined $h->{raw};
     my $title = "Divergence row $row";
     if ($observed eq 'rust-laxer') {
-        print "::error title=${title}: rust-laxer::", command_text("$label: the judge returned a value where the node fails (add a guard to GUARDS in kit/src/eval.rs); expect $expect"), "\n";
+        print "::error title=${title}: rust-laxer::", command_text("$label: the judge returned a value where the node fails (add a guard to GUARDS in kit/src/eval/guard.rs); expect $expect"), "\n";
     }
     if ($verdict eq 'unknown' && $observed ne 'rust-laxer') {
         print "::warning title=${title}::", command_text("$label: observed $observed (rust $rust; haskell $haskell); expect unknown"), "\n";

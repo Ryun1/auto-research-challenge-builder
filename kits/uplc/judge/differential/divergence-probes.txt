@@ -28,7 +28,7 @@
 #
 # "rust-laxer" is never an expectation: it means the judge ranks a program
 # the node would reject, and the answer is a guard (the GUARDS table in
-# kit/src/eval.rs: a guarded twin run turns such a call into node-rejects),
+# kit/src/eval/guard.rs: a guarded twin run turns such a call into node-rejects),
 # not a recorded outcome. run-ci.sh exits 1 if this file contains it, and an
 # OBSERVED rust-laxer fails the run (exit 1, with an ::error::) whatever the
 # probe's expectation, "unknown" included.

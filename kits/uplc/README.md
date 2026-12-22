@@ -71,7 +71,7 @@ toy's six program names and case ids `a` to `e`.
      back as a digest, which never matches an `Expect::Int`.
    - `Expect::Error` (and `IntOrError`, `BoolOrError`) is met only by an
      evaluation error whose fixed code is in `EVALUATION_ERROR_CODES`
-     (`judge/kit/src/eval.rs`). Running out of budget (`out-of-budget`), a
+     (`judge/kit/src/eval/errors.rs`). Running out of budget (`out-of-budget`), a
      panic in the evaluator (`evaluator-panic`), an unknown kind of error
      (`evaluation-error`), `overflow` (raised at the pinned evaluator's
      own representation limits) and `node-rejects` (a call the node would
