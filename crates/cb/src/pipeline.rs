@@ -9,7 +9,7 @@
 //!   appends to `challenges/<slug>/results.jsonl`.
 //! - `comment` (trusted): renders a score claim as a PR comment.
 
-use crate::challenge::{challenge_type, Spec};
+use crate::challenge::{challenge_type, Decision, Spec};
 use crate::preflight::{self, host, metrics, run_in, verify_infra, verify_ok};
 use crate::research::spec::ResearchSpec;
 use crate::{haskellpolicy, patch, paths, policy, rustpolicy};
@@ -931,8 +931,14 @@ pub(crate) fn unpaired_bar(rec: f64, m: f64, maximise: bool) -> Option<(f64, boo
     Some(if past { (t, false) } else { (rec, true) })
 }
 
+/// How many runs a promotion with `decision = "pooled"` takes.
+const POOLED_RUNS: std::ops::RangeInclusive<usize> = 2..=8;
+const NO_BASELINE: &str =
+    "no baseline in results.jsonl: run the promote workflow with baseline first";
+
 /// Decides and appends one attempt. `runs` are score outputs: two independent
-/// runs for promotion and baseline, one claim for a PR.
+/// runs for promotion and baseline, one claim for a PR. With `decision = "pooled"`
+/// a promotion has 2 to 8 paired runs, decided together on their geometric mean.
 pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Value, String> {
     let spec = Spec::load(&root.join(slug))?;
     let patch_mode = spec.patch_mode().is_some();
@@ -952,8 +958,18 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
     let results = read_results(root, slug)?;
     let m = spec.objective.min_improvement_bips as f64 / 10_000.0;
     let maximise = spec.challenge.direction == "maximise";
+    let pooled = a.stage == "promotion" && spec.objective.decision == Decision::Pooled;
     let want = if a.stage == "pr" { 1 } else { 2 };
-    if runs.len() != want {
+    if pooled {
+        if !POOLED_RUNS.contains(&runs.len()) {
+            return Err(format!(
+                "stage promotion with decision \"pooled\" needs {} to {} runs, got {}",
+                POOLED_RUNS.start(),
+                POOLED_RUNS.end(),
+                runs.len()
+            ));
+        }
+    } else if runs.len() != want {
         return Err(format!(
             "stage {} needs {want} run(s), got {}",
             a.stage,
@@ -984,7 +1000,7 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
     } else {
         ("commit", record.and_then(record_identity))
     };
-    let stale = paired
+    let stale = (paired || pooled)
         && runs
             .iter()
             .any(|r| r["paired"][paired_key].as_str() != record_now);
@@ -1003,6 +1019,7 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
     // A promotion only decides whether the candidate clears the bar, so its
     // runs must reach the same verdict: different pools spread further apart
     // the bigger the win (#57, #76), and that spread doesn't change the verdict.
+    // (A pooled promotion has one verdict, on its mean: nothing to agree on.)
     let agree = match compared[..] {
         [Some(x), Some(y)] if a.stage == "baseline" => {
             ((x - y).abs() / x.abs().max(f64::MIN_POSITIVE)) <= m / 2.0
@@ -1011,84 +1028,106 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
         [Some(_)] => true,
         _ => false,
     };
-    let (status, reason) =
-        if statuses.contains(&"infra_failed") {
-            (
+    let (status, reason) = if statuses.contains(&"infra_failed") {
+        (
+            "infra_failed",
+            "a run failed for infrastructure reasons".to_string(),
+        )
+    } else if statuses.contains(&"rejected") {
+        (
+            "rejected",
+            runs.iter()
+                .filter_map(|r| r["reason"].as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    } else if pooled && record_value.is_none() {
+        return Err(NO_BASELINE.into());
+    } else if pooled && runs.iter().any(|r| !r["paired"].is_object()) {
+        return Err(
+            "decision \"pooled\" needs paired runs: score each with --against-record".into(),
+        );
+    } else if stale {
+        (
+            "infra_failed",
+            format!(
+                "paired against a record other than the current one ({})",
+                record_now.unwrap_or("none")
+            ),
+        )
+    } else if pooled {
+        let usable = values.iter().all(Option::is_some) && paired;
+        let ratios: Vec<f64> = ratios.iter().flatten().copied().collect();
+        match crate::pooled::mean(&ratios, maximise).filter(|_| usable) {
+            None => (
                 "infra_failed",
-                "a run failed for infrastructure reasons".to_string(),
-            )
-        } else if statuses.contains(&"rejected") {
-            (
-                "rejected",
-                runs.iter()
-                    .filter_map(|r| r["reason"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("; "),
-            )
-        } else if stale {
-            (
-                "infra_failed",
-                format!(
-                    "paired against a record other than the current one ({})",
-                    record_now.unwrap_or("none")
-                ),
-            )
-        } else if !agree && a.stage == "baseline" {
-            (
-                "infra_failed",
-                format!("independent runs disagree beyond {}: {values:?}", m / 2.0),
-            )
-        } else if !agree {
-            (
-                "infra_failed",
-                format!(
-                    "independent runs disagree on clearing the bar {m}: {} {compared:?}",
-                    if paired { "candidate/record" } else { "values" }
-                ),
-            )
-        } else if a.stage == "baseline" {
-            if record.is_some() {
-                return Err("baseline already recorded".into());
-            }
-            ("baseline", String::new())
-        } else {
-            let v = values[0].unwrap();
-            match record_value {
-                None => return Err(
-                    "no baseline in results.jsonl: run the promote workflow with baseline first"
-                        .into(),
-                ),
-                Some(rec) => {
-                    let ratio = ratios.iter().flatten().sum::<f64>() / ratios.len().max(1) as f64;
-                    let better = clears(if paired { ratio } else { v });
-                    if better && a.stage == "promotion" && paired {
-                        (
-                            "promoted",
-                            format!("candidate/record = {ratio} on the same samples (bar {m})"),
-                        )
-                    } else if better && a.stage == "promotion" {
-                        ("promoted", format!("{} beats {rec} by >= {m}", v))
-                    } else if better {
-                        (
-                            "valid_claim_better",
-                            format!("claims {v} vs record {rec}; promotion decides"),
-                        )
-                    } else if paired {
-                        (
-                            "valid_not_promoted",
-                            format!(
-                            "candidate/record = {ratio} on the same samples: not past the bar {m}"
-                        ),
-                        )
-                    } else {
-                        (
-                            "valid_not_promoted",
-                            format!("{v} does not beat {rec} by {m}"),
-                        )
-                    }
+                "a run has no value, or no candidate/record ratio above zero".to_string(),
+            ),
+            Some(ratio) => {
+                let on = format!(
+                    "candidate/record = {ratio} on the same samples, the geometric mean of {} runs",
+                    runs.len()
+                );
+                if clears(ratio) {
+                    ("promoted", format!("{on} (bar {m})"))
+                } else {
+                    ("valid_not_promoted", format!("{on}: not past the bar {m}"))
                 }
             }
-        };
+        }
+    } else if !agree && a.stage == "baseline" {
+        (
+            "infra_failed",
+            format!("independent runs disagree beyond {}: {values:?}", m / 2.0),
+        )
+    } else if !agree {
+        (
+            "infra_failed",
+            format!(
+                "independent runs disagree on clearing the bar {m}: {} {compared:?}",
+                if paired { "candidate/record" } else { "values" }
+            ),
+        )
+    } else if a.stage == "baseline" {
+        if record.is_some() {
+            return Err("baseline already recorded".into());
+        }
+        ("baseline", String::new())
+    } else {
+        let v = values[0].unwrap();
+        match record_value {
+            None => return Err(NO_BASELINE.into()),
+            Some(rec) => {
+                let ratio = ratios.iter().flatten().sum::<f64>() / ratios.len().max(1) as f64;
+                let better = clears(if paired { ratio } else { v });
+                if better && a.stage == "promotion" && paired {
+                    (
+                        "promoted",
+                        format!("candidate/record = {ratio} on the same samples (bar {m})"),
+                    )
+                } else if better && a.stage == "promotion" {
+                    ("promoted", format!("{} beats {rec} by >= {m}", v))
+                } else if better {
+                    (
+                        "valid_claim_better",
+                        format!("claims {v} vs record {rec}; promotion decides"),
+                    )
+                } else if paired {
+                    (
+                        "valid_not_promoted",
+                        format!(
+                            "candidate/record = {ratio} on the same samples: not past the bar {m}"
+                        ),
+                    )
+                } else {
+                    (
+                        "valid_not_promoted",
+                        format!("{v} does not beat {rec} by {m}"),
+                    )
+                }
+            }
+        }
+    };
     let mean = values.iter().flatten().sum::<f64>() / values.iter().flatten().count().max(1) as f64;
     let mut entry = json!({
         "schema": RESULTS_SCHEMA, "at": a.at, "stage": a.stage, "status": status, "reason": reason,
@@ -1102,6 +1141,10 @@ pub fn record(root: &Path, slug: &str, runs: &[Value], a: &Attempt) -> Result<Va
                                            // which inputs were scored (e.g. a fresh pool's provenance)
                                            "verify_detail": r["verify"]["detail"]})).collect::<Vec<_>>(),
     });
+    // How the runs decided it, when not each on its own: the spec may change later.
+    if pooled {
+        entry["decision"] = "pooled".into();
+    }
     if let Some(id) = submission {
         entry["submission"] = id.into();
         // Patch mode: the model comes from a patch header or a gate.json, untrusted.
@@ -1503,6 +1546,221 @@ pub(crate) mod tests {
         assert_eq!(e["status"], "promoted", "{e}");
         assert!(e["reason"].as_str().unwrap().contains("same samples"));
         assert_eq!(e["runs"][0]["paired"]["ratio"], json!(1.2));
+    }
+
+    /// `repo` as a machine-scored challenge with a 5% step and this decision, its baseline
+    /// recorded: the challenges directory, and one promotion run of 60 paired against it.
+    fn decision_repo(direction: &str, decision: &str) -> (PathBuf, Value) {
+        let dir = repo();
+        let root = dir.join("challenges");
+        let toml = root.join("toy/challenge.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let text: String = text
+            .lines()
+            .map(|l| match l.split_whitespace().next() {
+                Some("family") => "family = \"resource\"\n".into(),
+                Some("direction") => format!("direction = \"{direction}\"\n"),
+                Some("min_improvement_bips") => {
+                    format!("min_improvement_bips = 500\n{decision}\n")
+                }
+                _ => format!("{l}\n"),
+            })
+            .collect();
+        std::fs::write(&toml, text).unwrap();
+        record_baseline(&root);
+        let tree = root.join("toy/baseline");
+        std::fs::write(root.join("toy/candidate/answer"), "60\n").unwrap();
+        let run = score(&root, "toy", Source::AsIs, false, Some(("c0", &tree))).unwrap();
+        assert_eq!(run["paired"]["ratio"], json!(1.2), "{run}");
+        (root, run)
+    }
+
+    /// `run` once for each of `ratios`, as if each machine had measured that.
+    fn with_ratios(run: &Value, ratios: &[Value]) -> Vec<Value> {
+        let one = |r: &Value| {
+            let mut run = run.clone();
+            run["paired"]["ratio"] = r.clone();
+            run
+        };
+        ratios.iter().map(one).collect()
+    }
+
+    /// What `runs` decide against the baseline; the file is left as it was.
+    fn decided(root: &Path, runs: &[Value]) -> Value {
+        let path = results_path(root, "toy");
+        let before = std::fs::read(&path).unwrap();
+        let e = record(root, "toy", runs, &PROMOTE).unwrap();
+        std::fs::write(&path, before).unwrap();
+        e
+    }
+
+    fn numbers(ratios: &[f64]) -> Vec<Value> {
+        ratios.iter().map(|r| json!(r)).collect()
+    }
+
+    const PROMOTE: Attempt = Attempt {
+        stage: "promotion",
+        commit: "c1",
+        by: "alice",
+        model: "",
+        at: "t1",
+        submission: None,
+        meta: None,
+    };
+
+    const POOLED: &str = "decision = \"pooled\"";
+
+    /// Runs on either side of the bar: undecided when each decides on its own, decided when
+    /// they are pooled.
+    #[test]
+    fn a_pooled_promotion_is_decided_on_the_mean_of_its_runs() {
+        let split = [1.2, 1.04];
+        for each in ["", "decision = \"each\""] {
+            let (root, run) = decision_repo("maximise", each);
+            let e = decided(&root, &with_ratios(&run, &numbers(&split)));
+            assert_eq!(e["status"], "infra_failed", "{e}");
+            assert!(e.get("decision").is_none(), "{e}");
+        }
+        let (root, run) = decision_repo("maximise", POOLED);
+        let decide = |ratios: &[f64]| {
+            let e = decided(&root, &with_ratios(&run, &numbers(ratios)));
+            assert_eq!(e["decision"], "pooled", "{e}");
+            assert_eq!(e["value"], json!(60.0), "{e}");
+            assert_eq!(e["runs"].as_array().unwrap().len(), ratios.len());
+            (
+                e["status"].as_str().unwrap().to_string(),
+                e["reason"].as_str().unwrap().to_string(),
+            )
+        };
+        // √(1.2 × 1.04) = 1.1171…
+        let (status, reason) = decide(&split);
+        assert_eq!(status, "promoted", "{reason}");
+        assert!(
+            reason.starts_with("candidate/record = 1.117")
+                && reason
+                    .ends_with(" on the same samples, the geometric mean of 2 runs (bar 0.05)"),
+            "{reason}"
+        );
+        // The arithmetic mean of these is past the bar; the geometric mean is not.
+        assert_eq!(decide(&[1.45, 0.75]).0, "valid_not_promoted");
+        // On the bar, in any number of runs; and one run's last digit short of it.
+        for n in 2..=8 {
+            let mut r = vec![1.05; n];
+            assert_eq!(decide(&r).0, "promoted", "{n}");
+            r[n - 1] = 1.05f64.next_down();
+            let (status, reason) = decide(&r);
+            assert_eq!(status, "valid_not_promoted", "{n}");
+            assert_eq!(
+                reason,
+                format!(
+                    "candidate/record = {} on the same samples, the geometric mean of {n} runs: not past the bar 0.05",
+                    1.05f64.next_down()
+                )
+            );
+        }
+        // A lower score is better: the same, mirrored.
+        let (root, run) = decision_repo("minimise", POOLED);
+        for (ratios, status) in [
+            ([0.97, 0.9], "promoted"),
+            ([0.95, 0.95], "promoted"),
+            ([0.95, 0.95f64.next_up()], "valid_not_promoted"),
+            ([1.2, 1.2], "valid_not_promoted"),
+        ] {
+            let r = with_ratios(&run, &numbers(&ratios));
+            let e = decided(&root, &r);
+            assert_eq!(e["status"], status, "{e}");
+        }
+    }
+
+    /// What a pooled promotion refuses, and what still ends it without a verdict on the mean.
+    #[test]
+    fn a_pooled_promotion_needs_2_to_8_usable_paired_runs() {
+        let (root, run) = decision_repo("maximise", POOLED);
+        let good = |n: usize| with_ratios(&run, &vec![json!(1.2); n]);
+        let entries = || read_results(&root, "toy").unwrap().len();
+        let before = entries();
+        for n in [0, 1, 9] {
+            let e = record(&root, "toy", &good(n), &PROMOTE).unwrap_err();
+            assert!(
+                e.contains("needs 2 to 8 runs") && e.contains(&format!("got {n}")),
+                "{e}"
+            );
+        }
+        // A run that was not paired is the caller's mistake: nothing is recorded.
+        let mut r = good(3);
+        r[1]["paired"] = Value::Null;
+        let e = record(&root, "toy", &r, &PROMOTE).unwrap_err();
+        assert!(e.contains("--against-record"), "{e}");
+        assert_eq!(entries(), before);
+        // A baseline is still two runs, and a claim one.
+        let baseline = Attempt {
+            stage: "baseline",
+            ..PROMOTE
+        };
+        assert!(record(&root, "toy", &good(3), &baseline)
+            .unwrap_err()
+            .contains("needs 2 run(s), got 3"));
+        let pr = Attempt {
+            stage: "pr",
+            ..PROMOTE
+        };
+        assert!(record(&root, "toy", &good(2), &pr)
+            .unwrap_err()
+            .contains("needs 1 run(s), got 2"));
+
+        let status = |r: &[Value]| {
+            let e = decided(&root, r);
+            assert_eq!(e["decision"], "pooled");
+            (
+                e["status"].as_str().unwrap().to_string(),
+                e["reason"].as_str().unwrap().to_string(),
+            )
+        };
+        // Ratios that are not numbers above zero, whatever the others say.
+        for bad in [json!(0.0), json!(-1.2), Value::Null, json!("1.2")] {
+            let r = with_ratios(&run, &[json!(1.2), json!(1.2), bad.clone()]);
+            let (s, reason) = status(&r);
+            assert_eq!(s, "infra_failed", "{bad}: {reason}");
+            assert!(
+                reason.contains("no candidate/record ratio above zero"),
+                "{reason}"
+            );
+        }
+        let mut r = good(2);
+        r[0]["value"] = Value::Null;
+        assert_eq!(status(&r).0, "infra_failed");
+        // Another record than the current one.
+        let mut r = good(2);
+        r[1]["paired"]["commit"] = "deadbeef".into();
+        let (s, reason) = status(&r);
+        assert_eq!(s, "infra_failed");
+        assert!(
+            reason.contains("paired against a record other than"),
+            "{reason}"
+        );
+        // One run that failed fails the attempt; one that was rejected rejects it.
+        let mut r = good(8);
+        r[7]["status"] = "rejected".into();
+        r[7]["reason"] = "verify failed".into();
+        r[7]["paired"] = Value::Null;
+        let (s, reason) = status(&r);
+        assert_eq!(s, "rejected");
+        assert!(reason.contains("verify failed"), "{reason}");
+        r[6]["status"] = "infra_failed".into();
+        assert_eq!(status(&r).0, "infra_failed");
+    }
+
+    /// Without a record there is nothing to pair against, and the message says so.
+    #[test]
+    fn a_pooled_promotion_without_a_baseline_says_so() {
+        let (root, mut run) = decision_repo("maximise", POOLED);
+        std::fs::write(root.join("toy/results.jsonl"), "").unwrap();
+        run["paired"] = Value::Null;
+        let e = record(&root, "toy", &[run.clone(), run], &PROMOTE).unwrap_err();
+        assert!(
+            e.contains("run the promote workflow with baseline first"),
+            "{e}"
+        );
     }
 
     /// Each entry keeps the step it was decided with, whatever the spec says later.

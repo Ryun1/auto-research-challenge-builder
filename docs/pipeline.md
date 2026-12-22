@@ -11,6 +11,7 @@ PR ──▶ Submission (pull_request_target, runs main's copy, read-only token,
    ──▶ Comment (workflow_run, main's copy): record stage=pr attempt, post comment
 merge ──▶ Promote (push to main): two independent sandboxed runs, fresh seeds
         record  trusted: both runs clear the bar (or both miss)? beats the record?
+                (or the mean of the runs does: "How a promotion is decided")
                 → promoted | valid_not_promoted | rejected | infra_failed,
                 append to results.jsonl; if not promoted, revert the editable
                 files to the record's commit
@@ -41,6 +42,36 @@ Changes from the original plan, with the reasons:
   `infra_failed`.
 - **PR-stage attempts are recorded** (`stage: "pr"`), so `results.jsonl` keeps
   the denominator even for PRs that are never merged.
+
+## How a promotion is decided
+
+`[objective] decision` in `challenge.toml` says how `cb record --stage
+promotion` turns its runs into one verdict:
+
+- `"each"` (the default): two runs, each compared with the bar on its own. If
+  both clear it the attempt is `promoted`, if both miss it is
+  `valid_not_promoted`, and if they split it is `infra_failed`.
+- `"pooled"`: 2 to 8 runs, compared with the bar once, on the geometric mean
+  of their candidate/record ratios. Runs on different machines measure
+  different ratios; here they cannot split. It is for challenges whose score
+  depends on the machine, so `cb` refuses it for the `math` and `proof`
+  families, and every run must be paired (`cb score --against-record`):
+  `cb record` stops with an error, recording nothing, when one is not, or when
+  there are fewer than 2 runs or more than 8.
+
+Pooling changes nothing else. A run that is `infra_failed` fails the attempt, a
+run that is `rejected` rejects it, runs paired against a record that is no
+longer the current one fail it, and so does a ratio that is not a finite number
+above zero. A baseline is two runs that must agree, whatever `decision` says.
+
+The mean is compared exactly: runs that all lie on the bar clear it, and one
+run that is short of it by the last digit misses it. The reason begins
+`candidate/record = <mean> on the same samples`, as for paired runs under
+`"each"`. The entry has `"decision": "pooled"`, every run with its own ratio,
+and as its `value` the arithmetic mean of the runs' values, as every entry has.
+
+`cb` takes the runs it is given: how many to make is the workflow's choice.
+This repository's Promote makes two.
 
 ## Recording results
 
@@ -269,7 +300,7 @@ fork PR ─▶ Submission: gate --actor <login>, score → score.json (a claim)
         ─▶ Comment: record --stage pr --gate gate.json --pr <n> --by <login>
                     if verify passed: land the patch file on main, close the PR
 main    ─▶ Accept (the drain): cb pending; for each id in order:
-                    score --id <id> --against-record twice
+                    score --id <id> --against-record twice (pooled: 2 to 8 times)
                     record --stage promotion --id <id>
                     rejected → delete the file named by "remove",
                                in the same commit as the results line
@@ -318,8 +349,8 @@ main    ─▶ Accept (the drain): cb pending; for each id in order:
   carries `submission` and, when the entry has them, `summary`, `builds_on`
   and `pr`.
 - **Large jumps** are promoted automatically. A result that clears the bar in
-  both runs is the record, whatever its size; there is no held-for-review
-  status.
+  both runs (pooled: on the mean of its runs) is the record, whatever its
+  size; there is no held-for-review status.
 - **Fork PRs.** Comment cannot read the PR from `workflow_run.pull_requests`:
   GitHub leaves it empty for PRs from forks. It resolves the PR through the
   API from the run's head repository, branch and SHA (exactly one open PR

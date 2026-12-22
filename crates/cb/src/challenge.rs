@@ -97,6 +97,21 @@ pub struct Objective {
     pub expr: String,
     /// The challenge maker's call; preflight only warns if it's under noise.
     pub min_improvement_bips: u32,
+    /// How a promotion's runs decide it (`pipeline::record`, docs/pipeline.md).
+    #[serde(default)]
+    pub decision: Decision,
+}
+
+/// How a promotion is decided from its runs. A baseline is always two runs that must agree.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Decision {
+    /// Two runs, each on its own; when only one clears the bar the attempt is `infra_failed`.
+    #[default]
+    Each,
+    /// 2 to 8 paired runs, decided on the geometric mean of their candidate/record ratios, so
+    /// that runs on different machines cannot split. For scores that depend on the machine.
+    Pooled,
 }
 
 /// Paired wall-time runs: mirrored blocks BCCB/CBBC (provably.fast v3).
@@ -385,6 +400,15 @@ impl Spec {
             if p.blocks == 0 || !(p.max_dispersion > 0.0 && p.max_dispersion < 1.0) {
                 return Err("perf: blocks > 0 and 0 < max_dispersion < 1".into());
             }
+        }
+        // A certificate or a proof scores the same in every run: there is nothing to pool.
+        if self.objective.decision == Decision::Pooled
+            && matches!(c.family.as_str(), "math" | "proof")
+        {
+            return Err(format!(
+                "objective.decision \"pooled\" is for scores that differ between runs (perf, resource), not the {} family",
+                c.family
+            ));
         }
         let problems = crate::targets::check(&self.targets, &crate::targets::Kind::Simple);
         if !problems.is_empty() {
@@ -869,6 +893,35 @@ min_improvement_bips = 100
         assert_eq!(s.candidate_dir().unwrap(), "candidate");
         assert_eq!(s.editable(), ["program.flat.hex", "src/"]);
         assert_eq!(s.max_tree_bytes(), 1048576);
+    }
+
+    #[test]
+    fn the_decision_is_each_unless_the_challenge_says_pooled() {
+        assert_eq!(
+            Spec::parse(PATCH_SPEC).unwrap().objective.decision,
+            Decision::Each
+        );
+        let with = |d: &str| {
+            PATCH_SPEC.replace(
+                "min_improvement_bips = 100",
+                &format!("min_improvement_bips = 100\ndecision = {d}"),
+            )
+        };
+        let decision = |d: &str| Spec::parse(&with(d)).unwrap().objective.decision;
+        assert_eq!(decision("\"each\""), Decision::Each);
+        assert_eq!(decision("\"pooled\""), Decision::Pooled);
+        for bad in ["\"mean\"", "\"Pooled\"", "\"\"", "true"] {
+            assert!(Spec::parse(&with(bad)).is_err(), "{bad}");
+        }
+        // Families whose score is the same in every run.
+        for family in ["math", "proof"] {
+            let of = |d: &str| {
+                with(d).replace("family = \"resource\"", &format!("family = \"{family}\""))
+            };
+            assert!(Spec::parse(&of("\"each\"")).is_ok(), "{family}");
+            let e = Spec::parse(&of("\"pooled\"")).unwrap_err();
+            assert!(e.contains("pooled") && e.contains(family), "{e}");
+        }
     }
 
     #[test]
