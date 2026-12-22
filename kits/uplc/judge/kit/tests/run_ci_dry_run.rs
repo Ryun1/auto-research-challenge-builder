@@ -418,9 +418,13 @@ fn every_branch_of_the_divergence_probes_and_the_log() {
         .collect();
     assert_eq!(order, want);
     let probe_line = |label: &str| line(log, &format!("divergence row {}", label));
-    assert!(probe_line("4 4-both-fail").contains(
-        "rust error error-term | haskell failed (evaluated: cpu 1, mem 1) | observed agree | expect agree"
-    ));
+    // Both budgets, since "agree" here does not say they are equal.
+    let l = probe_line("4 4-both-fail");
+    assert!(l.contains("rust error error-term (cpu "), "{l}");
+    assert!(
+        l.contains(") | haskell failed (evaluated: cpu 1, mem 1) | observed agree | expect agree"),
+        "{l}"
+    );
     assert!(probe_line("5 5-same-value").contains("haskell value (con integer 7) (cpu "));
     assert!(probe_line("5 5-same-value").ends_with("| observed agree | expect unknown"));
     assert!(probe_line("1 1-stricter").ends_with("| observed rust-stricter | expect agree"));
@@ -1461,4 +1465,49 @@ fn a_program_the_judge_refused_is_said_to_be_refused() {
     assert!(log.starts_with("uncheckable 0 0 not-compared\n"), "{log}");
     assert!(line(&log, "divergence row 4 4-late")
         .contains("| haskell refused: time-limit: time limit exceeded at case probe |"));
+}
+
+#[test] // "agree" in a divergence row says both failed, not that they spent the same
+fn both_budgets_are_printed_when_both_evaluators_fail() {
+    let _serial = serial();
+    let report = |haskell: Value, agree: bool| {
+        serde_json::json!({"ran": true, "ok": agree, "detail": "d", "cases": [{
+            "id": "e",
+            "ours": {"error": "t", "code": "data-shape", "budget_exceeded": false, "cpu": 20_844, "mem": 132},
+            "haskell": haskell,
+            "agree": agree,
+            "why": "cpu differs"
+        }]})
+    };
+    let failed = |cpu: i64| serde_json::json!({"ok": false, "cpu": cpu, "mem": 132, "raw": ""});
+    // Agreement: on the case's line, and beside each outcome when they differ.
+    assert_eq!(
+        report_pl(&["agreement", "x"], &report(failed(20_844), true)),
+        "  case e: agree (both failed: ours cpu 20844, mem 132; haskell cpu 20844, mem 132)\n"
+    );
+    let log = report_pl(&["agreement", "x"], &report(failed(1), false));
+    assert_eq!(
+        line(&log, "    ours: "),
+        "    ours: error data-shape (cpu 20844, mem 132); haskell: failed (evaluated: cpu 1, mem 132)"
+    );
+    // A divergence probe.
+    let log = report_pl(
+        &["divergence", "4", "4-both", "agree"],
+        &report(failed(1), false),
+    );
+    assert_eq!(
+        line(&log, "divergence row 4 4-both"),
+        "divergence row 4 4-both: rust error data-shape (cpu 20844, mem 132) | haskell failed (evaluated: cpu 1, mem 132) | observed agree | expect agree"
+    );
+    // Only then: against a value, ours stays the error's code alone.
+    let value =
+        serde_json::json!({"ok": true, "cpu": 1, "mem": 1, "result": "(con integer 7)", "raw": ""});
+    let log = report_pl(
+        &["divergence", "4", "4-both", "agree"],
+        &report(value, false),
+    );
+    assert!(
+        line(&log, "divergence row 4 4-both").contains(": rust error data-shape | haskell value"),
+        "{log}"
+    );
 }
