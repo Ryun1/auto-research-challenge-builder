@@ -344,8 +344,8 @@ impl Totals {
             cpu_max: 0,
             mem_max: 0,
             exec_fee_e7: 0,
-            ref_fee_e7: costs.ref_script_fee_e7(program.flat.len()),
-            script_bytes: program.flat.len(),
+            ref_fee_e7: costs.ref_script_fee_e7(program.script_bytes()),
+            script_bytes: program.script_bytes(),
         };
         if t.ref_fee_e7 == u128::MAX {
             return Err("the program is past the reference-script fee's first tier".into());
@@ -712,7 +712,7 @@ pub fn wrapper_metric_watched(
         return wrapper_unavailable("the challenge has no wrapper cases");
     }
     // Both scripts priced together: the tier applies to their total size.
-    let ref_fee = costs.ref_scripts_fee_e7(&[candidate.flat.len(), wrapper.flat.len()]);
+    let ref_fee = costs.ref_scripts_fee_e7(&[candidate.script_bytes(), wrapper.script_bytes()]);
     if ref_fee == u128::MAX {
         return wrapper_unavailable(
             "the candidate and the wrapper together are past the reference-script fee's first tier",

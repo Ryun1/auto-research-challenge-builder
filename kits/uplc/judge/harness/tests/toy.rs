@@ -715,7 +715,7 @@ fn encode(src: &str) -> String {
 fn wrapper_fee_on_the_toy() {
     let c = mainnet().unwrap();
     let w = read_program(&wrapper_hex(), &c).unwrap();
-    assert_eq!(w.flat.len(), 62);
+    assert_eq!(w.script_bytes(), 62);
     let ctx = SpendContext::minimal(Some(data::int(&2.into())), data::int(&3.into())).to_data();
     let run = |hex_prog: &str| {
         let p = read_program(hex_prog.as_bytes(), &c).unwrap();
