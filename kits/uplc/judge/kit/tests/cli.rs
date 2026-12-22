@@ -81,10 +81,9 @@ fn eval_check_and_import_print_one_json_object() {
     assert_eq!(v["ok"], true);
     assert_eq!(v["script_bytes"], 18);
     assert_eq!(v["version"], "1.1.0");
-    assert_eq!(
-        v["cap"],
-        json!({"cpu": 100_000_000_000u64, "mem": 165_000_000})
-    );
+    // The cap budgets.json gives, whatever factor a challenge sets.
+    let cap = uplc_kit::costs::mainnet().unwrap().eval_cap();
+    assert_eq!(v["cap"], json!({"cpu": cap.cpu, "mem": cap.mem}));
     assert_eq!(v["cases"][0]["id"], "a");
     assert_eq!(v["cases"][0]["result"], json!({"int": "5"}));
     assert_eq!(v["cases"][0]["cpu"], 548_004);

@@ -1,8 +1,8 @@
 //! Wall-clock limits for a judge process, and its one print path.
 //!
 //! What bounds a judge process, and how each bound ends it:
-//! - **the budget** (`Costs::eval_cap`, 10× the per-transaction limits)
-//!   bounds the steps a case is charged for: past it the case's outcome is
+//! - **the budget** (`Costs::eval_cap`, a multiple of the per-transaction
+//!   limits set in `budgets.json`) bounds the steps a case is charged for: past it the case's outcome is
 //!   `out-of-budget`, never a value;
 //! - **time**: the budget does not bound evaluation time. The `uplc` crate
 //!   copies a list at every `mkCons`, and a constructor value at every

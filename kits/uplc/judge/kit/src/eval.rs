@@ -215,6 +215,7 @@ pub fn evaluate_cases_watched(
     let cases = cases.to_vec();
     let params = costs.plutus_v3.clone();
     let protocol = costs.protocol_major;
+    let twin_budget = costs.budgets.twin_budget;
     let wrapped = wrapper.is_some();
     let mut checked = vec![program];
     checked.extend(wrapper);
@@ -239,7 +240,7 @@ pub fn evaluate_cases_watched(
             let e = match one {
                 // The twin's time is inside this case's progress window, so
                 // it counts toward the program's time limit.
-                Ok((applied, e)) => match guarded(&applied, e, protocol, &params) {
+                Ok((applied, e)) => match guarded(&applied, e, protocol, &params, twin_budget) {
                     Ok(e) => e,
                     Err(fault) => {
                         if let Some(progress) = &progress {
@@ -513,17 +514,17 @@ fn twin_of(p: &Program<DeBruijn>) -> Result<Option<Twin>, Fault> {
 
 /// The guarded verdict of one case. When the unguarded run `e`
 /// returned a value and `applied` holds a guarded builtin, the twin — every
-/// such builtin replaced by its guard — runs under the crate's largest
-/// budget, `ExBudget::max()` (cpu 10^13, mem 1.4 × 10^13; the test
-/// `the_twins_budget_covers_the_guards_worst_overhead` keeps it above
-/// what any twin of a program within the cap can cost). If the twin fails (a guard's `(error)`), the case's outcome is
-/// `node-rejects`; `used` always stays the unguarded run's. A twin that
+/// such builtin replaced by its guard — runs under `twin_budget`
+/// (`Costs::budgets`, which `costs::parse` keeps above what any twin of a
+/// program within the cap can cost; see `GUARD_OVERHEAD`). If the twin
+/// fails (a guard's `(error)`), the case's outcome is `node-rejects`; `used` always stays the unguarded run's. A twin that
 /// panics, runs out of budget or fails in any other way is a judge `Fault`.
 fn guarded(
     applied: &Program<DeBruijn>,
     e: Evaluation,
     protocol: u16,
     params: &[i64],
+    twin_budget: ExUnits,
 ) -> Result<Evaluation, Fault> {
     if matches!(e.outcome, Outcome::Error { .. }) {
         return Ok(e);
@@ -531,15 +532,10 @@ fn guarded(
     let Some((twin, used)) = twin_of(applied)? else {
         return Ok(e);
     };
-    let max = ExBudget::max();
-    let largest = ExUnits {
-        cpu: max.cpu,
-        mem: max.mem,
-    };
     // Only error versus value matters here: the twin's result is never
     // converted (a huge integer's decimal text would cost as much again).
     let t = panic::catch_unwind(AssertUnwindSafe(|| {
-        run_with(twin, protocol, params, largest, not_converted)
+        run_with(twin, protocol, params, twin_budget, not_converted)
     }))
     .map_err(|_| Fault::Guard("the guarded twin run panicked".into()))?;
     match t.outcome {
@@ -2357,18 +2353,20 @@ mod tests {
     }
 
     #[test] // The twin's budget can never be what stops it
-    fn the_twins_budget_covers_the_guards_worst_overhead() {
+    fn the_guards_worst_overhead_is_within_its_bound() {
         // Derivation. A twin costs what the unguarded run cost (at most
         // eval_cap, or the twin would not run) plus the guard's own steps,
         // once per call of a guarded builtin. The cheapest call a program can
         // make is a variable bound to the partially applied builtin, applied
         // to one more argument: [f b]. So the worst ratio twin/unguarded is a
         // program made of nothing but such calls, (guarded call)/(plain call),
-        // measured here as the cost of 10 extra calls in each run. The twin's
-        // budget must exceed eval_cap times that ratio, for cpu and for mem.
+        // measured here as the cost of 10 extra calls in each run. It must be
+        // within GUARD_OVERHEAD, for cpu and for mem: `costs::parse` refuses a
+        // twin budget below twice that many times eval_cap.
         let c = mainnet().unwrap();
         let params = c.plutus_v3.clone();
         let (protocol, cap) = (c.protocol_major, c.eval_cap());
+        let twin_budget = c.budgets.twin_budget;
         let costs = |calls: usize| {
             let src = format!(
                 "(program 1.1.0 [(lam f {}(con bytestring #00){}) \
@@ -2382,12 +2380,7 @@ mod tests {
             with_programs(&[&s], move |ps| {
                 let plain = super::run(ps[0].clone(), protocol, &params, cap).used;
                 let (twin, _) = twin_of(&ps[0]).unwrap().unwrap();
-                let max = ExBudget::max();
-                let largest = ExUnits {
-                    cpu: max.cpu,
-                    mem: max.mem,
-                };
-                let twin = super::run(twin, protocol, &params, largest).used;
+                let twin = super::run(twin, protocol, &params, twin_budget).used;
                 (plain, twin)
             })
             .unwrap()
@@ -2397,21 +2390,10 @@ mod tests {
         let cpu = ratio(p11.cpu - p1.cpu, t11.cpu - t1.cpu);
         let mem = ratio(p11.mem - p1.mem, t11.mem - t1.mem);
         assert!(cpu > 1.0 && mem > 1.0, "{cpu} {mem}");
-        let max = ExBudget::max();
-        // Twice the worst ratio, for the twin's fixed overhead and margin.
-        assert!(
-            max.cpu as f64 >= 2.0 * cpu * cap.cpu as f64,
-            "cpu ratio {cpu}"
-        );
-        assert!(
-            max.mem as f64 >= 2.0 * mem * cap.mem as f64,
-            "mem ratio {mem}"
-        );
-        eprintln!(
-            "guard overhead: cpu x{cpu:.2}, mem x{mem:.2}; budget/cap: cpu x{}, mem x{}",
-            max.cpu / cap.cpu,
-            max.mem / cap.mem
-        );
+        let bound = crate::costs::GUARD_OVERHEAD as f64;
+        assert!(cpu <= bound, "cpu ratio {cpu}");
+        assert!(mem <= bound, "mem ratio {mem}");
+        eprintln!("guard overhead: cpu x{cpu:.2}, mem x{mem:.2}");
     }
 
     /// The longest run of decimal digits in `s`.

@@ -52,6 +52,7 @@ toy's six program names and case ids `a` to `e`.
 | `judge/wrapper/` | `wrapper.uplc` and `wrapper.flat.hex`: the spending validator `bench` runs the candidate inside, for `fidelity_wrapper_fee` (the toy's) | the maker: replace or delete |
 | `judge/harness/tests/toy.rs` | The toy's tests | the maker: replace |
 | `judge/harness/tests/time_limits.rs` | The time-limit measurements (ignored test) | never |
+| `judge/budgets.json` | The evaluation budget of one case, as a multiple of the per-transaction limit, and the guarded twin run's budget (see "Scoring") | the maker, if honest cases need more than 10 transactions' budget |
 | `judge/cost-model/` | `plutusv3-costs.json` and `mainnet.json` (the pinned mainnet cost model and prices), `SOURCE.md`, `NODE_LIMITS.md`, `check-koios.sh` | only to re-pin (below) |
 | `judge/differential/` | The Haskell differential: `uplc.pin`, `fetch-uplc.sh`, `run-ci.sh`, `report.pl`, `toy-cases.json`, `programs/`, `probes/`, `divergence/`, `divergence-probes.txt`, `sample/` | the maker: `toy-cases.json`, `programs/`, `sample/` and the toy's results in `run-ci.sh` |
 
@@ -189,6 +190,7 @@ still compare equal.)
 `judge/kit/` (`uplc-kit`) and the generic harness (`harness/src/lib.rs`,
 `src/bin/`) are the same in every challenge. Challenge-specific code lives
 only in `harness/src/iface.rs`, in modules it adds, and in its tests.
+The evaluation budgets are in `judge/budgets.json`.
 
 ### Time limits
 
@@ -228,7 +230,16 @@ allow can still trip `eval`.
 ## Scoring
 
 Each case is run with an evaluation budget of 100,000,000,000 cpu and
-165,000,000 mem (10 times the mainnet per-transaction limit). The fee of one
+165,000,000 mem (10 times the mainnet per-transaction limit). A challenge
+whose programs need more sets `eval_cap_factor` in `judge/budgets.json`, not
+the kit's code. `twin_budget` there is what the guarded twin run of a program
+that slices (`node-rejects`, item 1 above) may spend, and must be at least 64
+times the evaluation budget in both units: the guards cost a program at most
+about 28 times its own steps, and the judge refuses to start with less (at a
+factor of 100, `{"cpu": 1000000000000000, "mem": 1400000000000000}` does).
+After a change, measure the time limits again ("Time limits" above) and
+correct the figures quoted here and in `SUBMITTING.md`, `PROMPT.md` and
+`THREAT_MODEL.md`. The fee of one
 run is what a transaction that holds the program as a reference script pays
 to run it once:
 
