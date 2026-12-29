@@ -18,6 +18,7 @@
 //! - **Tokens.** No `foreign` declarations. Identifiers containing `unsafe`
 //!   (any case), `runRW#` and friends are counted per identifier and may not
 //!   exceed the baseline's counts.
+//! - **Text.** A changed file may only hold text this policy supports.
 //! - **Files.** Only `src/` may differ from the baseline, and `src/` has the
 //!   same file set (the cabal file is frozen, so a new module couldn't build).
 
@@ -218,10 +219,17 @@ pub struct Lexed {
     /// Ended inside a string, comment or pragma, or a string GHC would
     /// reject: the split above can't be trusted, so the file is refused.
     pub malformed: bool,
+    /// The first text the policy does not accept in a changed file, if any.
+    pub unsure: Option<String>,
+    /// For each line after the first: 0, its comment depth, or `IN_PRAGMA`.
+    pub lines: Vec<usize>,
 }
 
+const IN_PRAGMA: usize = usize::MAX;
+
+/// Operator characters: ASCII, and the two that cardano-ledger defines.
 fn is_symbol(c: char) -> bool {
-    "!#$%&*+./<=>?@\\^|-~:".contains(c)
+    "!#$%&*+./<=>?@\\^|-~:×⭒".contains(c)
 }
 
 fn is_ident(c: char) -> bool {
@@ -237,6 +245,12 @@ pub fn lex(src: &str) -> Lexed {
     let b: Vec<char> = src.chars().collect();
     let mut out = Lexed::default();
     let blank = |c: char| if c == '\n' { '\n' } else { ' ' };
+    let unsure = |out: &mut Lexed, at: usize, why: &str| {
+        if out.unsure.is_none() {
+            let line = 1 + b[..at].iter().filter(|&&c| c == '\n').count();
+            out.unsure = Some(format!("line {line}: {why}"));
+        }
+    };
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
@@ -250,12 +264,17 @@ pub fn lex(src: &str) -> Lexed {
             }
             if j + 2 >= b.len() {
                 out.malformed = true;
+                j = b.len();
             }
-            let end = j.min(b.len());
-            out.pragmas
-                .push(norm(&b[start..end].iter().collect::<String>()));
+            let end = j;
+            let body: String = b[start.min(end)..end].iter().collect();
+            if let Some(why) = pragma_unsure(&body) {
+                unsure(&mut out, i, why);
+            }
+            out.pragmas.push(norm(&body));
             let stop = (j + 3).min(b.len());
             out.code.extend(b[i..stop].iter().map(|&c| blank(c)));
+            mark_lines(&mut out, &b[i..stop], IN_PRAGMA);
             i = stop;
             continue;
         }
@@ -276,6 +295,9 @@ pub fn lex(src: &str) -> Lexed {
                     }
                 } else {
                     out.code.push(blank(b[i]));
+                    if b[i] == '\n' {
+                        out.lines.push(depth);
+                    }
                     i += 1;
                 }
             }
@@ -284,22 +306,33 @@ pub fn lex(src: &str) -> Lexed {
             }
             continue;
         }
-        // -- line comment: 2+ dashes not part of a longer operator
-        if c == '-' && at(1) == Some('-') && !(i > 0 && is_symbol(b[i - 1])) {
-            let mut j = i;
-            while j < b.len() && b[j] == '-' {
-                j += 1;
-            }
-            if j >= b.len() || !is_symbol(b[j]) {
+        // Operator, or -- line comment
+        if is_symbol(c) {
+            let end = run(&b, i, is_symbol);
+            let op: String = b[i..end].iter().collect();
+            if op.len() > 1 && op.chars().all(|c| c == '-') {
+                if b.get(end).is_some_and(|c| !c.is_ascii()) {
+                    unsure(&mut out, i, "non-ASCII character right after --");
+                }
                 while i < b.len() && b[i] != '\n' {
                     out.code.push(' ');
                     i += 1;
                 }
                 continue;
             }
+            if op.contains("--") {
+                unsure(&mut out, i, "-- next to another symbol character");
+            }
+            if op.ends_with('#') && b.get(end) == Some(&'\'') {
+                unsure(&mut out, i, "' right after #");
+            }
+            out.code.push_str(&op);
+            i = end;
+            continue;
         }
         // "string" (escapes and gaps)
         if c == '"' {
+            let start = i;
             out.code.push(' ');
             i += 1;
             while i < b.len() && b[i] != '"' {
@@ -348,14 +381,44 @@ pub fn lex(src: &str) -> Lexed {
             } else {
                 out.malformed = true;
             }
+            mark_lines(&mut out, &b[start..i], 0);
             continue;
         }
-        // 'c' char literal (not a prime, not a promoted 'Constructor)
-        if c == '\'' && !(i > 0 && is_ident(b[i - 1])) {
-            let end = if at(1) == Some('\\') {
+        // Identifier or number
+        if is_ident(c) && c != '\'' {
+            let end = if c.is_ascii_digit() {
+                run(&b, i, |c| is_ident(c) && c != '\'')
+            } else {
+                run(&b, i, is_ident)
+            };
+            if let Some(k) = (i..end).find(|&k| !b[k].is_ascii()) {
+                unsure(&mut out, k, &non_ascii(b[k]));
+            }
+            if c.is_ascii_digit() && b.get(end) == Some(&'\'') {
+                unsure(&mut out, i, "' right after a number");
+            }
+            out.code.extend(&b[i..end]);
+            i = end;
+            continue;
+        }
+        // 'c' char literal
+        if c == '\'' {
+            if at(1) == Some('\'') {
+                out.code.push_str("''");
+                i += 2;
+                continue;
+            }
+            let end = if at(1) == Some('\n') && at(2) == Some('\'') {
+                out.malformed = true;
+                None
+            } else if at(1) == Some('\\') {
                 // The escaped char (at i+2, maybe ' or \, or ^X) is never the end.
                 let from = if at(2) == Some('^') { i + 4 } else { i + 3 };
-                (from..b.len().min(i + 12)).find(|&k| b[k] == '\'')
+                let end = (from..b.len().min(i + 12)).find(|&k| b[k] == '\'');
+                if end.is_none() {
+                    unsure(&mut out, i, "character literal not understood");
+                }
+                end
             } else if at(2) == Some('\'') {
                 Some(i + 2)
             } else {
@@ -363,14 +426,220 @@ pub fn lex(src: &str) -> Lexed {
             };
             if let Some(e) = end {
                 out.code.extend(b[i..=e].iter().map(|&c| blank(c)));
+                mark_lines(&mut out, &b[i..=e], 0);
                 i = e + 1;
                 continue;
             }
+        }
+        if !c.is_ascii() {
+            unsure(&mut out, i, &non_ascii(c));
+        }
+        if c == '\n' {
+            out.lines.push(0);
         }
         out.code.push(c);
         i += 1;
     }
     out
+}
+
+/// Records in `lines` the lines that start in `text`.
+fn mark_lines(out: &mut Lexed, text: &[char], start: usize) {
+    let n = text.iter().filter(|&&c| c == '\n').count();
+    out.lines.extend(std::iter::repeat_n(start, n));
+}
+
+fn non_ascii(c: char) -> String {
+    format!("non-ASCII character {c:?} in code")
+}
+
+/// End of the run of characters from `i` on that satisfy `f`.
+fn run(b: &[char], i: usize, f: impl Fn(char) -> bool) -> usize {
+    (i..b.len()).find(|&k| !f(b[k])).unwrap_or(b.len())
+}
+
+/// Text in a pragma body that the policy does not accept.
+fn pragma_unsure(body: &str) -> Option<&'static str> {
+    if !body.is_ascii() {
+        return Some("non-ASCII character in a pragma");
+    }
+    let options = pragma_parts(body.trim_start()).0.starts_with("OPTIONS");
+    if body.contains("{-") || body.contains("-}") || (body.contains("--") && !options) {
+        return Some("{-, -} or -- in a pragma");
+    }
+    if !body.ends_with(|c: char| c.is_ascii_whitespace()) {
+        return Some("no space before #-}");
+    }
+    let l = lex(body);
+    if l.malformed || l.unsure.is_some() {
+        return Some("string or literal in a pragma not understood");
+    }
+    None
+}
+
+/// Text in a file with CPP that the policy does not accept.
+fn cpp_unsure(raw: &str, l: &Lexed) -> Option<String> {
+    let on = |p: &String| {
+        let (name, args) = pragma_parts(p);
+        (name == "LANGUAGE" || name.starts_with("OPTIONS"))
+            && args.to_ascii_lowercase().contains("cpp")
+    };
+    if !l.pragmas.iter().any(on) {
+        return None;
+    }
+    for (n, (ln, code)) in raw.split('\n').zip(l.code.split('\n')).enumerate() {
+        let why = if ln.trim_end().ends_with('\\') {
+            "backslash at the end of a line in a CPP file"
+        } else if ln.contains("/*") {
+            "/* in a CPP file"
+        } else if ln.trim_start().starts_with("%:") {
+            "%: at the start of a line in a CPP file"
+        } else if let Some(d) = cpp_lines(ln).first() {
+            let name = d[1..].trim_start();
+            let name = name.split(|c: char| !c.is_ascii_alphabetic()).next();
+            let alone = lex(ln);
+            if !code.trim_start().starts_with('#') {
+                "CPP directive inside a comment, string or pragma"
+            } else if alone.malformed || alone.unsure.is_some() {
+                "CPP directive with an open comment, string or pragma"
+            } else if ![
+                "if", "ifdef", "ifndef", "elif", "else", "endif", "error", "warning",
+            ]
+            .contains(&name.unwrap_or(""))
+            {
+                "CPP directive other than a conditional"
+            } else {
+                continue;
+            }
+        } else if ln
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(is_macro)
+        {
+            "CPP macro outside a directive"
+        } else {
+            let start = if n == 0 { 0 } else { l.lines[n - 1] };
+            match name_unsure(ln, start) {
+                Some(why) => return Some(format!("line {}: {why}", n + 1)),
+                None => continue,
+            }
+        };
+        return Some(format!("line {}: {why}", n + 1));
+    }
+    None
+}
+
+/// Text in one line of a file with CPP that the policy does not accept. `start` is
+/// the line's entry in `Lexed::lines`.
+fn name_unsure(line: &str, start: usize) -> Option<String> {
+    if line.len() > 300 {
+        return Some("over 300 bytes long in a CPP file".into());
+    }
+    let prefix = match start {
+        0 => String::new(),
+        IN_PRAGMA => "{-# ".into(),
+        depth => "{-".repeat(depth.min(line.len() + 1)),
+    };
+    let read = |line: &str, cuts: &[usize], skip: &[usize]| {
+        let l = lex(&format!("{prefix}{line}\n"));
+        let mut code: Vec<char> = l.code.replace('\'', " ").chars().collect();
+        for (at, n) in cuts.iter().zip(skip).rev() {
+            code.drain(prefix.len() + at..prefix.len() + at + n);
+        }
+        let end = l.lines.last().copied();
+        (code, end, l.pragmas.len(), l.malformed, l.unsure.is_some())
+    };
+    let differs = |names: &[(usize, usize)], value: &str| {
+        let (mut new, mut done) = (String::new(), 0);
+        let (mut old_cuts, mut new_cuts) = (Vec::new(), Vec::new());
+        for &(from, to) in names {
+            new.push_str(&line[done..from]);
+            old_cuts.push(line[..from].chars().count());
+            new_cuts.push(new.chars().count());
+            new.push_str(value);
+            done = to;
+        }
+        new.push_str(&line[done..]);
+        let sizes: Vec<usize> = names.iter().map(|(from, to)| to - from).collect();
+        let was = read(line, &old_cuts, &sizes);
+        let now = read(&new, &new_cuts, &vec![value.len(); names.len()]);
+        let hash_first = new.strip_prefix(' ').unwrap_or(&new).starts_with('#')
+            && line[..names[0].0].trim().is_empty();
+        was != now || (hash_first && was.1 != Some(start))
+    };
+    let names = cpp_names(line);
+    for (k, &(from, to)) in names.iter().enumerate() {
+        let word = line[from..].find(char::is_whitespace);
+        let word = word.map_or(line.len(), |n| from + n);
+        let chain = names[k..].iter().take_while(|n| n.0 < word).count();
+        if differs(&names[k..=k], ")")
+            || differs(&names[k..=k], "\"s\"")
+            || differs(&names[k..=k], "")
+            || (chain > 1 && differs(&names[k..k + chain], ""))
+        {
+            let name = &line[from..to];
+            return Some(format!("reads differently if {name:?} is a CPP macro"));
+        }
+    }
+    None
+}
+
+/// The names in a line of a file with CPP, as byte ranges.
+fn cpp_names(line: &str) -> Vec<(usize, usize)> {
+    let b = line.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut out = Vec::new();
+    let mut quote = None;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let from = i;
+        i += 1;
+        if c == b'\\' {
+            if b.get(i).is_some_and(|c| b"\\'\"".contains(c)) {
+                i += 1;
+            }
+        } else if c == b'\'' || c == b'"' {
+            if quote.is_none() {
+                quote = Some(c);
+            } else if quote == Some(c) {
+                quote = None;
+            }
+        } else if word(c) && !c.is_ascii_digit() {
+            while i < b.len() && word(b[i]) {
+                i += 1;
+            }
+            if quote.is_none() && i - from > 1 {
+                out.push((from, i));
+            }
+        }
+    }
+    out
+}
+
+/// Names reserved for the preprocessor and the build.
+fn is_macro(w: &str) -> bool {
+    let w = w.trim_start_matches(|c: char| c.is_ascii_digit());
+    let starts = [
+        "_Pragma",
+        "_STDC_",
+        "__has_",
+        "__is_",
+        "VERSION_",
+        "MIN_VERSION_",
+        "TOOL_VERSION_",
+        "MIN_TOOL_VERSION_",
+        "CURRENT_PACKAGE_",
+        "CURRENT_COMPONENT_",
+    ];
+    let ends = ["_HOST_OS", "_HOST_ARCH", "_BUILD_OS", "_BUILD_ARCH"];
+    let capitals = |r: &str| {
+        r.contains(|c: char| c.is_ascii_uppercase())
+            && !r.contains(|c: char| c.is_ascii_lowercase())
+    };
+    w == "PROFILING"
+        || starts.iter().any(|s| w.starts_with(s))
+        || ends.iter().any(|s| w.ends_with(s))
+        || w.strip_prefix("__").is_some_and(capitals)
 }
 
 /// Pragma name (upper-cased) and its argument text.
@@ -416,14 +685,13 @@ fn imports(l: &Lexed) -> Vec<(String, String)> {
     // reserved word, so outside comments and strings it always starts an
     // import (or a `foreign import`, refused separately). A declaration runs
     // to `;`, `}`, or a line indented no deeper than the keyword (layout).
-    // Tabs count as one column here and as more for GHC, so this never takes
-    // in text GHC leaves out. It can stop early, which only makes the
-    // declaration fail to match.
+    // The scan goes on from the keyword.
+    const KEYWORD: [char; 6] = ['i', 'm', 'p', 'o', 'r', 't'];
     let b: Vec<char> = l.code.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i + 6 <= b.len() {
-        let is_kw = b[i..i + 6].iter().collect::<String>() == "import"
+        let is_kw = b[i..i + 6] == KEYWORD
             && (i == 0 || !(is_ident(b[i - 1]) || b[i - 1] == '.'))
             && b.get(i + 6).is_none_or(|&c| !is_ident(c));
         if !is_kw {
@@ -460,7 +728,7 @@ fn imports(l: &Lexed) -> Vec<(String, String)> {
             .unwrap_or("")
             .to_string();
         out.push((module, decl));
-        i = j.max(i + 6);
+        i += 6;
     }
     out
 }
@@ -483,9 +751,15 @@ fn counted(code: &str) -> BTreeMap<String, usize> {
             }
             let w: String = b[s..i].iter().collect();
             // Qualified names count by their last segment.
-            let last = w.rsplit('.').next().unwrap_or(&w).to_string();
-            if last.to_lowercase().contains("unsafe") || COUNTED.contains(&last.as_str()) {
-                *m.entry(last).or_insert(0) += 1;
+            let segs: Vec<&str> = w.split('.').collect();
+            for (k, seg) in segs.iter().enumerate() {
+                if k + 1 < segs.len() && seg.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    continue;
+                }
+                if seg.to_lowercase().contains("unsafe") || COUNTED.iter().any(|c| seg.contains(c))
+                {
+                    *m.entry(seg.to_string()).or_insert(0) += 1;
+                }
             }
         } else {
             i += 1;
@@ -518,6 +792,14 @@ pub fn check_file(
     let mut errs = Vec::new();
     if lc.malformed {
         errs.push("unterminated or malformed string, comment or pragma".into());
+    }
+    // Text the policy does not accept, in changed files only.
+    if cand != base {
+        errs.extend(lc.unsure.clone());
+        errs.extend(cpp_unsure(cand, &lc));
+        if cand.contains(|c: char| c.is_ascii_control() && !"\n\r\t\x0b\x0c".contains(c)) {
+            errs.push("control character".into());
+        }
     }
     // cpp and GHC may see line breaks Rust's lines() doesn't: refuse them.
     if cand.contains(['\x0b', '\x0c']) || cand.replace("\r\n", "").contains('\r') {
@@ -962,6 +1244,23 @@ f !x = unsafeDeserialize x -- unsafe in a comment
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges/ledger-cbor/baseline");
         if dir.is_dir() {
             assert_eq!(check(&dir, &dir, &ledger_srcs()), Ok(()));
+        }
+    }
+
+    /// The record and every file of the baseline pass.
+    #[test]
+    fn real_record_is_clean_and_every_baseline_file_editable() {
+        let ch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges/ledger-cbor");
+        if !ch.is_dir() {
+            return;
+        }
+        let base = ch.join("baseline");
+        assert_eq!(check(&base, &ch.join("candidate"), &ledger_srcs()), Ok(()));
+        for (rel, p) in walk(&base).unwrap() {
+            let src = std::fs::read_to_string(&p).unwrap();
+            let l = lex(&src);
+            assert_eq!(l.unsure, None, "{}", rel.display());
+            assert_eq!(cpp_unsure(&src, &l), None, "{}", rel.display());
         }
     }
 
