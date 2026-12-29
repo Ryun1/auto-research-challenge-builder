@@ -24,7 +24,8 @@ pub struct Spec {
     pub perf: Option<Perf>,
     /// Rust kit only.
     pub rust: Option<RustOpts>,
-    /// Haskell source policy (no kit): checked by `cb gate` and preflight.
+    /// Haskell source policy (no kit): checked by `cb gate` and preflight, in patch mode on
+    /// every patch (`patch::materialise`).
     pub haskell: Option<HaskellOpts>,
     /// Build in CI with a read-only filesystem except these (see preflight::Mode::Build).
     pub build_sandbox: Option<BuildSandbox>,
@@ -332,18 +333,17 @@ impl Spec {
                 if s.max_tree_bytes == 0 {
                     return Err("submissions.max_tree_bytes must be > 0".into());
                 }
-                // Fail closed until the patch gate enforces these source policies.
+                // Fail closed until the patch gate enforces the Rust source policy.
+                // ([haskell] is allowed: `patch::materialise` runs its policy.)
                 let policy = if c.kit.as_deref() == Some("rust") {
-                    Some(("kit = \"rust\"", "Rust"))
+                    Some("kit = \"rust\"")
                 } else if self.rust.is_some() {
-                    Some(("[rust]", "Rust"))
-                } else if self.haskell.is_some() {
-                    Some(("[haskell]", "Haskell"))
+                    Some("[rust]")
                 } else {
                     None
                 };
-                if let Some((what, lang)) = policy {
-                    return Err(no_policy_in_patch_mode(what, lang));
+                if let Some(what) = policy {
+                    return Err(no_rust_policy_in_patch_mode(what));
                 }
             }
         }
@@ -394,9 +394,9 @@ impl Spec {
     }
 }
 
-/// Why `[submissions]` refuses `what` (a source-policy section or kit for `lang`).
-pub(crate) fn no_policy_in_patch_mode(what: &str, lang: &str) -> String {
-    format!("[submissions] cannot be combined with {what}: the patch gate does not enforce the {lang} source policy on patches yet")
+/// Why `[submissions]` refuses `what` (the Rust source-policy section or kit).
+pub(crate) fn no_rust_policy_in_patch_mode(what: &str) -> String {
+    format!("[submissions] cannot be combined with {what}: the patch gate does not enforce the Rust source policy on patches yet")
 }
 
 /// Reads only `[challenge].type` (default `"simple"`).
@@ -1068,25 +1068,25 @@ min_improvement_bips = 100
         }
     }
 
-    /// The patch gate runs no source policy, so patch mode refuses the sections that need one.
+    /// The patch gate runs no Rust source policy, so patch mode refuses what needs one. It does
+    /// run the Haskell policy.
     #[test]
     fn patch_mode_refuses_source_policy_kits() {
         assert!(Spec::parse(PATCH_SPEC).is_ok());
         let with = |extra: &str| PATCH_SPEC.replace("[commands]", &format!("{extra}\n[commands]"));
+        assert!(Spec::parse(&with("[haskell]\nsrc = [\"src\"]")).is_ok());
         let cases = [
-            (with("[rust]\nallow = []"), "[rust]", "Rust"),
-            (with("[haskell]\nsrc = [\"src\"]"), "[haskell]", "Haskell"),
+            (with("[rust]\nallow = []"), "[rust]"),
             (
                 PATCH_SPEC.replace("runner = ", "kit = \"rust\"\nrunner = "),
                 "kit = \"rust\"",
-                "Rust",
             ),
         ];
-        for (text, what, lang) in cases {
+        for (text, what) in cases {
             let e = Spec::parse(&text).unwrap_err();
             assert!(
                 e.contains(&format!("[submissions] cannot be combined with {what}"))
-                    && e.contains(&format!("{lang} source policy")),
+                    && e.contains("Rust source policy"),
                 "{what}: {e}"
             );
         }

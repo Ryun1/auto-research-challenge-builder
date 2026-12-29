@@ -91,7 +91,7 @@ pub(crate) fn gate_rules(c: &Value) -> Vec<String> {
     let slug = str_of(&c["slug"]);
     let bytes = |k: &str| c[k].as_u64().map_or("the cap".to_string(), num::bytes_text);
     if c["submission_mode"] == "patch" {
-        vec![
+        let mut rules = vec![
             format!("The pull request adds exactly one file, `challenges/{slug}/submissions/<id>.patch`, and changes nothing else."),
             "The challenge is open.".into(),
             "The id is well-formed and starts with the pull request author's login and a hyphen.".into(),
@@ -100,7 +100,15 @@ pub(crate) fn gate_rules(c: &Value) -> Vec<String> {
             format!("The header names this challenge, every path is editable, the diff applies to the baseline, and the patched tree is at most {} and differs from the baseline.", bytes("max_bytes")),
             "Builds-on is `baseline` or a landed patch.".into(),
             "The patched tree differs from every landed patch's tree, so a copy cannot land as a new entry.".into(),
-        ]
+        ];
+        if c["haskell_policy"] == true {
+            // After the rule on the patched tree, as in the document.
+            rules.insert(
+                6,
+                "The patched tree passes the Haskell source policy.".into(),
+            );
+        }
+        rules
     } else {
         vec![
             format!("Every changed path is under one challenge, `challenges/{slug}/`."),
@@ -182,6 +190,17 @@ mod tests {
         assert!(g[0].contains("`challenges/z/submissions/<id>.patch`"));
         assert!(g.iter().any(|r| r.contains("at most 32 bytes")), "{g:?}");
         assert!(g.iter().any(|r| r.contains("at most 64 bytes")), "{g:?}");
+        // The source policy is a rule of the challenges that have one, and only theirs.
+        assert!(!g.iter().any(|r| r.contains("source policy")), "{g:?}");
+        let mut haskell = c.clone();
+        haskell["haskell_policy"] = json!(true);
+        let mut h = gate_rules(&haskell);
+        assert!(h[5].starts_with("The header names"), "{h:?}");
+        assert_eq!(
+            h.remove(6),
+            "The patched tree passes the Haskell source policy."
+        );
+        assert_eq!(h, g);
         let f = words(&facts(&c));
         assert!(f.contains(&format!("Pairing: {PAIRING_FIXED}")), "{f:?}");
         assert!(!f.iter().any(|x| x == "Pairing: p"));

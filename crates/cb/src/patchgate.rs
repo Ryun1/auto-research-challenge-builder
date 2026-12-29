@@ -625,31 +625,35 @@ min_improvement_bips = 0
         assert!(!out.exists());
     }
 
-    /// A source-policy section makes the patch-mode spec invalid: the gate refuses
-    /// at the spec and reaches neither the patch nor the in-place checks.
     #[test]
-    fn a_patch_mode_challenge_with_a_source_policy_is_refused() {
+    fn gate_refuses_a_patch_that_breaks_the_haskell_policy() {
         let dir = patch_repo();
-        let toml = dir.join("challenges/toy/challenge.toml");
-        let text = std::fs::read_to_string(&toml).unwrap();
-        std::fs::write(
-            &toml,
-            text.replace("[commands]", "[haskell]\nsrc = [\"src\"]\n[commands]"),
-        )
-        .unwrap();
-        sh(&dir, "git commit -qam haskell");
-        let h = pr(&dir, &[("challenges/toy/submissions/bob-lower.patch", P40)]);
+        let ch = dir.join("challenges/toy");
+        let toml = ch.join("challenge.toml");
+        let text = std::fs::read_to_string(&toml)
+            .unwrap()
+            .replace(
+                "editable = [\"answer\"]",
+                "editable = [\"answer\", \"src/\"]",
+            )
+            .replace("max_tree_bytes = 64", "max_tree_bytes = 4096")
+            .replace("[commands]", "[haskell]\nsrc = [\"src\"]\n[commands]");
+        std::fs::write(&toml, text).unwrap();
+        std::fs::create_dir_all(ch.join("baseline/src")).unwrap();
+        std::fs::write(ch.join("baseline/src/M.hs"), "module M where\nx = 1\n").unwrap();
+        sh(&dir, "git add -A && git commit -qm haskell");
+        let patch = "Challenge: toy\nSummary: s\n\ndiff --git a/src/M.hs b/src/M.hs\n--- a/src/M.hs\n+++ b/src/M.hs\n@@ -1,2 +1,3 @@\n module M where\n+import System.IO.Unsafe\n x = 1\n";
+        let h = pr(&dir, &[("challenges/toy/submissions/bob-io.patch", patch)]);
         let out = paths::scratch("pg");
         let g = pipeline::gate_as(&dir, "challenges", "main", &h, &out, Some("Bob"));
         assert!(
             g.errors
                 .iter()
-                .any(|e| e.contains("[submissions] cannot be combined with [haskell]")),
+                .any(|e| e.starts_with("haskell policy: src/M.hs: ")),
             "{:?}",
             g.errors
         );
-        assert_eq!(g.mode, None);
-        assert!(!out.exists());
+        assert!(!out.join("challenges/toy/candidate").exists());
     }
 
     /// A file name that would start a GitHub workflow command on its own log line.

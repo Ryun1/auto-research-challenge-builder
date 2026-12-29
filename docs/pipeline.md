@@ -89,10 +89,17 @@ max_patch_bytes = 262144
 max_tree_bytes = 8388608
 ```
 
-Patch mode cannot be combined with `[rust]`, `[haskell]` or `kit = "rust"`:
-the patch gate does not run the Rust or Haskell source policy on the patched
-tree, so such a challenge would build stranger-supplied code with no policy.
-`Spec` validation refuses the combination. `cb new <slug> --family resource --kit uplc` scaffolds one (see `kits/uplc/README.md`).
+With `[haskell]`, every patch is held to the Haskell source policy: the patched
+tree is checked against the baseline wherever a patch becomes a tree (the gate,
+landing, preflight's broken patches, `cb patch`, `cb submit`, `cb score`,
+`cb work --from` and `cb export`), and a refused patch produces no tree.
+`[haskell] src` is relative to `baseline/`. [Haskell source
+policy](#haskell-source-policy) says what a patch and the baseline may contain.
+
+Patch mode cannot be combined with `[rust]` or `kit = "rust"`: the patch gate
+does not run the Rust source policy on the patched tree, so such a challenge
+would build stranger-supplied code with no policy. `Spec` validation refuses the
+combination. `cb new <slug> --family resource --kit uplc` scaffolds one (see `kits/uplc/README.md`).
 
 ### The file
 
@@ -246,7 +253,8 @@ patch mode it passes `base..head` only if:
    checked before its contents are read.
 6. The header is well-formed and names this challenge, every path is inside
    `editable`, the diff applies to `baseline/`, the patched tree is at most
-   `max_tree_bytes`, and it differs from the baseline.
+   `max_tree_bytes`, and it differs from the baseline. With `[haskell]`, the
+   patched tree also passes the Haskell source policy.
 7. `Builds-on` is `baseline` or a landed patch.
 8. The patched tree differs from every landed patch's tree (compared by tree
    hash), so a copy of someone else's patch cannot land as a new entry, even
