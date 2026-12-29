@@ -6,12 +6,16 @@
 //! placeholder and ignores extra entries, so the loader refuses any list that
 //! is not exactly the pinned one: wrong length, or any edited value (the
 //! canonical sha256 differs).
+//!
+//! Beside mainnet's values stand the two budgets a challenge sets for itself
+//! in `budgets.json` (`eval_cap_factor`, `twin_budget`; see [`Budgets`]).
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 /// Execution units: cpu steps and memory units.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExUnits {
     pub cpu: i64,
     pub mem: i64,
@@ -37,12 +41,30 @@ pub struct Costs {
     /// Mainnet's `minFeeRefScriptCostPerByte`: lovelace per byte of
     /// reference script, paid by every transaction that runs the script.
     pub min_fee_ref_script_cost_per_byte: u64,
+    /// The challenge's own budgets.
+    pub budgets: Budgets,
+}
+
+/// The budgets a challenge sets in `budgets.json`: the only numbers of the
+/// evaluation that are not mainnet's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budgets {
+    /// The evaluation budget of one case is this many times mainnet's
+    /// per-transaction limit.
+    pub eval_cap_factor: i64,
+    /// The budget of the guarded twin run (`crate::eval`), which must never
+    /// be what stops a twin: `parse` refuses one below twice
+    /// [`GUARD_OVERHEAD`] times the evaluation budget.
+    pub twin_budget: ExUnits,
 }
 
 /// The number of PlutusV3 parameters at protocol 11.
 pub const PLUTUS_V3_PARAMS: usize = 350;
-/// The evaluation budget is this many times the per-transaction limit.
-pub const EVAL_CAP_FACTOR: i64 = 10;
+/// A bound on what a guarded twin run costs, as a multiple of the unguarded
+/// run, in cpu and in mem (about 28 measured; held by the test
+/// `the_guards_worst_overhead_is_within_its_bound` in `crate::eval`).
+pub const GUARD_OVERHEAD: i64 = 32;
 /// The protocol major version the judge evaluates at.
 const PROTOCOL_MAJOR: u16 = 11;
 /// Fees are counted in units of 1e-7 lovelace.
@@ -61,6 +83,7 @@ const _: () = assert!(ref_script_bytes(PROGRAM_CAP_BYTES) <= REF_SCRIPT_TIER_BYT
 
 const PINNED_LIST: &str = include_str!("../../cost-model/plutusv3-costs.json");
 const PINNED_META: &str = include_str!("../../cost-model/mainnet.json");
+const BUDGETS: &str = include_str!("../../budgets.json");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,16 +111,20 @@ struct Source {
     epoch: u64,
 }
 
-/// The pinned files, compiled in with include_str!.
+/// The pinned files and the challenge's budgets, compiled in with include_str!.
 pub fn mainnet() -> Result<Costs, String> {
-    parse(PINNED_LIST, PINNED_META)
+    parse(PINNED_LIST, PINNED_META, BUDGETS)
 }
 
 /// Testable form of `mainnet`: refuses a list whose length is not
-/// `plutus_v3_params`, or whose canonical sha256 differs, or protocol_major != 11.
-pub fn parse(list_json: &str, meta_json: &str) -> Result<Costs, String> {
+/// `plutus_v3_params`, or whose canonical sha256 differs, or protocol_major
+/// != 11, and budgets that are not positive or whose twin budget could stop a
+/// twin run.
+pub fn parse(list_json: &str, meta_json: &str, budgets_json: &str) -> Result<Costs, String> {
     let meta: Meta =
         serde_json::from_str(meta_json).map_err(|e| format!("cost model metadata: {e}"))?;
+    let budgets: Budgets =
+        serde_json::from_str(budgets_json).map_err(|e| format!("budgets.json: {e}"))?;
     let list: Vec<i64> = serde_json::from_str(list_json)
         .map_err(|e| format!("PlutusV3 cost model is not a list of integers: {e}"))?;
 
@@ -141,10 +168,30 @@ pub fn parse(list_json: &str, meta_json: &str) -> Result<Costs, String> {
     if meta.max_tx_cpu <= 0 || meta.max_tx_mem <= 0 {
         return Err("max_tx_cpu and max_tx_mem must be positive".into());
     }
-    if meta.max_tx_cpu.checked_mul(EVAL_CAP_FACTOR).is_none()
-        || meta.max_tx_mem.checked_mul(EVAL_CAP_FACTOR).is_none()
-    {
-        return Err("max_tx_cpu or max_tx_mem is too large for the evaluation cap".into());
+    if budgets.eval_cap_factor <= 0 {
+        return Err("budgets.json: eval_cap_factor must be positive".into());
+    }
+    for (name, max_tx, twin) in [
+        ("cpu", meta.max_tx_cpu, budgets.twin_budget.cpu),
+        ("mem", meta.max_tx_mem, budgets.twin_budget.mem),
+    ] {
+        let Some(cap) = max_tx.checked_mul(budgets.eval_cap_factor) else {
+            return Err(format!(
+                "max_tx_{name} is too large for the evaluation cap ({} times it)",
+                budgets.eval_cap_factor
+            ));
+        };
+        // Twice the bound, for the twin's fixed overhead and margin.
+        if cap
+            .checked_mul(2 * GUARD_OVERHEAD)
+            .is_none_or(|least| twin < least)
+        {
+            return Err(format!(
+                "budgets.json: twin_budget.{name} {twin} is below {} times the evaluation cap ({cap} {name}): \
+                 the guarded twin run could end on it",
+                2 * GUARD_OVERHEAD
+            ));
+        }
     }
 
     if ref_script_bytes(meta.max_script_bytes) > REF_SCRIPT_TIER_BYTES {
@@ -166,6 +213,7 @@ pub fn parse(list_json: &str, meta_json: &str) -> Result<Costs, String> {
         max_tx_size: meta.max_tx_size,
         max_script_bytes: meta.max_script_bytes,
         min_fee_ref_script_cost_per_byte: meta.min_fee_ref_script_cost_per_byte,
+        budgets,
     })
 }
 
@@ -213,11 +261,11 @@ fn per_unit_e7((num, den): (u64, u64)) -> Option<u64> {
 }
 
 impl Costs {
-    /// The evaluation budget: `max_tx` × `EVAL_CAP_FACTOR`.
+    /// The evaluation budget: `max_tx` × `budgets.eval_cap_factor`.
     pub fn eval_cap(&self) -> ExUnits {
         ExUnits {
-            cpu: self.max_tx.cpu.saturating_mul(EVAL_CAP_FACTOR),
-            mem: self.max_tx.mem.saturating_mul(EVAL_CAP_FACTOR),
+            cpu: self.max_tx.cpu.saturating_mul(self.budgets.eval_cap_factor),
+            mem: self.max_tx.mem.saturating_mul(self.budgets.eval_cap_factor),
         }
     }
 
@@ -332,10 +380,10 @@ mod tests {
         assert_eq!((c.plutus_v3[0], *c.plutus_v3.last().unwrap()), (100788, 21));
         assert_eq!(c.protocol_major, 11);
         assert_eq!(
-            c.eval_cap(),
+            c.max_tx,
             ExUnits {
-                cpu: 100_000_000_000,
-                mem: 165_000_000
+                cpu: 10_000_000_000,
+                mem: 16_500_000
             }
         );
         assert_eq!(
@@ -347,6 +395,58 @@ mod tests {
         assert_eq!(c.max_tx_size, 16_384);
         assert_eq!(c.max_script_bytes, 16_384);
         assert_eq!(c.min_fee_ref_script_cost_per_byte, 15);
+    }
+
+    /// `budgets.json` as text, with these values.
+    fn budgets(factor: i64, cpu: i64, mem: i64) -> String {
+        format!(r#"{{"eval_cap_factor": {factor}, "twin_budget": {{"cpu": {cpu}, "mem": {mem}}}}}"#)
+    }
+
+    #[test] // A challenge sets its budgets in budgets.json, never in the kit
+    fn the_budgets_are_the_challenges_parameters() {
+        let with = |l: &str| parse(PINNED_LIST, PINNED_META, l);
+        for (factor, twin, cap) in [
+            (
+                10,
+                (10_000_000_000_000, 14_000_000_000_000),
+                (100_000_000_000, 165_000_000),
+            ),
+            (
+                100,
+                (1_000_000_000_000_000, 1_400_000_000_000_000),
+                (1_000_000_000_000, 1_650_000_000),
+            ),
+            // The least twin budget a factor of 1 may have.
+            (
+                1,
+                (640_000_000_000, 1_056_000_000),
+                (10_000_000_000, 16_500_000),
+            ),
+        ] {
+            let c = with(&budgets(factor, twin.0, twin.1)).unwrap();
+            assert_eq!((c.eval_cap().cpu, c.eval_cap().mem), cap);
+            let t = c.budgets.twin_budget;
+            assert_eq!((t.cpu, t.mem), twin);
+        }
+        let refused = |l: &str| with(l).unwrap_err();
+        // A raised cap needs a raised twin budget, in both units.
+        let e = refused(&budgets(100, 10_000_000_000_000, 14_000_000_000_000));
+        assert!(
+            e.contains("twin_budget.cpu 10000000000000 is below 64 times"),
+            "{e}"
+        );
+        assert!(refused(&budgets(1, 639_999_999_999, 1_056_000_000)).contains("twin_budget.cpu"));
+        assert!(refused(&budgets(1, 640_000_000_000, 1_055_999_999)).contains("twin_budget.mem"));
+        for factor in [0, -1] {
+            assert!(refused(&budgets(factor, i64::MAX, i64::MAX)).contains("must be positive"));
+        }
+        // Overflow in the cap, and in the least twin budget.
+        assert!(refused(&budgets(i64::MAX, i64::MAX, i64::MAX)).contains("too large"));
+        assert!(refused(&budgets(900_000_000, i64::MAX, i64::MAX)).contains("twin_budget.cpu"));
+        assert!(refused("{}").contains("eval_cap_factor"));
+        assert!(refused(r#"{"eval_cap_factor": 10}"#).contains("twin_budget"));
+        assert!(refused(&budgets(10, 1, 1).replace("}}", "}, \"extra\": 1}")).contains("extra"));
+        assert!(refused(&budgets(10, 1, 1).replace("10", "10.5")).contains("budgets.json"));
     }
 
     #[test]
@@ -404,6 +504,7 @@ mod tests {
             serde_json::from_str(include_str!("../../cost-model/plutusv3-costs.json")).unwrap();
         let meta = include_str!("../../cost-model/mainnet.json");
         let j = |l: &[i64]| serde_json::to_string(l).unwrap();
+        let parse = |list: &str, meta: &str| parse(list, meta, BUDGETS);
         assert!(parse(&j(&list[..349]), meta).unwrap_err().contains("349"));
         let mut long = list.clone();
         long.push(0);
@@ -425,6 +526,7 @@ mod tests {
     fn metadata_that_cannot_be_honoured_is_refused() {
         let list = include_str!("../../cost-model/plutusv3-costs.json");
         let meta = include_str!("../../cost-model/mainnet.json");
+        let parse = |list: &str, meta: &str| parse(list, meta, BUDGETS);
         let bad = |from: &str, to: &str| {
             assert!(meta.contains(from), "{from}");
             parse(list, &meta.replace(from, to)).unwrap_err()
@@ -490,9 +592,13 @@ mod tests {
     #[test]
     fn fees_at_the_caps_do_not_overflow() {
         let c = mainnet().unwrap();
-        // 165e6 · 577000 + 100e9 · 721
-        assert_eq!(c.fee_e7(c.eval_cap()), 167_305_000_000_000);
-        assert_eq!(c.fee_lovelace(c.eval_cap()), 16_730_500.0);
+        // 165e6 · 577000 + 100e9 · 721: ten transactions' worth.
+        let ten = ExUnits {
+            cpu: 100_000_000_000,
+            mem: 165_000_000,
+        };
+        assert_eq!(c.fee_e7(ten), 167_305_000_000_000);
+        assert_eq!(c.fee_lovelace(ten), 16_730_500.0);
         // 16.5e6 · 577000 + 10e9 · 721
         assert_eq!(c.fee_e7(c.max_tx), 16_730_500_000_000);
         let max = ExUnits {

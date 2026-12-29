@@ -135,9 +135,9 @@ while read -r row label expect extra; do
     unknown | agree | rust-stricter) ;;
     rust-laxer)
       # The judge would rank a program the node rejects: that needs a guard
-      # (kit/src/eval.rs GUARDS), never a recorded expectation.
+      # (kit/src/eval/guard.rs GUARDS), never a recorded expectation.
       printed=1
-      printf '{"ok": false, "detail": "%s"}\n' "divergence-probes.txt: $label expects rust-laxer: the judge returns a value where the node fails; add a guard (GUARDS in kit/src/eval.rs) instead of recording it"
+      printf '{"ok": false, "detail": "%s"}\n' "divergence-probes.txt: $label expects rust-laxer: the judge returns a value where the node fails; add a guard (GUARDS in kit/src/eval/guard.rs) instead of recording it"
       exit 1
       ;;
     *) fail "divergence-probes.txt: $label expects '${expect:-}', not unknown, agree or rust-stricter" ;;

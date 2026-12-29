@@ -2,8 +2,8 @@
 
 The judge evaluates with the `uplc` crate (1.1.24). Its flat decoder accepts
 programs that a Cardano node at protocol version 11 refuses, so a program the
-judge ranked might never run on mainnet. `kit/src/program.rs` adds the node's
-checks. This file lists each rule, the plutus source it comes from, the refusal
+judge ranked might never run on mainnet. `kit/src/program.rs` and its parts in
+`kit/src/program/` add the node's checks. This file lists each rule, the plutus source it comes from, the refusal
 code and the test that pins it.
 
 The source is plutus at tag `1.65.0.0` (cardano-node 11.1.0–11.1.2). Node
@@ -41,7 +41,7 @@ any decoding. Step 5, the "wire" reading, is a bounds-checked pass over the
 flat bytes, run before the crate's decoder. Step 6 is the crate's decode.
 Steps 7–8 follow it. Then `check_program` (step 9) walks the decoded term.
 
-| # | Rule | Node source (1.65.0.0) | Code | Test (`kit/src/program.rs`) |
+| # | Rule | Node source (1.65.0.0) | Code | Test (`kit/src/program/tests.rs`) |
 |---|---|---|---|---|
 | 1 | The file is hex: digits in either case, with spaces, tabs, CR and LF anywhere. A BOM, any other byte, an odd digit count and no digits are refused. Not a node rule. Layout must not change the bytes scored. | n/a | `bom`, `hex`, `empty` | `hex_layout_does_not_matter_but_foreign_bytes_do` |
 | 2 | Bare flat. A first byte of 0x40–0x5f is a CBOR bytestring header: the file must hold the flat itself (`uplc-judge import` unwraps it). | n/a | `cbor-wrapped` | `hex_layout_does_not_matter_but_foreign_bytes_do` |

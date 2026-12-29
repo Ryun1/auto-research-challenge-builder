@@ -10,9 +10,12 @@
 #       probe's line, the Haskell output, and a ::warning:: (unknown)
 #       or ::error:: (contradicted, uncheckable, or rust-laxer whatever the
 #       expectation: the judge returned a value where the node fails;
-#       run-ci.sh exits 1 on it, "unknown" included).
+#       run-ci.sh exits 1 on it, "unknown" included). When both evaluators
+#       fail the outcome is "agree" whatever they spent: the probe's line has
+#       both budgets.
 #   report.pl agreement <name>                      (a report on stdin)
-#       One line per case; the Haskell output of every case that did not agree.
+#       One line per case, with both budgets when both evaluators failed; the
+#       Haskell output of every case that did not agree.
 #
 # The report is what `uplc-judge differential --raw` printed. Every printed
 # line is printable ASCII (anything else becomes "?", as text::published
@@ -85,6 +88,7 @@ $case = $r->{cases}[0] if ref $r eq 'HASH' && ref $r->{cases} eq 'ARRAY';
 sub no_case {
     return 'the judge printed no JSON report: ' . published($text, 120) unless ref $r eq 'HASH';
     return 'judge error: ' . published($r->{error}, 100) if defined $r->{error};
+    return 'refused: ' . published("$r->{refusal}: " . ($r->{detail} // ''), 100) if defined $r->{refusal};
     unless ($r->{ran}) {
         my $d = published($r->{detail}, 100);
         return $d =~ /^not run/ ? $d : "not run: $d";
@@ -116,10 +120,26 @@ sub ours_kind {
     return undef;
 }
 
+# Whether both evaluators failed on this case.
+sub both_failed {
+    my ($c) = @_;
+    my $h = $c->{haskell};
+    return ref $h eq 'HASH' && !$h->{ok} && (ours_kind($c->{ours}) // '') eq 'error';
+}
+
+sub budget_text {
+    my ($b) = @_;
+    return evaluated($b)
+      ? 'cpu ' . published($b->{cpu}, 20) . ', mem ' . published($b->{mem}, 20)
+      : 'no budget lines';
+}
+
+# With $budget, an error is followed by what it spent.
 sub ours_text {
-    my ($o) = @_;
+    my ($o, $budget) = @_;
     return 'no result' unless ref $o eq 'HASH';
-    return 'error ' . published($o->{code}, 40) if defined $o->{code};
+    return 'error ' . published($o->{code}, 40) . ($budget ? ' (' . budget_text($o) . ')' : '')
+      if defined $o->{code};
     return 'value int ' . published($o->{int}, 60) if exists $o->{int};
     return 'value bool ' . ($o->{bool} ? 'true' : 'false') if exists $o->{bool};
     return 'value unit' if exists $o->{unit};
@@ -136,7 +156,7 @@ sub ours_text {
 
 sub haskell_text {
     my ($h) = @_;
-    my $budget = evaluated($h) ? "cpu $h->{cpu}, mem $h->{mem}" : 'no budget lines';
+    my $budget = budget_text($h);
     if ($h->{ok}) {
         my $t = defined $h->{result} ? 'value ' . published($h->{result}, 80) : 'succeeded';
         $t .= " ($budget)";
@@ -154,7 +174,7 @@ if ($mode eq 'divergence') {
     if (defined $why) {
         $haskell = $why;
     } else {
-        $rust = ours_text($case->{ours});
+        $rust = ours_text($case->{ours}, both_failed($case));
         $h = $case->{haskell};
         if (ref $h ne 'HASH') {
             my $infra = published($case->{why}, 100);
@@ -198,7 +218,7 @@ if ($mode eq 'divergence') {
     raw_lines($h->{raw}, $RAW_LINES, 1) if ref $h eq 'HASH' && defined $h->{raw};
     my $title = "Divergence row $row";
     if ($observed eq 'rust-laxer') {
-        print "::error title=${title}: rust-laxer::", command_text("$label: the judge returned a value where the node fails (add a guard to GUARDS in kit/src/eval.rs); expect $expect"), "\n";
+        print "::error title=${title}: rust-laxer::", command_text("$label: the judge returned a value where the node fails (add a guard to GUARDS in kit/src/eval/guard.rs); expect $expect"), "\n";
     }
     if ($verdict eq 'unknown' && $observed ne 'rust-laxer') {
         print "::warning title=${title}::", command_text("$label: observed $observed (rust $rust; haskell $haskell); expect unknown"), "\n";
@@ -229,12 +249,15 @@ if ($mode eq 'agreement') {
         my $tag = ref $h eq 'HASH' && unparsed($h) ? ' [UNPARSED]' : '';
         my $a = $c->{agree};
         if (defined $a && $a) {
-            print "  case $id: agree$tag\n";
+            my $spent = both_failed($c)
+              ? ' (both failed: ours ' . budget_text($c->{ours}) . '; haskell ' . budget_text($h) . ')'
+              : '';
+            print "  case $id: agree$tag$spent\n";
             next;
         }
         my $what = defined $a ? 'DISAGREE' : 'not compared';
         print '  ', published("case $id: $what$tag: " . ($c->{why} // ''), $LINE), "\n";
-        print '    ours: ', ours_text($c->{ours}), '; haskell: ',
+        print '    ours: ', ours_text($c->{ours}, both_failed($c)), '; haskell: ',
           (ref $h eq 'HASH' ? haskell_text($h) : 'none'), "\n";
         raw_lines($h->{raw}, $RAW_LINES, 1) if ref $h eq 'HASH' && defined $h->{raw};
     }

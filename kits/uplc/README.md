@@ -52,6 +52,7 @@ toy's six program names and case ids `a` to `e`.
 | `judge/wrapper/` | `wrapper.uplc` and `wrapper.flat.hex`: the spending validator `bench` runs the candidate inside, for `fidelity_wrapper_fee` (the toy's) | the maker: replace or delete |
 | `judge/harness/tests/toy.rs` | The toy's tests | the maker: replace |
 | `judge/harness/tests/time_limits.rs` | The time-limit measurements (ignored test) | never |
+| `judge/budgets.json` | The evaluation budget of one case, as a multiple of the per-transaction limit, and the guarded twin run's budget (see "Scoring") | the maker, if honest cases need more than 10 transactions' budget |
 | `judge/cost-model/` | `plutusv3-costs.json` and `mainnet.json` (the pinned mainnet cost model and prices), `SOURCE.md`, `NODE_LIMITS.md`, `check-koios.sh` | only to re-pin (below) |
 | `judge/differential/` | The Haskell differential: `uplc.pin`, `fetch-uplc.sh`, `run-ci.sh`, `report.pl`, `toy-cases.json`, `programs/`, `probes/`, `divergence/`, `divergence-probes.txt`, `sample/` | the maker: `toy-cases.json`, `programs/`, `sample/` and the toy's results in `run-ci.sh` |
 
@@ -70,7 +71,7 @@ toy's six program names and case ids `a` to `e`.
      back as a digest, which never matches an `Expect::Int`.
    - `Expect::Error` (and `IntOrError`, `BoolOrError`) is met only by an
      evaluation error whose fixed code is in `EVALUATION_ERROR_CODES`
-     (`judge/kit/src/eval.rs`). Running out of budget (`out-of-budget`), a
+     (`judge/kit/src/eval/errors.rs`). Running out of budget (`out-of-budget`), a
      panic in the evaluator (`evaluator-panic`), an unknown kind of error
      (`evaluation-error`), `overflow` (raised at the pinned evaluator's
      own representation limits) and `node-rejects` (a call the node would
@@ -189,6 +190,7 @@ still compare equal.)
 `judge/kit/` (`uplc-kit`) and the generic harness (`harness/src/lib.rs`,
 `src/bin/`) are the same in every challenge. Challenge-specific code lives
 only in `harness/src/iface.rs`, in modules it adds, and in its tests.
+The evaluation budgets are in `judge/budgets.json`.
 
 ### Time limits
 
@@ -223,12 +225,22 @@ its own `case` and `per_case` in its adapter:
 `judge/harness/src/iface.rs` (trusted code). `uplc-judge eval` always uses
 `TimeLimits::DEFAULT`, whatever the adapter sets (it is a maker's tool and
 does not read the adapter): with raised limits, a case that verify and bench
-allow can still trip `eval`.
+allow can still trip `eval`. `uplc-judge differential` stops the judge's own
+evaluation of a case after 90 s and has no total to trip.
 
 ## Scoring
 
 Each case is run with an evaluation budget of 100,000,000,000 cpu and
-165,000,000 mem (10 times the mainnet per-transaction limit). The fee of one
+165,000,000 mem (10 times the mainnet per-transaction limit). A challenge
+whose programs need more sets `eval_cap_factor` in `judge/budgets.json`, not
+the kit's code. `twin_budget` there is what the guarded twin run of a program
+that slices (`node-rejects`, item 1 above) may spend, and must be at least 64
+times the evaluation budget in both units: the guards cost a program at most
+about 28 times its own steps, and the judge refuses to start with less (at a
+factor of 100, `{"cpu": 1000000000000000, "mem": 1400000000000000}` does).
+After a change, measure the time limits again ("Time limits" above) and
+correct the figures quoted here and in `SUBMITTING.md`, `PROMPT.md` and
+`THREAT_MODEL.md`. The fee of one
 run is what a transaction that holds the program as a reference script pays
 to run it once:
 
@@ -295,7 +307,7 @@ read.
 | `judge/bin/uplc-judge eval --program F --cases C [--wrapper W]` | `{"ok", "script_bytes", "version", "cap", "cases": [{"id", "result", "cpu", "mem", "fee_lovelace"}], "summary": {"n", "errors", "cpu_mean", "cpu_max", "mem_mean", "mem_max", "fee_mean_lovelace", "ref_script_fee_lovelace", "total_fee_mean_lovelace", "fits_tx"}}`. Past a time limit: `{"ok": false, "refusal": "time-limit", "detail": "time limit exceeded at case <id>"}`, exit 1 |
 | `judge/bin/uplc-judge import IN --out F` | `{"ok": true, "out", "script_bytes"}` |
 | `judge/bin/wrapper-cases --seed N` | `{"cases": [{"id": "w0", "args": [{"cbor": "<context>"}]}, …]}`, the same for the same seed; a bad argument is `{"error": "usage: …"}` with exit 2 |
-| `judge/bin/uplc-judge differential --program F --cases C --uplc EXE [--wrapper W] [--raw]` | `{"ran", "ok", "uplc", "cases": […], "detail"}`. Exit 0 agree, 1 disagree, 2 error or not compared, 3 not run (off Linux x86_64) |
+| `judge/bin/uplc-judge differential --program F --cases C --uplc EXE [--wrapper W] [--raw]` | `{"ran", "ok", "uplc", "cases": […], "disagreed", "not_compared", "detail"}`, the two counts being of cases. Exit 0 agree, 1 disagree, 2 error or not compared, 3 not run (off Linux x86_64). A case the judge itself evaluates for over 90 s: as for `eval`, exit 1 |
 | `judge/differential/fetch-uplc.sh DIR` | `{"ok", "path", "sha256"}`. Refuses (exit 3) unless Linux x86_64 with `GITHUB_ACTIONS=true` |
 | `judge/cost-model/check-koios.sh` | `{"ok", "protocol_major", "plutus_v3_params", "plutus_v3_sha256", "prices_match", "max_tx_match", "ref_script_fee_match"}`. Exit 1 on drift, 2 if unreachable |
 
