@@ -336,6 +336,44 @@ main    ─▶ Accept (the drain): cb pending; for each id in order:
   characters from the text they show. Error messages escape it, and nothing
   passes it to a shell.
 
+## Haskell source policy
+
+A challenge with `[haskell]` holds submissions to an allowlist of pragmas,
+extensions, imports and CPP lines, file by file against the baseline. The module
+comment of `crates/cb/src/haskellpolicy.rs` lists it. A file that differs from its
+baseline may also not contain text that GHC could split into code and comments
+differently from the policy:
+
+- Non-ASCII characters in code, except the operators `×` and `⭒`. They are fine in
+  comments, strings and character literals, but not right after `--`, and not
+  anywhere in a pragma.
+- Control characters, except newline, CRLF and tab.
+- An operator with `--` in it, such as `-->`, or a `'` right after a number or `#`.
+- A pragma with no space before `#-}`, or with `{-`, `-}` or `--` in it (`--` is
+  allowed in an `OPTIONS` pragma).
+- A character literal that is not closed within the length of an escape.
+
+In a file that turns on `CPP`, also:
+
+- `/*` anywhere, a backslash at the end of a line (so no string gaps), or `%:` at
+  the start of one.
+- A directive other than `#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, `#endif`,
+  `#error` and `#warning`, or any directive inside a comment, string or pragma.
+- The name of a well-known macro outside a directive, also in a comment:
+  `__LINE__`, `MIN_VERSION_base`, `linux_HOST_OS`, `PROFILING`, ...
+- A line that would read differently if one of its names were a macro, such as
+  `go' '"'`. Another space or a pair of parentheses usually solves it: `go' ('"')`.
+- A line over 300 bytes.
+
+The whole file is checked, not only the changed lines. So a baseline file that
+already has one of these cannot be edited, unless the change also removes it. A
+CPP file with a line over 300 bytes or an `#include` is such a file. Preflight does
+not report them: look at the files you expect entrants to change.
+
+A challenge must not enable `CPP` in a cabal file, where the policy does not see
+it: use a `LANGUAGE` pragma in each file that needs it. The comment on `cpp_unsure`
+says which `-D` names a build must not define.
+
 ## Launching a challenge
 
 1. Set `status = "open"` in `challenge.toml`, and get `cb preflight <slug>` to
