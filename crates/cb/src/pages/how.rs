@@ -59,6 +59,10 @@ const FLOW: [(&str, &str); 20] = [
     ("flow-aside", "(push again)  (posted on PR)               (recorded)"),
 ];
 
+/// [`FLOW`]'s step on main when a challenge pools its runs: how many is its workflow's choice.
+/// The arrow after it takes up the two characters, so the drawing below stays in line.
+const MORE_RUNS: [(&str, &str); 2] = [("b", "more runs"), ("", " ────▶ ")];
+
 /// "Can an entry attack the scoring system?" in patch mode, from `docs/pipeline.md`: `cb gate`
 /// reads the PR head only as git objects and runs nothing from it, and exports the patched
 /// tree to `candidate/`; the judge always comes from main; verify and score run as `nobody`
@@ -119,8 +123,15 @@ fn covered(data: &Value) -> Vec<&Value> {
 }
 
 /// The flow from entry to crown, `pre.flow`.
-fn flow() -> Html {
-    let body = Html::concat(FLOW.iter().map(|(class, t)| match *class {
+fn flow(cs: &[&Value]) -> Html {
+    let mut steps = FLOW;
+    if cs.iter().any(|c| judging::pooled(c)) {
+        let at = FLOW.iter().position(|s| s.1 == "2 more runs");
+        if let Some(at) = at {
+            steps[at..at + 2].copy_from_slice(&MORE_RUNS);
+        }
+    }
+    let body = Html::concat(steps.iter().map(|(class, t)| match *class {
         "" => text(t),
         "b" => el("b", &[], text(t)),
         class => el("span", &[("class", class)], text(t)),
@@ -333,17 +344,23 @@ fn cautions(c: &Value, _: &str) -> Option<Html> {
 fn attack_shared(cs: &[&Value]) -> Option<Html> {
     let patch = cs.iter().any(|c| c["submission_mode"] == "patch");
     let inplace = cs.iter().any(|c| c["submission_mode"] != "patch");
+    let pooled = cs.iter().any(|c| judging::pooled(c));
+    let attack_inplace = if pooled {
+        ATTACK_INPLACE.replace("in two sandboxed runs", "in sandboxed runs")
+    } else {
+        ATTACK_INPLACE.to_string()
+    };
     match (patch, inplace) {
         (true, true) => Some(Html::concat([
             p(text(&format!(
                 "For a challenge that takes a patch file: {ATTACK_PATCH}"
             ))),
             p(text(&format!(
-                "For a challenge whose files you change in place: {ATTACK_INPLACE}"
+                "For a challenge whose files you change in place: {attack_inplace}"
             ))),
         ])),
         (true, false) => Some(p(text(ATTACK_PATCH))),
-        (false, true) => Some(p(text(ATTACK_INPLACE))),
+        (false, true) => Some(p(text(&attack_inplace))),
         (false, false) => None,
     }
 }
@@ -499,7 +516,7 @@ pub(crate) fn how_page(data: &Value, cfg: &SiteConfig) -> Html {
         Section {
             id: "s-steps",
             title: "From entry to crown",
-            shared: Some(flow()),
+            shared: Some(flow(&cs)),
             own: steps,
             own_title: None,
         },

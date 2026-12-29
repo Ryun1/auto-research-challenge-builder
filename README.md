@@ -102,7 +102,9 @@ and are judged with the research rubric.
 1. `cb new <slug> --family perf --kit rust`. For Rust perf challenges the kit
    README ([kits/rust/README.md](kits/rust/README.md)) lists what to replace.
 2. Set `challenge.toml`: editable paths, commands (`setup`, `build`,
-   `verify`, `score`), objective and minimum improvement.
+   `verify`, `score`), objective and minimum improvement. If the score depends
+   on the machine, consider `decision = "pooled"`
+   ([docs/pipeline.md](docs/pipeline.md), "How a promotion is decided").
 3. Write the three broken variants in `preflight/broken/`. Each must fail
    verify.
 4. Answer `THREAT_MODEL.md`.

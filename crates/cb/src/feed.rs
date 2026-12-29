@@ -8,7 +8,7 @@
 //! versions it accepts. Candidate evaluations (`candidates/`) never enter a
 //! feed: only challenge results do.
 
-use crate::challenge::Spec;
+use crate::challenge::{Decision, Spec};
 use crate::pipeline::{current_record, read_results};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -17,6 +17,9 @@ use std::path::Path;
 pub const FEED_SCHEMA_VERSION: u32 = 1;
 /// What a board value means: it survived two agreeing sandboxed runs on main.
 pub const TRUTH_LABEL: &str = "promoted: two agreeing sandboxed runs on main, fresh seeds";
+/// [`TRUTH_LABEL`] with `decision = "pooled"`; the board may hold earlier, unpooled promotions.
+const TRUTH_LABEL_POOLED: &str =
+    "promoted: two agreeing sandboxed runs on main, or the mean of 2 to 8, fresh seeds";
 
 fn str_of(v: &Value) -> &str {
     v.as_str().unwrap_or("")
@@ -158,7 +161,8 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
     forbidden.push(".github/**".into());
     let bips = spec.objective.min_improvement_bips;
     let statistic = statistic(&spec);
-    Ok(json!({
+    let pooled = spec.objective.decision == Decision::Pooled;
+    let mut feed = json!({
         "feed_schema_version": FEED_SCHEMA_VERSION,
         "source": "builder",
         "challenge": slug,
@@ -166,7 +170,7 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
         "benchmark": slug,
         "generated_at": generated_at,
         "fetched_at": generated_at,
-        "truth_label": TRUTH_LABEL,
+        "truth_label": if pooled { TRUTH_LABEL_POOLED } else { TRUTH_LABEL },
         "record": record,
         "board": board,
         "bar": {
@@ -174,7 +178,7 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
             "metric": spec.objective.expr,
             "min_improvement_bips": bips,
             "statistic": statistic,
-            "pairing": PAIRING,
+            "pairing": pairing(&spec),
             "baseline": baseline,
         },
         "policy": {
@@ -195,12 +199,20 @@ pub fn feed(root: &Path, slug: &str, url: &str, generated_at: &str) -> Result<Va
         },
         "attempts_count": by_status.values().sum::<u64>(),
         "attempts_by_status": by_status,
-    }))
+    });
+    if pooled {
+        feed["bar"]["decision"] = "pooled".into();
+    }
+    Ok(feed)
 }
 
 /// The feed's `bar.pairing`, also shown on the challenge page.
-pub(crate) const PAIRING: &str =
-    "two independent runs on main must both clear the bar, or both miss it";
+pub(crate) fn pairing(spec: &crate::challenge::Spec) -> &'static str {
+    match spec.objective.decision {
+        Decision::Each => "two independent runs on main must both clear the bar, or both miss it",
+        Decision::Pooled => "2 to 8 independent runs on main are decided together: the geometric mean of their candidate/record ratios must clear the bar",
+    }
+}
 
 /// The feed's `bar.statistic`: how a challenge's score is computed, by kit and family. Also
 /// shown on the challenge page (`pages::challenge`'s `judging`).
