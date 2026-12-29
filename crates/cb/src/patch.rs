@@ -668,8 +668,9 @@ pub fn tree_bytes(dir: &Path) -> Result<u64, String> {
     Ok(files(dir)?.iter().map(|(_, n)| n).sum())
 }
 
-/// parse + check + apply + size and symlink checks, for a challenge directory. `out` receives the
-/// patched tree; on error it is removed.
+/// parse + check + apply + size and symlink checks, then the Haskell source policy if the
+/// challenge has `[haskell]`, for a challenge directory. `out` receives the patched tree; on
+/// error it is removed. Every patch becomes a tree through here, so none skips the policy.
 pub fn materialise(
     challenge_dir: &Path,
     spec: &Spec,
@@ -693,7 +694,7 @@ pub fn materialise(
     }
     let base: PathBuf = challenge_dir.join(&sub.base);
     apply(&p, &base, out).map_err(|e| vec![e])?;
-    let finish = || -> Result<(), String> {
+    let limits = || -> Result<(), String> {
         let size = tree_bytes(out)?;
         if size > sub.max_tree_bytes {
             return Err(format!(
@@ -709,10 +710,23 @@ pub fn materialise(
         }
         Ok(())
     };
-    finish().map(|()| p).map_err(|e| {
-        let _ = std::fs::remove_dir_all(out);
-        vec![e]
-    })
+    // Any error from the check is a refusal. Its text quotes the patch, so it is escaped here:
+    // not every caller escapes.
+    let policy = || match &spec.haskell {
+        Some(hs) => crate::haskellpolicy::check(&base, out, &hs.src).map_err(|errs| {
+            errs.iter()
+                .map(|e| format!("haskell policy: {}", crate::pipeline::esc(e)))
+                .collect::<Vec<_>>()
+        }),
+        None => Ok(()),
+    };
+    limits()
+        .map_err(|e| vec![e])
+        .and_then(|()| policy())
+        .map(|()| p)
+        .inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(out);
+        })
 }
 
 // ---- writing ----
@@ -1695,6 +1709,81 @@ min_improvement_bips = 100
             .unwrap_err()
             .join(" ")
             .contains("baseline"));
+    }
+
+    #[test]
+    fn materialise_applies_the_haskell_policy() {
+        let (dir, _) = toy_challenge();
+        let toml = dir.join("challenge.toml");
+        let text = std::fs::read_to_string(&toml)
+            .unwrap()
+            .replace("editable = [\"answer\"]", "editable = [\"src/\"]")
+            .replace("max_tree_bytes = 8", "max_tree_bytes = 4096")
+            .replace("[commands]", "[haskell]\nsrc = [\"src\"]\n[commands]");
+        let spec = Spec::parse(&text).unwrap();
+        std::fs::create_dir_all(dir.join("baseline/src")).unwrap();
+        std::fs::write(dir.join("baseline/src/M.hs"), "module M where\nx = 1\n").unwrap();
+        let add = |line: &str| {
+            with_diff(&format!(
+                "diff --git a/src/M.hs b/src/M.hs\n--- a/src/M.hs\n+++ b/src/M.hs\n@@ -1,2 +1,3 @@\n module M where\n+{line}\n x = 1\n"
+            ))
+        };
+
+        let out = paths::scratch("hs1");
+        let e = materialise(&dir, &spec, &add("import System.IO.Unsafe"), &out).unwrap_err();
+        assert!(
+            !e.is_empty() && e.iter().all(|e| e.starts_with("haskell policy: ")),
+            "{e:?}"
+        );
+        assert!(e.join(" ").contains("System.IO.Unsafe"), "{e:?}");
+        assert!(!out.exists());
+
+        // A pragma is quoted back in the error: its control characters are escaped.
+        let out = paths::scratch("hs2");
+        let e = materialise(&dir, &spec, &add("{-# ANN \u{1b}[2J #-}"), &out).unwrap_err();
+        assert!(e.join(" ").contains("\\u{1b}"), "{e:?}");
+        assert!(!e.join(" ").contains('\u{1b}'), "{e:?}");
+
+        let out = paths::scratch("hs3");
+        materialise(&dir, &spec, &add("{-# INLINE x #-}"), &out).unwrap();
+        assert!(out.join("src/M.hs").is_file());
+    }
+
+    /// The policy freezes the file set and everything outside `src`, also where
+    /// the challenge's `editable` would let the patch through.
+    #[test]
+    fn materialise_holds_a_patch_to_the_haskell_file_set() {
+        let (dir, _) = toy_challenge();
+        let text = std::fs::read_to_string(dir.join("challenge.toml"))
+            .unwrap()
+            .replace(
+                "editable = [\"answer\"]",
+                "editable = [\"answer\", \"src/\"]",
+            )
+            .replace("max_tree_bytes = 8", "max_tree_bytes = 4096");
+        let haskell = text.replace("[commands]", "[haskell]\nsrc = [\"src\"]\n[commands]");
+        let (plain, haskell) = (Spec::parse(&text).unwrap(), Spec::parse(&haskell).unwrap());
+        std::fs::create_dir_all(dir.join("baseline/src")).unwrap();
+        std::fs::write(dir.join("baseline/src/M.hs"), "module M where\nx = 1\n").unwrap();
+        let add = "diff --git a/src/N.hs b/src/N.hs\nnew file mode 100644\n--- /dev/null\n+++ b/src/N.hs\n@@ -0,0 +1 @@\n+module N where\n";
+        let delete = "diff --git a/src/M.hs b/src/M.hs\ndeleted file mode 100644\n--- a/src/M.hs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-module M where\n-x = 1\n";
+        for (name, diff, why) in [
+            ("add", add, "src/N.hs: new file (the file set is frozen)"),
+            (
+                "delete",
+                delete,
+                "src/M.hs: deleted (the file set is frozen)",
+            ),
+            ("outside", MODIFY, "answer: only src/ may change"),
+        ] {
+            // The control: without [haskell] the same patch is a tree.
+            let out = paths::scratch(&format!("hs-set-{name}-plain"));
+            materialise(&dir, &plain, &with_diff(diff), &out).unwrap();
+            let out = paths::scratch(&format!("hs-set-{name}"));
+            let e = materialise(&dir, &haskell, &with_diff(diff), &out).unwrap_err();
+            assert_eq!(e, [format!("haskell policy: {why}")], "{name}");
+            assert!(!out.exists(), "{name}");
+        }
     }
 
     #[test]

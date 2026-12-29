@@ -581,6 +581,46 @@ fn score_without_flags_and_without_edits_says_no_changes() {
     assert!(!f.out("x.json").exists());
 }
 
+/// The work tree's patch is materialised like any other, so the policy refuses it before
+/// anything of the challenge's runs.
+#[test]
+fn score_from_work_applies_the_haskell_policy() {
+    let _serial = serial();
+    let f = Flow::new();
+    let built = f.out("built");
+    let ch = f.repo.join("challenges/toy");
+    let spec = SPEC
+        .replace(
+            "editable = [\"answer\"]",
+            "editable = [\"answer\", \"src/\"]",
+        )
+        .replace("max_tree_bytes = 64", "max_tree_bytes = 4096")
+        .replace(
+            "[commands]\n",
+            &format!(
+                "[haskell]\nsrc = [\"src\"]\n\n[commands]\nbuild = \"touch '{}'\"\n",
+                built.display()
+            ),
+        );
+    std::fs::write(ch.join("challenge.toml"), spec).unwrap();
+    std::fs::create_dir_all(ch.join("baseline/src")).unwrap();
+    std::fs::write(ch.join("baseline/src/M.hs"), "module M where\nx = 1\n").unwrap();
+    f.commit("haskell");
+    f.ok(&["work", "toy"]);
+    let module = f.repo.join("work/toy/src/M.hs");
+
+    std::fs::write(&module, "module M where\nimport System.IO.Unsafe\nx = 1\n").unwrap();
+    let e = f.refused(&["score", "toy", "--out", &f.p("x.json")]);
+    assert!(e.contains("haskell policy: src/M.hs: "), "{e}");
+    assert!(!built.exists(), "the build ran on a refused tree");
+    assert!(!f.out("x.json").exists());
+
+    // The control: an allowed edit is scored, and its build does run.
+    std::fs::write(&module, "module M where\n{-# INLINE x #-}\nx = 1\n").unwrap();
+    f.ok(&["score", "toy", "--out", &f.p("x.json")]);
+    assert!(built.exists());
+}
+
 #[test]
 fn version_flag_prints_the_crate_version() {
     let _serial = serial();
@@ -592,7 +632,7 @@ fn version_flag_prints_the_crate_version() {
         String::from_utf8_lossy(&out.stdout).trim(),
         concat!("cb ", env!("CARGO_PKG_VERSION"))
     );
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.6.4");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.6.5");
 }
 
 /// Every test in this binary holds this lock for its whole run. On Linux,

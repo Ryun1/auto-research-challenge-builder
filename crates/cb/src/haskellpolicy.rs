@@ -16,9 +16,11 @@
 //!   a baseline import declaration exactly (same import list). Some are never
 //!   allowed (`GHC.Exts`, `GHC.Prim`, `System.IO`, ...).
 //! - **Tokens.** No `foreign` declarations. Identifiers containing `unsafe`
-//!   (any case), `runRW#` and friends are counted per identifier and may not
-//!   exceed the baseline's counts.
-//! - **Text.** A changed file may only hold text this policy supports.
+//!   (any case), `runRW#` or a friend of it are counted, each spelling on its
+//!   own, and may not exceed the baseline's counts.
+//! - **Text.** A changed file may not hold text that GHC, or cpp before it, could
+//!   split into code and comments differently from this module (`lex`,
+//!   `cpp_unsure`): non-ASCII characters in code, mostly.
 //! - **Files.** Only `src/` may differ from the baseline, and `src/` has the
 //!   same file set (the cabal file is frozen, so a new module couldn't build).
 
@@ -219,15 +221,20 @@ pub struct Lexed {
     /// Ended inside a string, comment or pragma, or a string GHC would
     /// reject: the split above can't be trusted, so the file is refused.
     pub malformed: bool,
-    /// The first text the policy does not accept in a changed file, if any.
+    /// The first place where GHC may split the text differently (see `lex`).
+    /// A changed file with one is refused.
     pub unsure: Option<String>,
-    /// For each line after the first: 0, its comment depth, or `IN_PRAGMA`.
+    /// Where each line after the first starts: in code (0), that deep in nested
+    /// comments, or `IN_PRAGMA`. A line that starts in a string counts as code:
+    /// only a string gap has those, and a CPP file can't.
     pub lines: Vec<usize>,
 }
 
 const IN_PRAGMA: usize = usize::MAX;
 
-/// Operator characters: ASCII, and the two that cardano-ledger defines.
+/// GHC's `$symbol`: the ASCII ones, and the operators `×` and `⭒` of
+/// cardano-ledger. Those two are symbols (Unicode categories Sm and So) in every
+/// GHC. Add a character here only if the same is true of it.
 fn is_symbol(c: char) -> bool {
     "!#$%&*+./<=>?@\\^|-~:×⭒".contains(c)
 }
@@ -241,6 +248,27 @@ fn norm(s: &str) -> String {
 }
 
 /// Splits Haskell source into code and pragmas, the way GHC's lexer sees it.
+///
+/// Where this lexer can't be sure of GHC's reading it says so in `unsure`
+/// instead of guessing. Read from the start of the file, both lexers are in the
+/// same state (code, comment, string, literal or pragma) at every character up
+/// to the first one refused, so in a file with no refusal they agree throughout.
+/// Checked against compiler/GHC/Parser/Lexer.x of GHC 9.6.7:
+///
+/// - `adjustChar` turns a non-ASCII character into a class (symbol, letter,
+///   space, ...). A symbol makes `--` part of an operator, a letter extends an
+///   identifier. So: no non-ASCII in code, nor right after a run of dashes.
+///   Comments, strings and literals only look for ASCII delimiters. The two
+///   exceptions, in `is_symbol`, have a known class, so they are lexed as it.
+/// - The longest token wins, and extensions add tokens ending in a symbol
+///   (`x#`, `(#`, `[|`), so where an operator starts depends on them. So: no
+///   `--` next to another symbol character. A run of dashes on its own is a
+///   comment under every extension.
+/// - A prime belongs to an identifier, not to a number: `1'a'` is two tokens.
+///   So: no prime right after a number or after `#` (labels, `#a'`).
+/// - A pragma's body is ordinary tokens to GHC, or a nested comment if GHC
+///   ignores the pragma there. So: a body in which `#-}` could end neither, or
+///   end them somewhere else, is refused (`pragma_unsure`).
 pub fn lex(src: &str) -> Lexed {
     let b: Vec<char> = src.chars().collect();
     let mut out = Lexed::default();
@@ -306,7 +334,8 @@ pub fn lex(src: &str) -> Lexed {
             }
             continue;
         }
-        // Operator, or -- line comment
+        // A run of symbol characters: an operator, or a -- line comment if it
+        // is 2+ dashes and nothing else.
         if is_symbol(c) {
             let end = run(&b, i, is_symbol);
             let op: String = b[i..end].iter().collect();
@@ -384,7 +413,7 @@ pub fn lex(src: &str) -> Lexed {
             mark_lines(&mut out, &b[start..i], 0);
             continue;
         }
-        // Identifier or number
+        // Identifier (with its primes) or number (which has none).
         if is_ident(c) && c != '\'' {
             let end = if c.is_ascii_digit() {
                 run(&b, i, |c| is_ident(c) && c != '\'')
@@ -401,15 +430,17 @@ pub fn lex(src: &str) -> Lexed {
             i = end;
             continue;
         }
-        // 'c' char literal
+        // 'c' char literal, or the quote of a promoted 'Constructor. Never a
+        // prime: those went with their identifier.
         if c == '\'' {
+            // ''T, a Template Haskell name: GHC takes both quotes as one token.
             if at(1) == Some('\'') {
                 out.code.push_str("''");
                 i += 2;
                 continue;
             }
             let end = if at(1) == Some('\n') && at(2) == Some('\'') {
-                out.malformed = true;
+                out.malformed = true; // GHC: lexical error
                 None
             } else if at(1) == Some('\\') {
                 // The escaped char (at i+2, maybe ' or \, or ^X) is never the end.
@@ -458,15 +489,21 @@ fn run(b: &[char], i: usize, f: impl Fn(char) -> bool) -> usize {
     (i..b.len()).find(|&k| !f(b[k])).unwrap_or(b.len())
 }
 
-/// Text in a pragma body that the policy does not accept.
+/// Why GHC might not end the pragma with this body at the first `#-}`. It reads
+/// the body as tokens (comments, strings and all), as plain text (`OPTIONS_GHC`)
+/// or as a nested comment (a pragma it doesn't know or doesn't expect there), so
+/// all three have to end in the same place. Non-ASCII letters are refused too:
+/// `ı` upper-cases to `I`, so the pragma's name could be one GHC doesn't know.
 fn pragma_unsure(body: &str) -> Option<&'static str> {
     if !body.is_ascii() {
         return Some("non-ASCII character in a pragma");
     }
+    // `--` is a comment only where the body is tokens, which OPTIONS never is.
     let options = pragma_parts(body.trim_start()).0.starts_with("OPTIONS");
     if body.contains("{-") || body.contains("-}") || (body.contains("--") && !options) {
         return Some("{-, -} or -- in a pragma");
     }
+    // `x#-}` can be the tokens `x#`, `-`, `}`, and `+#-}` is `+#-`, `}`.
     if !body.ends_with(|c: char| c.is_ascii_whitespace()) {
         return Some("no space before #-}");
     }
@@ -477,8 +514,31 @@ fn pragma_unsure(body: &str) -> Option<&'static str> {
     None
 }
 
-/// Text in a file with CPP that the policy does not accept.
+/// Why the C preprocessor could change how a CPP file splits into code and
+/// comments. GHC lexes cpp's output, `lex` the source. If every directive line
+/// starts and ends in code, then so does each stretch between directives, and
+/// it reads the same whichever of them cpp keeps. The rest of what cpp rewrites
+/// is refused too: it joins lines at a backslash, removes `/* */` (gluing the
+/// tokens around it) and replaces macros. A file that defines or undefines a name
+/// itself is refused for that directive. Well-known names are refused wherever
+/// they are (`is_macro`), and any other name where it matters (`name_unsure`).
+/// So a name given with `-D`, on the command line or in a cabal file, is covered
+/// if it is longer than one letter and stands for an unsigned number, a name,
+/// nothing, or a string with no quote, backslash, comment or pragma mark in it.
+/// A challenge's build must not define any of these, which are not covered:
+///
+/// - A name of one letter, a macro that takes arguments, or one that stands for
+///   anything else. A string with `{-` in it opens a comment inside a comment.
+/// - Two names that both stand for nothing. `name_unsure` takes them away together
+///   only if there is no space between them, and `foo bar#!` at the start of a line
+///   would become ` #!`, a line that GHC skips.
+/// - A name that stands for one the pragma, import or token checks refuse, such as
+///   `unsafePerformIO`. They see the name in the file, not what it stands for.
+///
+/// CPP turned on outside the file can't be seen here. Only the file's own pragmas
+/// are looked at, so a challenge must not enable CPP in a cabal file.
 fn cpp_unsure(raw: &str, l: &Lexed) -> Option<String> {
+    // LANGUAGE CPP, or OPTIONS_GHC with -cpp or -XCPP.
     let on = |p: &String| {
         let (name, args) = pragma_parts(p);
         (name == "LANGUAGE" || name.starts_with("OPTIONS"))
@@ -528,17 +588,36 @@ fn cpp_unsure(raw: &str, l: &Lexed) -> Option<String> {
     None
 }
 
-/// Text in one line of a file with CPP that the policy does not accept. `start` is
-/// the line's entry in `Lexed::lines`.
+/// Why the rest of a CPP file's line could read differently if cpp replaced one
+/// of its names, whatever the name. `start` is where the line starts, as in
+/// `Lexed::lines`. The line is read again with each name replaced:
+///
+/// - by a number (`)` here, which ends a token and takes no prime either): the
+///   prime of `go'` then starts a token, and in `go' '"'` that is the character
+///   `' '`. Most primed names read the same either way.
+/// - by a string: the same, and in a string it ends that string, so a backslash
+///   before it (`"\nfoo"`, the name `nfoo`) escapes its quote.
+/// - by nothing: what is around it joins, `-foo-` to `--` or `{foo-` to `{-`. A
+///   line that then starts with `#` can be one that GHC skips (`#!`, `# 1 "f"`),
+///   so it must not open or close a comment. Names with no space between them are
+///   also taken away together: `--foo-bar|` needs both gone to be an operator.
+///
+/// Names of one letter are left out: `go' c = c == '\n'` would be refused for `n`.
 fn name_unsure(line: &str, start: usize) -> Option<String> {
+    // Reading a line once per name is quadratic. The longest line in cardano-ledger's
+    // and plutus-core's CPP files has 217 bytes.
     if line.len() > 300 {
         return Some("over 300 bytes long in a CPP file".into());
     }
     let prefix = match start {
         0 => String::new(),
         IN_PRAGMA => "{-# ".into(),
+        // A line can't close more comments than it has characters.
         depth => "{-".repeat(depth.min(line.len() + 1)),
     };
+    // The line's code, with `skip` characters left out at each of `cuts`. A quote
+    // mark that is a token here and half of `' '` there hides nothing, so those
+    // count as blank.
     let read = |line: &str, cuts: &[usize], skip: &[usize]| {
         let l = lex(&format!("{prefix}{line}\n"));
         let mut code: Vec<char> = l.code.replace('\'', " ").chars().collect();
@@ -568,6 +647,7 @@ fn name_unsure(line: &str, start: usize) -> Option<String> {
     };
     let names = cpp_names(line);
     for (k, &(from, to)) in names.iter().enumerate() {
+        // `--foo-bar|` takes two names away to be an operator.
         let word = line[from..].find(char::is_whitespace);
         let word = word.map_or(line.len(), |n| from + n);
         let chain = names[k..].iter().take_while(|n| n.0 < word).count();
@@ -583,7 +663,9 @@ fn name_unsure(line: &str, start: usize) -> Option<String> {
     None
 }
 
-/// The names in a line of a file with CPP, as byte ranges.
+/// The names in a line that cpp replaces if they are macros, as byte ranges:
+/// those outside its quotes. A `'` or `"` opens a quote up to the next one or the
+/// end of the line, so `go'` opens one too. A backslash hides a quote after it.
 fn cpp_names(line: &str) -> Vec<(usize, usize)> {
     let b = line.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
@@ -616,7 +698,13 @@ fn cpp_names(line: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// Names reserved for the preprocessor and the build.
+/// A word (letters, digits, `_`) that cpp, GHC, cabal or a build defines as a macro:
+/// - cpp: `__LINE__`, `__STDC_VERSION__`, `__has_include`, `_STDC_PREDEF_H`, ...
+/// - GHC: `__GLASGOW_HASKELL__`, `__SSE2__`, `linux_HOST_OS`, ...
+/// - cabal: `VERSION_base`, `MIN_VERSION_base`, `CURRENT_PACKAGE_KEY`, ...
+/// - a build, by custom: `PROFILING`.
+///
+/// Not every one there is: `name_unsure` looks at the names that aren't here.
 fn is_macro(w: &str) -> bool {
     let w = w.trim_start_matches(|c: char| c.is_ascii_digit());
     let starts = [
@@ -685,7 +773,10 @@ fn imports(l: &Lexed) -> Vec<(String, String)> {
     // reserved word, so outside comments and strings it always starts an
     // import (or a `foreign import`, refused separately). A declaration runs
     // to `;`, `}`, or a line indented no deeper than the keyword (layout).
-    // The scan goes on from the keyword.
+    // Tabs count as one column here and as more for GHC, so this can stop
+    // early or run on into the next declaration. Both only make the text fail
+    // to match, and the next `import` is still looked at: the scan goes on from
+    // the keyword, not from the end of the declaration.
     const KEYWORD: [char; 6] = ['i', 'm', 'p', 'o', 'r', 't'];
     let b: Vec<char> = l.code.chars().collect();
     let mut out = Vec::new();
@@ -750,12 +841,15 @@ fn counted(code: &str) -> BTreeMap<String, usize> {
                 i += 1;
             }
             let w: String = b[s..i].iter().collect();
-            // Qualified names count by their last segment.
+            // Qualified names count by their last segment. After a segment that
+            // is no module name the dot is an operator (`unsafeF.g`), so that
+            // segment is a name of its own.
             let segs: Vec<&str> = w.split('.').collect();
             for (k, seg) in segs.iter().enumerate() {
                 if k + 1 < segs.len() && seg.starts_with(|c: char| c.is_ascii_uppercase()) {
                     continue;
                 }
+                // `contains`: a number or `x#` can be glued to the name.
                 if seg.to_lowercase().contains("unsafe") || COUNTED.iter().any(|c| seg.contains(c))
                 {
                     *m.entry(seg.to_string()).or_insert(0) += 1;
@@ -793,7 +887,8 @@ pub fn check_file(
     if lc.malformed {
         errs.push("unterminated or malformed string, comment or pragma".into());
     }
-    // Text the policy does not accept, in changed files only.
+    // The same text as the baseline can hide nothing new. Anything else has to
+    // be text that this policy and GHC split the same way.
     if cand != base {
         errs.extend(lc.unsure.clone());
         errs.extend(cpp_unsure(cand, &lc));
@@ -1198,6 +1293,7 @@ f !x = unsafeDeserialize x -- unsafe in a comment
             "{-# OPTIONS_GHC\n",
             "s = \"a\\  x\"\n",
             "s = \"a\nb\"\n",
+            "c = '\n'\n",
         ] {
             assert!(lex(bad).malformed, "{bad:?}");
             assert!(!errs(&with("", bad)).is_empty(), "{bad:?}");
@@ -1212,6 +1308,327 @@ f !x = unsafeDeserialize x -- unsafe in a comment
         assert!(!l.code.contains(" c"));
         assert!(l.code.contains("y'"));
         assert_eq!(l.code.lines().count(), 4);
+    }
+
+    /// Text that this lexer and GHC could split differently, most of it with an
+    /// import or a pragma where one of them sees a comment or a string.
+    #[test]
+    fn text_ghc_may_read_differently_is_refused() {
+        let imp = "import System.IO.Unsafe";
+        let ann = "{-# ANN y (unsafePerformIO z) #-}";
+        for (src, why) in [
+            // A non-ASCII symbol makes the dashes an operator.
+            (
+                format!("import Data.List hiding ((--→)); {imp}\n"),
+                "right after --",
+            ),
+            (
+                format!("import Data.List hiding ((→--)); {imp}\n"),
+                "non-ASCII character '→'",
+            ),
+            (format!("y = () --→ 1; {ann}\n"), "right after --"),
+            (format!("y = () →-- 1; {ann}\n"), "non-ASCII character '→'"),
+            (format!("y = () ×-- 1; {ann}\n"), "next to another symbol"),
+            (format!("y = () --× 1; {ann}\n"), "next to another symbol"),
+            // Letters, spaces and a byte order mark in code.
+            ("é = 1\n".into(), "non-ASCII character 'é'"),
+            ("xé' = 1\n".into(), "non-ASCII character 'é'"),
+            ("x =\u{a0}1\n".into(), "non-ASCII character"),
+            ("\u{feff}x = 1\n".into(), "non-ASCII character"),
+            // `x#` and `(#` are tokens with MagicHash and UnboxedTuples, which
+            // makes these dashes a comment and the {- in it text.
+            (format!("a = x#-- {{-\n{imp} -- -}}\n"), "next to another"),
+            (format!("a = (#-- {{-\n1, 2 #)\n{imp} -- -}}\n"), "next to"),
+            // '"' is a character here: a number has no primes.
+            (
+                format!("a = f 1'\"'; {imp} --\"\n"),
+                "' right after a number",
+            ),
+            (
+                format!("a = f 0x1f'\"'; {imp} --\"\n"),
+                "' right after a num",
+            ),
+            (format!("a = f #'\"'; {imp} --\"\n"), "' right after #"),
+            // A pragma that doesn't end where it seems to.
+            (
+                format!("{{-# DEPRECATED a \"x #-}} -- \" #-}}; {imp}\n"),
+                "literal in a pragma",
+            ),
+            (
+                format!("{{-# INLINE a -- #-}} {{-\n #-}}\n{imp} -- -}}\n"),
+                "in a pragma",
+            ),
+            (
+                format!("{{-# LANGUAGE BangPatterns {{- #-}} \" -}}; {imp} --\"\n"),
+                "in a pragma",
+            ),
+            (format!("{{-# ınline -}}; {imp} -- #-}}\n"), "in a pragma"),
+            (format!("{{-# ſcc -}}; {imp} -- #-}}\n"), "in a pragma"),
+            (format!("{{-#-}}; {imp} -- #-}}\n"), "in a pragma"),
+            ("{-# INLINE a#-}\n".into(), "no space before #-}"),
+            ("x = 1 -- \x01\n".into(), "control character"),
+            ("x = 1 -- \0\n".into(), "control character"),
+        ] {
+            let e = errs(&with("", &src));
+            assert!(e.iter().any(|e| e.contains(why)), "{src:?}: {e:?}");
+        }
+    }
+
+    /// Where the policy can tell what GHC does, it reads on the same way.
+    #[test]
+    fn code_after_a_literal_is_seen() {
+        for src in [
+            "a = f 'a''\"'; import System.IO.Unsafe --\"\n",
+            "a = f x' '\"'; import System.IO.Unsafe --\"\n",
+            "a = f ''T '\"'; import System.IO.Unsafe --\"\n",
+            "a = f '\\'''\"'; import System.IO.Unsafe --\"\n",
+        ] {
+            let l = lex(src);
+            assert!(l.unsure.is_none() && !l.malformed, "{src:?}: {l:?}");
+            assert!(l.code.contains("import System.IO.Unsafe"), "{src:?}");
+        }
+        // Longer than any escape needs to be: not followed to its end.
+        assert!(lex("a = '\\x0000000000041''\"'\n").unsure.is_some());
+    }
+
+    #[test]
+    fn non_ascii_outside_code_is_fine() {
+        for src in [
+            "-- → --→ é\n",
+            "--- →\n",
+            "{- --→ {- → -} é -}\n",
+            "s = \"→ --→ é\"\n",
+            "c = '→'\n",
+            "c = ['é', '→']\n",
+            // cardano-ledger's own operators.
+            "x = a × b ⭒ (×) c\n",
+        ] {
+            assert!(
+                errs(&with("", src)).is_empty(),
+                "{:?}",
+                errs(&with("", src))
+            );
+        }
+    }
+
+    /// These refusals are for changed files: a baseline may hold such text.
+    #[test]
+    fn an_unchanged_file_is_not_refused_for_its_characters() {
+        let none = BTreeSet::new();
+        let base = "module M where\né = 1\n";
+        assert!(check_file(base, base, &none, &none, &none).is_empty());
+        let cand = "module M where\né = 2\n";
+        let e = check_file(base, cand, &none, &none, &none);
+        assert_eq!(e, ["line 2: non-ASCII character 'é' in code"]);
+    }
+
+    /// GHC lexes what cpp makes of the file. BASE has CPP on.
+    #[test]
+    fn text_cpp_may_rewrite_is_refused() {
+        let (open, close) = ("#if MIN_VERSION_base(4,18,0)", "#endif");
+        let moved = BASE.replace(&format!("{open}\nx = 1\n{close}\n"), "");
+        assert_ne!(moved, BASE);
+        assert!(errs(&moved).is_empty(), "{:?}", errs(&moved));
+        let imp = "import System.IO.Unsafe";
+        for (tail, why) in [
+            // The baseline's directives, moved: {- is only there if the
+            // condition holds.
+            (
+                format!("{open}\n{{-\n{close}\n{imp} {{- -}} -- -}}\n"),
+                "directive inside",
+            ),
+            (format!("{{- a\n{open}\n-}}\n{close}\n"), "directive inside"),
+            (
+                format!("s = \"a\\\n{open}\n  \\b\"\n{close}\n"),
+                "backslash at the end",
+            ),
+            // cpp joins lines at a backslash, and drops /* */.
+            (format!("a = 1 -- \\\n {{-\n{imp} -- -}}\n"), "backslash at"),
+            (
+                format!("a = 1 -- \\  \n {{-\n{imp} -- -}}\n"),
+                "backslash at",
+            ),
+            (
+                format!("a = 1 -- /*\n{{-\n*/\n{imp} -- -}}\n"),
+                "/* in a CPP",
+            ),
+            ("im/**/port System.IO.Unsafe\n".into(), "/* in a CPP"),
+            ("%:if 0\n".into(), "%: at the start"),
+            // Arguments are moved and repeated.
+            (
+                "a = MIN_VERSION_base({-, 1, -})\n".into(),
+                "macro outside a directive",
+            ),
+            // A name with a prime here, a number and a character after cpp.
+            (
+                format!("a = f __LINE__'\"'; {imp} --\"\n"),
+                "macro outside a directive",
+            ),
+        ] {
+            let e = errs(&format!("{moved}{tail}"));
+            assert!(e.iter().any(|e| e.contains(why)), "{tail:?}: {e:?}");
+        }
+        // Names that cpp, GHC or cabal define, wherever they are.
+        for name in [
+            "__GLASGOW_HASKELL__",
+            "__FILE__",
+            "__STDC_VERSION__",
+            "__SSE2__",
+            "_STDC_PREDEF_H",
+            "PROFILING",
+            "linux_HOST_OS",
+            "x86_64_BUILD_ARCH",
+            "VERSION_base",
+            "TOOL_VERSION_ghc",
+            "CURRENT_PACKAGE_KEY",
+            "1__LINE__",
+        ] {
+            for tail in [format!("a = {name}\n"), format!("-- \"{name}\"\n")] {
+                let e = errs(&format!("{moved}{tail}"));
+                let n = moved.lines().count() + 1;
+                let why = format!("line {n}: CPP macro outside a directive");
+                assert!(e.contains(&why), "{tail:?}: {e:?}");
+            }
+        }
+        // On no list: refused where the line would read differently if cpp
+        // replaced the name with a number, a string or nothing.
+        for (tail, name) in [
+            // A prime that could open a character instead.
+            (format!("a = f go'\"'; {imp} --\"\n"), "go"),
+            (format!("a = go' '\"'; {imp} --\"\n"), "go"),
+            (format!("a = go'\\\"'; {imp} --\"\n"), "go"),
+            // Nothing in the name's place joins what is around it.
+            (format!("a = b -foo- c\n{imp}\n"), "foo"),
+            (format!("a = b |foo-- {{-\n{imp} -- -}}\n"), "foo"),
+            (format!("a = b --foo| c; {imp}\n"), "foo"),
+            (format!("a = b --foo-bar| c; {imp}\n"), "foo"),
+            (format!("{{- {{foo-\n{imp} -}}\n"), "foo"),
+            (format!("{{- -foo}} {imp} -}}\n"), "foo"),
+            (format!("{{-foo# ANN y ({imp}) #-}}\n"), "foo"),
+            (format!("foo#! {{-\n{imp} -- -}}\n"), "foo"),
+            ("{-# INLINE b -foo- #-}\n".into(), "foo"),
+            // cpp is outside its quotes here: the first ' is a quote to it.
+            (format!("a = f' (b '\"' \"\\nfoo\"); {imp} --\"\n"), "nfoo"),
+        ] {
+            let e = errs(&format!("{moved}{tail}"));
+            let n = moved.lines().count() + 1;
+            let why = format!("line {n}: reads differently if {name:?} is a CPP macro");
+            assert!(e.contains(&why), "{tail:?}: {e:?}");
+        }
+        for tail in [
+            "x' = go' y' (z'' 1) + foldl' f' [a', b'] x'.y'\n",
+            "go' c = c == 'a' || c == '\\n' || x' 'a' c'\n",
+            "a = \"it's \\nfoo\" ++ show go' ++ \"\\tbar\"\n",
+            "type T' = P '[Foo, 'Bar] 'Baz\n",
+            "a = b-c-1 + -foo + (n - k) {- well-known-name's {foo} -}\n",
+            "a = R {foo = b-c} -- foo-bar--baz 'x'\n",
+        ] {
+            let e = errs(&format!("{moved}{tail}"));
+            assert!(e.is_empty(), "{tail:?}: {e:?}");
+        }
+        let e = errs(&format!("{moved}a = b{}\n", " ".repeat(300)));
+        let why = "over 300 bytes long in a CPP file";
+        assert!(e.iter().any(|x| x.ends_with(why)), "{e:?}");
+        // Not macros: other names with underscores.
+        for name in [
+            "_x",
+            "__x__",
+            "x__LINE__",
+            "LINE__",
+            "aVERSION_b",
+            "HOST_OS",
+        ] {
+            let e = errs(&format!("{moved}a = {name}\n"));
+            assert!(e.is_empty(), "{name}: {e:?}");
+        }
+        // Fine without CPP.
+        let none = BTreeSet::new();
+        let cand = "module M where\ns = \"→\\\n  \\→\" -- /*\n";
+        let e = check_file("module M where\n", cand, &none, &none, &none);
+        assert!(e.is_empty(), "{e:?}");
+        // A directive the baseline has, but that defines or opens something.
+        // With the error for the unchanged file, and the one a change adds.
+        let open = "unterminated or malformed string, comment or pragma";
+        let other = "line 3: CPP directive other than a conditional";
+        for (d, unchanged, changed) in [
+            ("#define F(x) x", None, other),
+            ("#define F 1", None, other),
+            ("#undef F", None, other),
+            ("#include \"x.h\"", None, other),
+            (
+                "#endif {-",
+                Some(open),
+                "line 3: CPP directive with an open comment, string or pragma",
+            ),
+        ] {
+            let base = format!("{{-# LANGUAGE CPP #-}}\nmodule M where\n{d}\n");
+            let ck = |cand: &str| check_file(&base, cand, &none, &none, &none);
+            let mut want = Vec::from_iter(unchanged);
+            assert_eq!(ck(&base), want, "{d}");
+            want.push(changed);
+            assert_eq!(ck(&format!("{base}x = F\n")), want, "{d}");
+        }
+    }
+
+    /// GHC reads an OPTIONS pragma as plain text, so `--` starts no comment in it.
+    #[test]
+    fn dashes_in_an_options_pragma_are_fine() {
+        assert_eq!(lex("{-# OPTIONS_GHC -Wall --x #-}\n").unsure, None);
+        let why = Some("line 1: {-, -} or -- in a pragma".to_string());
+        assert_eq!(lex("{-# INLINE x --x #-}\n").unsure, why);
+        // Still one of the baseline's own.
+        let none = BTreeSet::new();
+        let base = "{-# OPTIONS_GHC -Wall --x #-}\nmodule M where\n";
+        let ck = |cand: &str| check_file(base, cand, &none, &none, &none);
+        assert!(ck(&format!("{base}x = 1\n")).is_empty());
+        assert!(!ck(&format!("{}x = 1\n", base.replace("--x", "--y"))).is_empty());
+    }
+
+    /// Only LANGUAGE and OPTIONS pragmas turn CPP on, whatever others mention.
+    #[test]
+    fn a_pragma_that_only_mentions_cpp_does_not_turn_it_on() {
+        let none = BTreeSet::new();
+        for (pragma, on) in [
+            ("{-# INLINE cppPrices #-}", false),
+            ("{-# COMPLETE CPP #-}", false),
+            ("{-# LANGUAGE CPP #-}", true),
+            ("{-# OPTIONS_GHC -cpp #-}", true),
+        ] {
+            let base = format!("{pragma}\nmodule M where\n");
+            let e = check_file(&base, &format!("{base}x = 1 -- /*\n"), &none, &none, &none);
+            let want: &[&str] = if on {
+                &["line 3: /* in a CPP file"]
+            } else {
+                &[]
+            };
+            assert_eq!(e, want, "{pragma}");
+        }
+    }
+
+    #[test]
+    fn names_next_to_a_dot_or_a_number_are_counted() {
+        for (src, name) in [
+            ("g = (unsafePerformIO.f) x\n", "unsafePerformIO"),
+            ("g = (f.unsafePerformIO.f) x\n", "unsafePerformIO"),
+            ("g = f x#runRW# k\n", "x#runRW#"),
+            ("g = f 1runRW# k\n", "1runRW#"),
+        ] {
+            let e = errs(&with("", src));
+            assert_eq!(e, [format!("{name}: 1 uses > baseline 0")], "{src}");
+        }
+        // A module's name is still not a use.
+        let c = counted("a = Data.ByteString.Unsafe.length b\n");
+        assert!(c.is_empty(), "{c:?}");
+    }
+
+    /// The same column to GHC, not to a lexer that counts a tab as one.
+    #[test]
+    fn an_import_after_a_tab_indented_one_is_seen() {
+        let src = "module M where\n\timport Data.List\n        import System.IO.Unsafe\n";
+        let ms: Vec<String> = imports(&lex(src)).into_iter().map(|(m, _)| m).collect();
+        assert_eq!(ms, ["Data.List", "System.IO.Unsafe"]);
+        let none = BTreeSet::new();
+        assert!(!check_file("module M where\n", src, &none, &none, &none).is_empty());
     }
 
     /// [haskell] src from the real challenge.toml.
@@ -1247,7 +1664,8 @@ f !x = unsafeDeserialize x -- unsafe in a comment
         }
     }
 
-    /// The record and every file of the baseline pass.
+    /// The record is a legal submission, and every file of the baseline can be
+    /// edited: none holds text that a changed file is refused for.
     #[test]
     fn real_record_is_clean_and_every_baseline_file_editable() {
         let ch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../challenges/ledger-cbor");

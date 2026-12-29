@@ -702,6 +702,10 @@ pub fn challenge(
     });
     if let Some(p) = spec.patch_mode() {
         entry["max_patch_bytes"] = json!(p.max_patch_bytes);
+        // Only where it applies: the gate's rules then name it.
+        if spec.haskell.is_some() {
+            entry["haskell_policy"] = true.into();
+        }
     }
     if let Some(items) = patch_items {
         entry["patches"] = Value::Array(items);
@@ -2425,10 +2429,22 @@ mod tests {
         let c = challenge_for_test(&dir.join("challenges"), "toy");
         assert_eq!(c["submission_mode"], "patch");
         assert_eq!(c["max_patch_bytes"], 600);
+        assert!(c.get("haskell_policy").is_none());
         let row = &c["attempts"].as_array().unwrap()[0];
         assert_eq!(row["submission"], "alice-first");
         assert_eq!(row["pr"], 7);
         assert_eq!(row["diff"], "diffs/toy/alice-first.patch");
+    }
+
+    #[test]
+    fn a_patch_mode_challenge_with_haskell_says_so() {
+        let dir = crate::pipeline::tests::patch_repo_with_results();
+        let toml = dir.join("challenges/toy/challenge.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let text = text.replace("[commands]", "[haskell]\nsrc = [\"src\"]\n[commands]");
+        std::fs::write(&toml, text).unwrap();
+        let c = challenge_for_test(&dir.join("challenges"), "toy");
+        assert_eq!(c["haskell_policy"], true);
     }
 
     #[test]

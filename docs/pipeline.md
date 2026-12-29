@@ -89,10 +89,17 @@ max_patch_bytes = 262144
 max_tree_bytes = 8388608
 ```
 
-Patch mode cannot be combined with `[rust]`, `[haskell]` or `kit = "rust"`:
-the patch gate does not run the Rust or Haskell source policy on the patched
-tree, so such a challenge would build stranger-supplied code with no policy.
-`Spec` validation refuses the combination. `cb new <slug> --family resource --kit uplc` scaffolds one (see `kits/uplc/README.md`).
+With `[haskell]`, every patch is held to the Haskell source policy: the patched
+tree is checked against the baseline wherever a patch becomes a tree (the gate,
+landing, preflight's broken patches, `cb patch`, `cb submit`, `cb score`,
+`cb work --from` and `cb export`), and a refused patch produces no tree.
+`[haskell] src` is relative to `baseline/`. [Haskell source
+policy](#haskell-source-policy) says what a patch and the baseline may contain.
+
+Patch mode cannot be combined with `[rust]` or `kit = "rust"`: the patch gate
+does not run the Rust source policy on the patched tree, so such a challenge
+would build stranger-supplied code with no policy. `Spec` validation refuses the
+combination. `cb new <slug> --family resource --kit uplc` scaffolds one (see `kits/uplc/README.md`).
 
 ### The file
 
@@ -246,7 +253,8 @@ patch mode it passes `base..head` only if:
    checked before its contents are read.
 6. The header is well-formed and names this challenge, every path is inside
    `editable`, the diff applies to `baseline/`, the patched tree is at most
-   `max_tree_bytes`, and it differs from the baseline.
+   `max_tree_bytes`, and it differs from the baseline. With `[haskell]`, the
+   patched tree also passes the Haskell source policy.
 7. `Builds-on` is `baseline` or a landed patch.
 8. The patched tree differs from every landed patch's tree (compared by tree
    hash), so a copy of someone else's patch cannot land as a new entry, even
@@ -335,6 +343,44 @@ main    ─▶ Accept (the drain): cb pending; for each id in order:
   invisible characters dropped. The feed and the status site drop invisible
   characters from the text they show. Error messages escape it, and nothing
   passes it to a shell.
+
+## Haskell source policy
+
+A challenge with `[haskell]` holds submissions to an allowlist of pragmas,
+extensions, imports and CPP lines, file by file against the baseline. The module
+comment of `crates/cb/src/haskellpolicy.rs` lists it. A file that differs from its
+baseline may also not contain text that GHC could split into code and comments
+differently from the policy:
+
+- Non-ASCII characters in code, except the operators `×` and `⭒`. They are fine in
+  comments, strings and character literals, but not right after `--`, and not
+  anywhere in a pragma.
+- Control characters, except newline, CRLF and tab.
+- An operator with `--` in it, such as `-->`, or a `'` right after a number or `#`.
+- A pragma with no space before `#-}`, or with `{-`, `-}` or `--` in it (`--` is
+  allowed in an `OPTIONS` pragma).
+- A character literal that is not closed within the length of an escape.
+
+In a file that turns on `CPP`, also:
+
+- `/*` anywhere, a backslash at the end of a line (so no string gaps), or `%:` at
+  the start of one.
+- A directive other than `#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, `#endif`,
+  `#error` and `#warning`, or any directive inside a comment, string or pragma.
+- The name of a well-known macro outside a directive, also in a comment:
+  `__LINE__`, `MIN_VERSION_base`, `linux_HOST_OS`, `PROFILING`, ...
+- A line that would read differently if one of its names were a macro, such as
+  `go' '"'`. Another space or a pair of parentheses usually solves it: `go' ('"')`.
+- A line over 300 bytes.
+
+The whole file is checked, not only the changed lines. So a baseline file that
+already has one of these cannot be edited, unless the change also removes it. A
+CPP file with a line over 300 bytes or an `#include` is such a file. Preflight does
+not report them: look at the files you expect entrants to change.
+
+A challenge must not enable `CPP` in a cabal file, where the policy does not see
+it: use a `LANGUAGE` pragma in each file that needs it. The comment on `cpp_unsure`
+says which `-D` names a build must not define.
 
 ## Launching a challenge
 

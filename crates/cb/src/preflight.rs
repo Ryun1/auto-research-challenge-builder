@@ -783,24 +783,16 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
         Err(e) => r.push("path policy", Status::Fail, e),
     }
 
-    // Source policies are in-place only: the patch gate enforces neither, and
-    // `Spec` refuses them with [submissions]. Should one get through, fail.
-    if patch_mode {
-        for (section, lang, on) in [
-            ("[rust]", "Rust", spec.rust.is_some()),
-            ("[haskell]", "Haskell", spec.haskell.is_some()),
-        ] {
-            if on {
-                r.push(
-                    &format!("{} policy", lang.to_lowercase()),
-                    Status::Fail,
-                    crate::challenge::no_policy_in_patch_mode(section, lang),
-                );
-            }
-        }
-    } else {
-        // Rust kit: the baseline must pass the token policy it imposes.
-        if let Some(rust) = &spec.rust {
+    // Rust kit: the baseline must pass the token policy it imposes. In patch mode the policy
+    // runs on no patch, and `Spec` refuses [rust] with [submissions]: should it get through, fail.
+    if let Some(rust) = &spec.rust {
+        if patch_mode {
+            r.push(
+                "rust policy",
+                Status::Fail,
+                crate::challenge::no_rust_policy_in_patch_mode("[rust]"),
+            );
+        } else {
             match crate::rustpolicy::check_dir(&dir.join("baseline"), &rust.allow) {
                 Ok(()) => r.push(
                     "rust policy",
@@ -810,34 +802,53 @@ pub fn run_all(dir: &Path) -> Result<Report, String> {
                 Err(e) => r.push("rust policy", Status::Fail, e.join("; ")),
             }
         }
-        // Haskell: the baseline passes its own policy, and so does every broken
-        // variant (else the gate would refuse it before the verifier sees it).
-        if let Some(hs) = &spec.haskell {
-            let base = dir.join("baseline");
-            let mut errs: Vec<String> = crate::haskellpolicy::check(&base, &base, &hs.src)
-                .err()
-                .unwrap_or_default();
-            for name in broken_variants(dir, false) {
-                let ws = workspace(
-                    dir,
-                    editable,
-                    &[base.clone(), dir.join("preflight/broken").join(&name)],
-                    &format!("hs-{name}"),
-                )?;
-                if let Err(e) = crate::haskellpolicy::check(&base, &ws.join(editable), &hs.src) {
-                    errs.extend(e.into_iter().map(|e| format!("broken/{name}: {e}")));
-                }
-                let _ = std::fs::remove_dir_all(&ws);
+    }
+    // Haskell: the baseline passes its own policy, and so does every broken variant (else the
+    // gate would refuse it before the verifier sees it). A broken patch gets the policy from
+    // `materialise`, in its own check.
+    if let Some(hs) = &spec.haskell {
+        let base = dir.join("baseline");
+        let mut errs: Vec<String> = crate::haskellpolicy::check(&base, &base, &hs.src)
+            .err()
+            .unwrap_or_default();
+        // With a mistyped source directory the policy would refuse every change.
+        for src in &hs.src {
+            let is_dir = std::fs::symlink_metadata(base.join(src)).is_ok_and(|m| m.is_dir());
+            if !is_dir {
+                errs.push(format!(
+                    "[haskell] src {src:?} is not a directory in baseline/"
+                ));
             }
-            if errs.is_empty() {
-                r.push(
-                    "haskell policy",
-                    Status::Pass,
-                    "baseline and broken variants clean",
-                );
-            } else {
-                r.push("haskell policy", Status::Fail, errs.join("; "));
+        }
+        let in_place = if patch_mode {
+            Vec::new()
+        } else {
+            broken_variants(dir, false)
+        };
+        for name in in_place {
+            let ws = workspace(
+                dir,
+                editable,
+                &[base.clone(), dir.join("preflight/broken").join(&name)],
+                &format!("hs-{name}"),
+            )?;
+            if let Err(e) = crate::haskellpolicy::check(&base, &ws.join(editable), &hs.src) {
+                errs.extend(e.into_iter().map(|e| format!("broken/{name}: {e}")));
             }
+            let _ = std::fs::remove_dir_all(&ws);
+        }
+        if errs.is_empty() {
+            r.push(
+                "haskell policy",
+                Status::Pass,
+                if patch_mode {
+                    "baseline clean; a broken patch is checked as a submission"
+                } else {
+                    "baseline and broken variants clean"
+                },
+            );
+        } else {
+            r.push("haskell policy", Status::Fail, errs.join("; "));
         }
     }
     let size = tree_bytes(&dir.join("baseline"));
@@ -1512,6 +1523,48 @@ mod tests {
         let r = run_all(&dir).unwrap();
         assert_eq!(status(&r, "broken: partial"), Status::Fail);
         assert!(detail(&r, "broken: partial").contains("not a valid submission"));
+    }
+
+    #[test]
+    fn patch_mode_preflight_checks_the_baseline_against_the_haskell_policy() {
+        let dir = patch_toy();
+        let toml = dir.join("challenge.toml");
+        let text = std::fs::read_to_string(&toml)
+            .unwrap()
+            .replace("[commands]", "[haskell]\nsrc = [\"src\"]\n[commands]");
+        std::fs::write(&toml, text).unwrap();
+        std::fs::create_dir_all(dir.join("baseline/src")).unwrap();
+        std::fs::write(dir.join("baseline/src/M.hs"), "module M where\nx = 1\n").unwrap();
+        let r = run_all(&dir).unwrap();
+        assert_eq!(status(&r, "haskell policy"), Status::Pass, "{}", render(&r));
+        // A baseline that fails its own policy would have every patch refused.
+        std::fs::write(
+            dir.join("baseline/src/M.hs"),
+            "{-# LANGUAGE TemplateHaskell #-}\nmodule M where\n",
+        )
+        .unwrap();
+        let r = run_all(&dir).unwrap();
+        assert_eq!(status(&r, "haskell policy"), Status::Fail, "{}", render(&r));
+        assert!(detail(&r, "haskell policy").contains("TemplateHaskell"));
+    }
+
+    #[test]
+    fn a_haskell_src_that_is_not_a_directory_in_the_baseline_fails_preflight() {
+        let dir = patch_toy();
+        let toml = dir.join("challenge.toml");
+        let text = std::fs::read_to_string(&toml).unwrap().replace(
+            "[commands]",
+            "[haskell]\nsrc = [\"src\", \"scr\", \"answer\"]\n[commands]",
+        );
+        std::fs::write(&toml, text).unwrap();
+        std::fs::create_dir_all(dir.join("baseline/src")).unwrap();
+        std::fs::write(dir.join("baseline/src/M.hs"), "module M where\nx = 1\n").unwrap();
+        let r = run_all(&dir).unwrap();
+        assert_eq!(status(&r, "haskell policy"), Status::Fail, "{}", render(&r));
+        // Missing, and a file; the directory is not named.
+        let d = detail(&r, "haskell policy");
+        assert_eq!(d.matches("is not a directory in baseline/").count(), 2);
+        assert!(d.contains("\"scr\"") && d.contains("\"answer\""), "{d}");
     }
 
     #[test]
